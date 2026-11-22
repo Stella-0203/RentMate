@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RentMate 第一批页面预览</title>
+<style>
+  :root { --ink:#1c2430; --muted:#5c6b7a; --line:#e4e8ee; --bg:#f4f6f8; --card:#fff; --accent:#2457d6; --soft:#eef3ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--ink); }
+  header.bar { padding:16px 20px 8px; max-width:920px; margin:0 auto; }
+  header.bar h1 { font-size:20px; margin:0 0 6px; }
+  header.bar p { margin:0; color:var(--muted); font-size:14px; line-height:1.5; }
+  .stage { display:flex; justify-content:center; padding:16px 12px 40px; }
+  .phone { width:375px; min-height:720px; background:var(--card); border:1px solid var(--line); border-radius:28px; overflow:hidden; box-shadow:0 10px 30px rgba(28,36,48,.08); display:flex; flex-direction:column; }
+  .top { display:flex; align-items:center; gap:8px; padding:16px 16px 8px; }
+  .top h2 { font-size:18px; margin:0; flex:1; }
+  button, .linkish { font:inherit; }
+  button { border:0; background:transparent; color:var(--accent); cursor:pointer; padding:6px 8px; }
+  .primary { background:var(--accent); color:#fff; border-radius:10px; padding:12px 14px; width:100%; }
+  .primary:disabled { background:#b7c4de; cursor:not-allowed; }
+  .ghost { width:100%; color:var(--muted); }
+  .body { padding:8px 16px 20px; display:flex; flex-direction:column; gap:12px; flex:1; }
+  label { display:flex; flex-direction:column; gap:6px; font-size:13px; color:var(--muted); }
+  input, textarea { font:inherit; border:1px solid var(--line); border-radius:10px; padding:10px 12px; color:var(--ink); }
+  .card { border:1px solid var(--line); border-radius:14px; padding:12px 14px; text-align:left; background:#fff; width:100%; }
+  .card strong { display:block; margin-bottom:4px; }
+  .card span, .hint { color:var(--muted); font-size:13px; line-height:1.45; }
+  .section { font-size:13px; color:var(--muted); margin:4px 0 0; }
+  .badge { display:inline-block; font-size:12px; background:var(--soft); color:var(--accent); border-radius:999px; padding:2px 8px; margin-left:6px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .status { font-size:12px; color:#8a5a00; background:#fff6e5; border-radius:999px; padding:2px 8px; }
+  .error { background:#fff1f1; color:#9b2c2c; border-radius:10px; padding:8px 10px; font-size:13px; }
+  .sheet { position:relative; }
+  .mask { position:absolute; inset:0; background:rgba(20,28,40,.35); display:flex; align-items:flex-end; }
+  .panel { background:#fff; width:100%; border-radius:18px 18px 0 0; padding:16px; display:flex; flex-direction:column; gap:10px; }
+  .group { border-top:1px solid var(--line); padding-top:8px; }
+  .req { display:flex; justify-content:space-between; gap:8px; padding:8px 0; border-bottom:1px solid var(--line); }
+  .slots { display:flex; gap:8px; }
+  .slot { width:36px; height:36px; border:1px dashed #b7c0cc; border-radius:8px; }
+  .note { font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>RentMate 第一批页面预览</h1>
+  <p>这是按已验收的页面说明做成的静态预览，用来在发布前点一遍登录、计划和需求。示例数据只供查看，不连接墨刀，也不写入正式业务系统。</p>
+</header>
+<div class="stage">
+  <div class="phone" id="app"></div>
+</div>
+<script>
+const demo = {
+  name: "春季实习租房",
+  city: "上海",
+  area: "杨浦",
+  requirements: [
+    { id: 1, name: "月租不超过预算", type: "硬性条件", dimension: "预算", group: "active" },
+    { id: 2, name: "离实习地点近一些", type: "偏好", dimension: "位置", group: "active" },
+    { id: 3, name: "最好能养宠物", type: "偏好", dimension: "其他", group: "shelved" }
+  ],
+  homes: [
+    { id: 1, name: "国定路两居", status: "考虑中", channel: "中介" },
+    { id: 2, name: "政通路开间", status: "待了解", channel: "平台" }
+  ]
+};
+const state = { screen: "login", email: "", password: "", error: "", plans: [], draft: {}, propertyDraft: {}, showAdd: false, current: null };
+
+function el(html) { app.innerHTML = html; bind(); }
+function bind() {
+  document.querySelectorAll("[data-go]").forEach(n => n.onclick = () => go(n.dataset.go));
+  document.querySelectorAll("[data-act]").forEach(n => n.onclick = () => act(n.dataset.act, n.dataset.arg));
+  const form = document.querySelector("form");
+  if (form) form.onsubmit = (e) => { e.preventDefault(); act(form.dataset.act); };
+}
+
+function go(screen) { state.screen = screen; state.error = ""; render(); }
+
+function act(name) {
+  if (name === "login") {
+    const email = document.querySelector("#email").value.trim();
+    const password = document.querySelector("#password").value;
+    if (!email || !password) { state.error = "请填写邮箱和密码"; render(); return; }
+    if (password !== "demo") { state.error = "邮箱或密码不正确"; state.password = ""; render(); return; }
+    go("plans");
+    return;
+  }
+  if (name === "save-plan") {
+    const nameValue = document.querySelector("#plan-name").value.trim();
+    if (!nameValue) { state.error = "请填写计划名称"; render(); return; }
+    const plan = { id: Date.now(), name: nameValue, city: document.querySelector("#city").value.trim(), area: document.querySelector("#area").value.trim(), note: document.querySelector("#note").value.trim(), demo: false, requirements: [], homes: [] };
+    state.plans.unshift(plan);
+    state.current = plan.id;
+    go("workbench");
+    return;
+  }
+  if (name === "open-demo") { state.current = "demo"; go("workbench"); return; }
+  if (name === "open-plan") { state.current = Number(document.querySelector("[data-act=open-plan]").dataset.arg); go("workbench"); return; }
+  if (name === "add-home") {
+    const homeName = document.querySelector("#home-name").value.trim();
+    if (!homeName) { state.error = "请填写房源名称"; render(); return; }
+    current().homes.unshift({ id: Date.now(), name: homeName, status: "待了解", channel: document.querySelector("#channel").value.trim() });
+    state.showAdd = false;
+    go("workbench");
+    return;
+  }
+  if (name === "show-add") { state.showAdd = true; state.error = ""; render(); return; }
+  if (name === "hide-add") { state.showAdd = false; render(); return; }
+}
+
+function current() {
+  if (state.current === "demo") return demo;
+  return state.plans.find(p => p.id === state.current) || demo;
+}
+
+function render() {
+  if (state.screen === "login") {
+    el(`<div class="body" style="justify-content:center">
+      <h2>RentMate</h2>
+      ${state.error ? `<div class="error">${state.error}</div>` : ""}
+      <form data-act="login">
+        <label>邮箱<input id="email" type="email" value="stella@example.com"></label>
+        <label>密码<input id="password" type="password" placeholder="演示密码 demo"></label>
+        <div style="height:12px"></div>
+        <button class="primary" type="submit">登录</button>
+      </form>
+      <p class="note">注册是否开放尚未确定。主预览使用普通用户，密码填 demo。</p>
+    </div>`);
+    return;
+  }
+  if (state.screen === "plans") {
+    const own = state.plans.map(p => `<button class="card" data-act="open-plan" data-arg="${p.id}"><strong>${p.name}</strong><span>${[p.city, p.area].filter(Boolean).join(" · ") || "未填写城市"}</span></button>`).join("") || `<p class="hint">还没有自己的计划</p>`;
+    el(`<div class="top"><h2>我的计划</h2><button data-go="login">退出</button></div>
+      <div class="body">
+        <button class="primary" data-go="new">新建计划</button>
+        <p class="section">我的计划</p>${own}
+        <p class="section">演示计划</p>
+        <button class="card" data-act="open-demo"><strong>${demo.name}<span class="badge">演示数据</span></strong><span>${demo.city} · ${demo.area}</span></button>
+      </div>`);
+    document.querySelectorAll("[data-act=open-plan]").forEach(n => n.onclick = () => { state.current = Number(n.dataset.arg); go("workbench"); });
+    return;
+  }
+  if (state.screen === "new") {
+    el(`<div class="top"><button data-go="plans">取消</button><h2>新建计划</h2></div>
+      <form class="body" data-act="save-plan">
+        ${state.error ? `<div class="error">${state.error}</div>` : ""}
+        <label>计划名称<input id="plan-name" required placeholder="这一次租房的名称"></label>
+        <label>目标城市<input id="city" placeholder="可以不填"></label>
+        <label>目标区域<input id="area" placeholder="可以不填"></label>
+        <label>备注<textarea id="note" rows="3" placeholder="可以不填"></textarea></label>
+        <button class="primary" type="submit">保存</button>
+        <p class="note">需求不在这一页填写。只有名称是必填。</p>
+      </form>`);
+    return;
+  }
+  const plan = current();
+  if (state.screen === "requirements") {
+    const active = plan.requirements.filter(r => r.group === "active");
+    const shelved = plan.requirements.filter(r => r.group === "shelved");
+    const item = r => `<div class="req"><div><strong>${r.name}</strong><span>${r.type} · ${r.dimension}</span></div></div>`;
+    el(`<div class="top"><button data-go="workbench">返回</button><h2>需求</h2></div>
+      <div class="body">
+        <p class="hint">${plan.name}。硬性条件不因偏好更合适而被抵消。暂搁的需求仍留在本页，但不参与新的比较和看房清单。</p>
+        <p class="section">正在使用</p>
+        ${active.map(item).join("") || `<p class="hint">还没有需求。没有需求也可以添加房源。</p>`}
+        <div class="group"><p class="section">暂搁</p>${shelved.map(item).join("") || `<p class="hint">没有暂搁的需求</p>`}<p class="note">能否恢复尚未确定，这里不提供恢复。重要程度只留三个未命名空档。</p><div class="slots"><div class="slot"></div><div class="slot"></div><div class="slot"></div></div></div>
+      </div>`);
+    return;
+  }
+  const homes = plan.homes.map(h => `<div class="card"><div class="row"><strong>${h.name}</strong><span class="status">${h.status}</span></div><span>${h.channel || ""}${h.status === "已放弃" || h.status === "已签约" ? " · 默认不进入新的比较" : ""}</span></div>`).join("") || `<p class="hint">还没有房源。</p>`;
+  const hard = plan.requirements.filter(r => r.group === "active" && r.type === "硬性条件").length;
+  const pref = plan.requirements.filter(r => r.group === "active" && r.type === "偏好").length;
+  const shelved = plan.requirements.filter(r => r.group === "shelved").length;
+  el(`<div class="top"><button data-go="plans">返回</button><h2>${plan.name}${plan.demo || plan === demo ? `<span class="badge">演示数据</span>` : ""}</h2></div>
+    <div class="body sheet">
+      <p class="hint">${[plan.city, plan.area].filter(Boolean).join(" · ") || "未填写城市和区域"}</p>
+      <div class="card"><strong>需求</strong><span>硬性条件 ${hard} · 偏好 ${pref} · 暂搁 ${shelved}</span><div style="height:8px"></div><button class="primary" data-go="requirements">管理需求</button></div>
+      <div class="row"><p class="section">房源</p><button data-act="show-add">添加房源</button></div>
+      ${homes}
+      <button class="ghost" type="button">去比较${plan.homes.length < 2 ? " · 至少两套才能生成" : ""}</button>
+      ${state.showAdd ? `<div class="mask"><form class="panel" data-act="add-home"><strong>添加房源</strong><p class="note">加入「${plan.name}」。保存后留在这个计划，不进入房源详情。</p>${state.error ? `<div class="error">${state.error}</div>` : ""}<label>房源名称<input id="home-name"></label><label>来自哪里<input id="channel" placeholder="可以不填"></label><button class="primary" type="submit">保存</button><button class="ghost" type="button" data-act="hide-add">取消</button></form></div>` : ""}
+    </div>`);
+}
+const app = document.getElementById("app");
+render();
+</script>
+</body>
+</html>
