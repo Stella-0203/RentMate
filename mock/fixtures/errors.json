@@ -1,0 +1,37 @@
+{
+  "_scenario": "错误响应样例（A4：Mock 与真实结构一致；前端按 code 分支）",
+  "samples": [
+    {
+      "http": 401, "code": "AUTH_EXPIRED",
+      "body": { "code": "AUTH_EXPIRED", "message": "登录已失效，请重新登录", "details": null, "request_id": "req_mock_401" }
+    },
+    {
+      "http": 403, "code": "CSRF_INVALID",
+      "body": { "code": "CSRF_INVALID", "message": "请求校验失败，请刷新页面后重试", "details": null, "request_id": "req_mock_403" }
+    },
+    {
+      "http": 404, "code": "OVERREACH",
+      "body": { "code": "OVERREACH", "message": "资源不存在", "details": null, "request_id": "req_mock_404" }
+    },
+    {
+      "http": 409, "code": "STATE_ILLEGAL",
+      "body": { "code": "STATE_ILLEGAL", "message": "该信息项不是待复核状态", "details": { "current_status": "confirmed" }, "request_id": "req_mock_409" }
+    },
+    {
+      "http": 409, "code": "VERSION_CONFLICT",
+      "body": { "code": "VERSION_CONFLICT", "message": "内容已被修改，请刷新后重试", "details": { "expected_version": 3, "actual_version": 4 }, "request_id": "req_mock_409b" }
+    },
+    {
+      "http": 422, "code": "VALIDATION_FAILED",
+      "body": { "code": "VALIDATION_FAILED", "message": "计划名称不能为空", "details": [{ "field": "name", "issue": "required" }], "request_id": "req_mock_422" }
+    },
+    {
+      "http": 413, "code": "PAYLOAD_TOO_LARGE",
+      "body": { "code": "PAYLOAD_TOO_LARGE", "message": "文件超过 20MB 上限", "details": { "max_upload_mb": 20 }, "request_id": "req_mock_413" }
+    },
+    {
+      "http": 415, "code": "UNSUPPORTED_FORMAT",
+      "body": { "code": "UNSUPPORTED_FORMAT", "message": "仅支持 txt/md/pdf/docx/png/jpg/jpeg", "details": { "allowed": [".txt", ".md", ".pdf", ".docx", ".png", ".jpg", ".jpeg"] }, "request_id": "req_mock_415" }
+    }
+  ]
+}

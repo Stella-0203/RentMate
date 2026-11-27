@@ -1,0 +1,41 @@
+{
+  "_scenario": "三套房源，含已放弃",
+  "items": [
+    {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "plan_id": "9f8e7d6c-0000-4000-8000-000000000001",
+      "name": "徐汇两室",
+      "source_channel": "中介微信",
+      "source_url": null,
+      "status": "considering",
+      "material_count": 3,
+      "pending_item_count": 2,
+      "open_issue_count": 1
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000002",
+      "plan_id": "9f8e7d6c-0000-4000-8000-000000000001",
+      "name": "淮海路一室",
+      "source_channel": "朋友转介",
+      "source_url": "https://example.com/listing/2",
+      "status": "to_learn",
+      "material_count": 1,
+      "pending_item_count": 0,
+      "open_issue_count": 0
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000003",
+      "plan_id": "9f8e7d6c-0000-4000-8000-000000000001",
+      "name": "田林路一室（已放弃）",
+      "source_channel": "平台截图",
+      "source_url": null,
+      "status": "abandoned",
+      "material_count": 0,
+      "pending_item_count": 0,
+      "open_issue_count": 0
+    }
+  ],
+  "page": 1,
+  "size": 20,
+  "total": 3
+}

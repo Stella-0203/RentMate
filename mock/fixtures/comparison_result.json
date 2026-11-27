@@ -1,0 +1,90 @@
+{
+  "_scenario": "快照已生成且 stale=true。维度来源使用 default/custom。不产出 not_applicable",
+  "id": "91000000-0000-4000-8000-000000000001",
+  "comparison_id": "90000000-0000-4000-8000-000000000001",
+  "created_at": "2026-11-26T09:00:00+08:00",
+  "stale": true,
+  "stale_reason": ["item_changed"],
+  "columns": [
+    { "property_id": "20000000-0000-4000-8000-000000000001", "property_name": "徐汇两室" },
+    { "property_id": "20000000-0000-4000-8000-000000000002", "property_name": "淮海路一室" }
+  ],
+  "rows": [
+    {
+      "dimension": { "name": "租金", "source": "default", "sort_order": 1, "item_code": "rent_amount", "note": null },
+      "cells": [
+        {
+          "property_id": "20000000-0000-4000-8000-000000000001",
+          "info_status": "difference",
+          "match_status": "undetermined",
+          "value": null,
+          "value_display": "存在待处理差异",
+          "source_item_id": "30000000-0000-4000-8000-000000000001",
+          "source_status": "available",
+          "evidence_count": 2
+        },
+        {
+          "property_id": "20000000-0000-4000-8000-000000000002",
+          "info_status": "confirmed",
+          "match_status": "match",
+          "value": 4200,
+          "value_display": "4200 元/月",
+          "source_item_id": "30000000-0000-4000-8000-000000000021",
+          "source_status": "available",
+          "evidence_count": 1
+        }
+      ]
+    },
+    {
+      "dimension": { "name": "押金", "source": "default", "sort_order": 2, "item_code": "deposit_amount", "note": null },
+      "cells": [
+        {
+          "property_id": "20000000-0000-4000-8000-000000000001",
+          "info_status": "pending",
+          "match_status": null,
+          "value": null,
+          "value_display": "待确认",
+          "source_item_id": "30000000-0000-4000-8000-000000000002",
+          "source_status": "available",
+          "evidence_count": 1
+        },
+        {
+          "property_id": "20000000-0000-4000-8000-000000000002",
+          "info_status": "no_info",
+          "match_status": "undetermined",
+          "value": null,
+          "value_display": "—",
+          "source_item_id": null,
+          "source_status": "available",
+          "evidence_count": 0
+        }
+      ]
+    },
+    {
+      "dimension": { "name": "物业费", "source": "custom", "sort_order": 3, "item_code": "other_fees", "note": "自定义维度" },
+      "cells": [
+        {
+          "property_id": "20000000-0000-4000-8000-000000000001",
+          "info_status": "confirmed",
+          "match_status": null,
+          "value": 180,
+          "value_display": "180 元/月（来源不可查证）",
+          "source_item_id": "30000000-0000-4000-8000-000000000005",
+          "source_status": "unavailable",
+          "evidence_count": 1
+        },
+        {
+          "property_id": "20000000-0000-4000-8000-000000000002",
+          "info_status": "no_info",
+          "match_status": null,
+          "value": null,
+          "value_display": "—",
+          "source_item_id": null,
+          "source_status": "available",
+          "evidence_count": 0
+        }
+      ]
+    }
+  ],
+  "open_issue_count": 1
+}

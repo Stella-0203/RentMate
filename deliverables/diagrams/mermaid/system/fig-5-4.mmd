@@ -1,0 +1,15 @@
+flowchart TD
+  A(["开始：创建沟通记录"]) --> B["保存 v1 原文 + 附件关联"]
+  B --> C["自动入队 extract_commitments（按版本唯一）"]
+  C --> D["Worker：结构化抽取 承诺/条件/待确认"]
+  D --> E["候选条目 ExtractedClaim（待处置）"]
+  E --> F{"用户五档处置"}
+  F -->|确认入档| G["建/关联信息项 + 断言（origin_claim 回指）"]
+  F -->|创建/关联问题| H["Issue + link"]
+  F -->|仅保留| I["kept"]
+  F -->|忽略| J["ignored"]
+  G --> K(["入档完成"])
+  H --> K
+  I --> K
+  J --> K
+  K --> L(["后续：合同上传→十项检索→逐项处置"])

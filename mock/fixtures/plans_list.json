@@ -1,0 +1,32 @@
+{
+  "_scenario": "自有计划与演示计划分区",
+  "items": [
+    {
+      "id": "9f8e7d6c-0000-4000-8000-000000000001",
+      "name": "徐汇通勤看房",
+      "city": "上海",
+      "area": "徐汇",
+      "note": "预算 4500 以内，地铁 1 号线沿线",
+      "is_demo": false,
+      "requirement_count": 3,
+      "property_count": 3,
+      "created_at": "2026-11-20T10:00:00+08:00",
+      "updated_at": "2026-11-26T09:12:00+08:00"
+    },
+    {
+      "id": "9f8e7d6c-0000-4000-8000-000000000002",
+      "name": "春季实习租房（演示）",
+      "city": "上海",
+      "area": "杨浦",
+      "note": null,
+      "is_demo": true,
+      "requirement_count": 4,
+      "property_count": 3,
+      "created_at": "2026-11-18T08:00:00+08:00",
+      "updated_at": "2026-11-18T08:00:00+08:00"
+    }
+  ],
+  "page": 1,
+  "size": 20,
+  "total": 2
+}

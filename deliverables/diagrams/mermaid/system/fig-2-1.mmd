@@ -1,0 +1,26 @@
+flowchart TB
+  subgraph Client["客户端"]
+    WEB["Vue 3 SPA（桌面 / 移动浏览器）"]
+  end
+  subgraph Edge["接入层"]
+    NGX["Caddy：静态资源 + 反向代理 + 自动 TLS"]
+  end
+  subgraph App["应用层（模块化单体）"]
+    API["FastAPI API：认证、校验、路由、错误映射"]
+    APP["应用服务：用例编排、事务边界"]
+    DOM["领域服务：状态机、规则、不变量"]
+    AGT["AgentGateway：LlmPort 适配器"]
+    WRK["Worker：AgentJob 轮询执行"]
+  end
+  subgraph Infra["基础设施层"]
+    REPO["Repository（SQLAlchemy）"]
+    DB[("PostgreSQL：业务数据 + agent_jobs + 审计")]
+    FS[("文件存储卷 uploads")]
+    LLM["大模型 API（OpenAI 兼容）"]
+  end
+  WEB --> NGX --> API --> APP --> DOM
+  APP --> REPO --> DB
+  APP --> AGT --> LLM
+  APP --> FS
+  WRK --> DB
+  WRK --> APP

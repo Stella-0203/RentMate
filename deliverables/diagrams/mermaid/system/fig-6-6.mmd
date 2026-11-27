@@ -1,0 +1,27 @@
+sequenceDiagram
+  actor U as 用户
+  participant FE as 前端 SPA
+  participant API as FastAPI
+  participant AR as ArchiveService
+  participant W as Worker
+  participant G as AgentGateway
+  participant L as LLM API
+  participant DB as PostgreSQL
+  U->>FE: 上传材料
+  FE->>API: POST /materials (multipart)
+  API->>AR: upload(property_id, file)
+  AR->>DB: INSERT materials + agent_jobs(queued)
+  API-->>FE: 202 {material_id, job_id}
+  W->>DB: 领取（FOR UPDATE SKIP LOCKED，租约 5min）
+  W->>G: extract_material(只读上下文)
+  G->>L: 提示词 + JSON Schema
+  L-->>G: 候选 JSON
+  G->>G: L1 校验（失败修复重试一次）
+  G-->>W: 候选 DTO
+  W->>AR: persist(candidates)
+  AR->>DB: 待确认 items + assertions + job=succeeded（同一事务）
+  FE->>API: GET items?confirm_status=pending
+  U->>FE: 确认候选
+  FE->>API: POST /items/{id}/confirm
+  API->>AR: 状态机 confirm（独立事务）
+  AR->>DB: 基线 + History

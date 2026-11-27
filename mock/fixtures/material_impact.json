@@ -1,0 +1,18 @@
+{
+  "_scenario": "删除前影响预览。引用目标使用阶段四的六种类型",
+  "material_id": "40000000-0000-4000-8000-000000000001",
+  "links": [
+    {
+      "target_type": "property",
+      "target_id": "20000000-0000-4000-8000-000000000001",
+      "label": "徐汇两室"
+    },
+    {
+      "target_type": "communication",
+      "target_id": "80000000-0000-4000-8000-000000000001",
+      "label": "2026-11-25 与中介沟通"
+    }
+  ],
+  "affected_items": { "will_clear": 2, "will_keep": 3 },
+  "will_clear_assertions": 2
+}

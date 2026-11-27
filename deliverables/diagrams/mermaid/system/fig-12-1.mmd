@@ -1,0 +1,24 @@
+flowchart TB
+  subgraph NET["公网"]
+    U["浏览器 / 手机"]
+  end
+  subgraph VM["单台云服务器（Docker Compose）"]
+    CAD["Caddy :443<br/>自动 TLS + 反向代理"]
+    WEB["前端静态资源（Vue 构建产物）"]
+    API["api 容器 :8000（FastAPI，2 worker）"]
+    WRK["worker 容器（AgentJob 执行）"]
+    DB[("db 容器<br/>postgres:16 + volume pgdata")]
+    UP[("uploads volume")]
+    BK["backup 容器（cron：每日 pg_dump）"]
+  end
+  LLM["大模型 API（OpenAI 兼容）"]
+  U -->|HTTPS| CAD
+  CAD --> WEB
+  CAD -->|/api| API
+  API --> DB
+  WRK --> DB
+  API --> UP
+  WRK --> UP
+  API -->|HTTPS| LLM
+  WRK -->|HTTPS| LLM
+  BK --> DB

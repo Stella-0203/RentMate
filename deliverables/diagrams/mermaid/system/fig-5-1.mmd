@@ -1,0 +1,12 @@
+flowchart TD
+  A(["开始：上传材料"]) --> B["保存原件 materials（storage_key=uploads/uuid）"]
+  B --> C{"可解析？"}
+  C -->|否| D["parse_failed：提示手动录入"]
+  C -->|是| E["自动入队 extract_material（enqueue_key=hash(task,target)）"]
+  E --> F["Worker 领取（SKIP LOCKED，租约 5 分钟）"]
+  F --> G["AgentGateway：Pydantic AI 结构化抽取"]
+  G --> H{"L1–L3 校验"}
+  H -->|失败| I["重试（30/60）→ failed / needs_manual"]
+  H -->|通过| J["落库：待确认信息项 + 来源断言（同事务 job=succeeded）"]
+  J --> Z(["进入候选处置（图 5-2）"])
+  I --> Q(["结束：原件保留，手动录入"])

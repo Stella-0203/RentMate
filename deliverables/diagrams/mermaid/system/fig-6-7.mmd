@@ -1,0 +1,24 @@
+sequenceDiagram
+  actor U as 用户
+  participant FE as 前端 SPA
+  participant API as FastAPI
+  participant VE as VerificationService
+  participant W as Worker
+  participant G as AgentGateway
+  participant L as LLM API
+  participant DB as PostgreSQL
+  U->>FE: 上传合同并发起核对（Idempotency-Key）
+  FE->>API: POST /verifications {material_id}
+  API->>VE: createTask(property_id, material_id)
+  VE->>DB: tasks + items×10（同事务） + agent_jobs(queued)
+  API-->>FE: 202 {task_id, job_id}
+  W->>DB: 领取任务
+  W->>G: extract_contract_items(合同全文, 十项定义)
+  G->>L: 十项结构化抽取
+  L-->>G: items JSON
+  G-->>W: 校验后 DTO（found/摘录/定位）
+  W->>VE: persist 逐项结果
+  VE->>DB: verification_items 更新 + job=succeeded（同事务）
+  U->>FE: 逐项处置
+  FE->>API: POST /verification-items/{id}/disposition
+  API->>DB: 处置持久化（独立事务）

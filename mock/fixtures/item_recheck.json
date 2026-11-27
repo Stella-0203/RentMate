@@ -1,0 +1,75 @@
+{
+  "_scenario": "待复核详情：确认值、修改前、修改后、受影响来源",
+  "id": "30000000-0000-4000-8000-000000000003",
+  "property_id": "20000000-0000-4000-8000-000000000001",
+  "item_code": "repair_liability",
+  "name": "维修责任",
+  "category": "租赁条件",
+  "nature": "条件约定",
+  "value_type": "text",
+  "value_text": "非人为损坏由房东承担",
+  "value_number": null,
+  "value_bool": null,
+  "value_unit": null,
+  "condition_label": null,
+  "group_id": null,
+  "confirm_status": "recheck",
+  "has_open_difference": false,
+  "source_status": "available",
+  "baseline_value_text": "非人为损坏由房东承担",
+  "baseline_value_number": null,
+  "baseline_value_bool": null,
+  "baseline_value_unit": null,
+  "assertion_count": 2,
+  "version": 4,
+  "updated_at": "2026-11-26T11:05:00+08:00",
+  "assertions": [
+    {
+      "id": "31000000-0000-4000-8000-000000000001",
+      "item_id": "30000000-0000-4000-8000-000000000003",
+      "source_type": "communication",
+      "carrier_id": "81000000-0000-4000-8000-000000000001",
+      "role": "baseline",
+      "excerpt": "非人为损坏由房东承担",
+      "locator": { "page": null, "char_start": 0, "char_end": 12 },
+      "source_status": "available",
+      "is_baseline": true
+    },
+    {
+      "id": "31000000-0000-4000-8000-000000000002",
+      "item_id": "30000000-0000-4000-8000-000000000003",
+      "source_type": "communication",
+      "carrier_id": "81000000-0000-4000-8000-000000000002",
+      "excerpt": "所有损坏均由租客承担",
+      "locator": { "page": null, "char_start": 0, "char_end": 12 },
+      "source_status": "available",
+      "is_baseline": false
+    }
+  ],
+  "recheck_context": {
+    "baseline": {
+      "value_text": "非人为损坏由房东承担",
+      "value_number": null,
+      "value_bool": null,
+      "value_unit": null
+    },
+    "source": {
+      "source_type": "communication",
+      "carrier_id": "81000000-0000-4000-8000-000000000002"
+    },
+    "before": {
+      "excerpt": "非人为损坏由房东承担",
+      "value_text": "非人为损坏由房东承担",
+      "value_number": null,
+      "value_bool": null,
+      "value_unit": null
+    },
+    "after": {
+      "excerpt": "所有损坏均由租客承担",
+      "value_text": "所有损坏均由租客承担",
+      "value_number": null,
+      "value_bool": null,
+      "value_unit": null
+    }
+  }
+}

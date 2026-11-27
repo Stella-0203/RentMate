@@ -1,0 +1,6 @@
+{
+  "_scenario": "四分区计数与徽标，与 items_mixed 一致",
+  "property_id": "20000000-0000-4000-8000-000000000001",
+  "sections": { "pending": 2, "confirmed": 3, "recheck": 1, "excluded": 1 },
+  "badges": { "difference": 1, "recheck": 1, "source_unavailable": 1 }
+}

@@ -1,0 +1,22 @@
+name: rentmate
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: rentmate-db
+    environment:
+      POSTGRES_USER: rentmate
+      POSTGRES_PASSWORD: change-me
+      POSTGRES_DB: rentmate
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rentmate -d rentmate"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  pgdata:

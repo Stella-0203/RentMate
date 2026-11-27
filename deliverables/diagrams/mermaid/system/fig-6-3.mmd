@@ -1,0 +1,17 @@
+classDiagram
+  class Property
+  class Material
+  class AgentJob
+  class InformationItem
+  class SourceAssertion
+  class InformationHistory
+  class DifferenceRecord
+  class DifferenceRecordAssertion
+  Property "1" --> "*" InformationItem : has
+  Material "0..1" --> "*" SourceAssertion : evidences
+  InformationItem "1" --> "*" SourceAssertion : has
+  InformationItem "1" --> "*" InformationHistory : logs
+  InformationItem "1" --> "*" DifferenceRecord : disputes
+  DifferenceRecord "1" --> "*" DifferenceRecordAssertion : links
+  SourceAssertion "1" --> "*" DifferenceRecordAssertion : linked
+  AgentJob "0..1" --> "*" SourceAssertion : produces

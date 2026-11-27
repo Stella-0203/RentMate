@@ -1,0 +1,14 @@
+classDiagram
+  direction LR
+  class User
+  class RentalPlan
+  class Requirement
+  class Property
+  class Material
+  class MaterialLink
+  User "1" --> "*" RentalPlan : owns
+  RentalPlan "1" --> "*" Requirement : has
+  RentalPlan "1" --> "*" Property : has
+  RentalPlan "1" --> "*" Material : has
+  Material "1" --> "*" MaterialLink : referencedBy
+  MaterialLink "*" --> "1" Property : targets

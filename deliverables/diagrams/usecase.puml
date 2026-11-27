@@ -1,0 +1,53 @@
+@startuml usecase
+' RentMate 用例图（UC1–UC11，与系统设计说明书 §6.1 用例清单一致）
+' 渲染：PlantUML（kroki.io/plantuml 或本地 plantuml.jar）
+left to right direction
+skinparam packageStyle rectangle
+skinparam shadowing false
+
+actor "租房用户" as User
+actor "管理员" as Admin
+
+rectangle "RentMate 系统" {
+  usecase "UC1 管理租房计划与需求" as UC1
+  usecase "UC2 添加房源与上传材料" as UC2
+  usecase "UC3 查看候选信息并确认入档" as UC3
+  usecase "UC4 处理信息差异" as UC4
+  usecase "UC5 记录看房与整理观察" as UC5
+  usecase "UC6 记录沟通并处置承诺条目" as UC6
+  usecase "UC7 创建与跟踪问题" as UC7
+  usecase "UC8 配置并生成多房源比较" as UC8
+  usecase "UC9 合同十项核对" as UC9
+  usecase "UC10 登录与账户管理" as UC10
+  usecase "UC11 管理演示数据与任务监控" as UC11
+  usecase "查看来源追溯" as Trace
+}
+
+User --> UC1
+User --> UC2
+User --> UC3
+User --> UC4
+User --> UC5
+User --> UC6
+User --> UC7
+User --> UC8
+User --> UC9
+User --> UC10
+Admin --> UC10
+Admin --> UC11
+
+UC3 ..> Trace : <<include>>
+UC5 ..> Trace : <<include>>
+UC6 ..> Trace : <<include>>
+UC9 ..> Trace : <<include>>
+
+note right of UC3
+  Agent 仅产出候选；
+  确认后写入正式档案（INV-18）
+end note
+
+note right of UC9
+  资格分档：入档=档案身份；
+  仅保留且承诺=单方陈述（D-100）
+end note
+@enduml

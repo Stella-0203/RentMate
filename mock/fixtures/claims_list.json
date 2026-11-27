@@ -1,0 +1,89 @@
+{
+  "_scenario": "待处置 / 已入档 / 已建问题 / 已关联问题 / 仅保留 / 已忽略",
+  "items": [
+    {
+      "id": "82000000-0000-4000-8000-000000000001",
+      "property_id": "20000000-0000-4000-8000-000000000001",
+      "claim_type": "commitment",
+      "content": "房东同意把租金降到 4200",
+      "excerpt": "租金可以谈到 4200",
+      "content_modified": false,
+      "disposition": "pending",
+      "source_kind": "communication",
+      "source_id": "81000000-0000-4000-8000-000000000002",
+      "resulting_item_id": null,
+      "resulting_issue_id": null,
+      "available_for_verification": false
+    },
+    {
+      "id": "82000000-0000-4000-8000-000000000002",
+      "property_id": "20000000-0000-4000-8000-000000000001",
+      "claim_type": "commitment",
+      "content": "物业费由房东承担",
+      "excerpt": "物业费房东出",
+      "content_modified": true,
+      "disposition": "archived",
+      "source_kind": "communication",
+      "source_id": "81000000-0000-4000-8000-000000000002",
+      "resulting_item_id": "30000000-0000-4000-8000-000000000005",
+      "resulting_issue_id": null,
+      "available_for_verification": true
+    },
+    {
+      "id": "82000000-0000-4000-8000-000000000003",
+      "property_id": "20000000-0000-4000-8000-000000000001",
+      "claim_type": "open_question",
+      "content": "空调是否更换",
+      "excerpt": "空调可能要换",
+      "content_modified": false,
+      "disposition": "issue_created",
+      "source_kind": "communication",
+      "source_id": "81000000-0000-4000-8000-000000000002",
+      "resulting_item_id": null,
+      "resulting_issue_id": "c0000000-0000-4000-8000-000000000001",
+      "available_for_verification": false
+    },
+    {
+      "id": "82000000-0000-4000-8000-000000000004",
+      "property_id": "20000000-0000-4000-8000-000000000001",
+      "claim_type": "commitment",
+      "content": "可以养猫",
+      "excerpt": "养猫没问题",
+      "content_modified": false,
+      "disposition": "kept",
+      "source_kind": "communication",
+      "source_id": "81000000-0000-4000-8000-000000000002",
+      "resulting_item_id": null,
+      "resulting_issue_id": null,
+      "available_for_verification": true
+    },
+    {
+      "id": "82000000-0000-4000-8000-000000000005",
+      "property_id": "20000000-0000-4000-8000-000000000001",
+      "claim_type": "condition",
+      "content": "希望周末能看房",
+      "excerpt": "周末我都在",
+      "content_modified": false,
+      "disposition": "ignored",
+      "source_kind": "communication",
+      "source_id": "81000000-0000-4000-8000-000000000002",
+      "resulting_item_id": null,
+      "resulting_issue_id": null,
+      "available_for_verification": false
+    },
+    {
+      "id": "82000000-0000-4000-8000-000000000006",
+      "property_id": "20000000-0000-4000-8000-000000000001",
+      "claim_type": "open_question",
+      "content": "门禁是否更换",
+      "excerpt": "门禁下周换",
+      "content_modified": false,
+      "disposition": "issue_linked",
+      "source_kind": "communication",
+      "source_id": "81000000-0000-4000-8000-000000000002",
+      "resulting_item_id": null,
+      "resulting_issue_id": "c0000000-0000-4000-8000-000000000001",
+      "available_for_verification": false
+    }
+  ]
+}

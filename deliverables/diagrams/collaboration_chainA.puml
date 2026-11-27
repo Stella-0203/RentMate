@@ -1,0 +1,43 @@
+@startuml collaboration_chainA
+' RentMate 协作图：链路 A（材料上传→提取→候选确认→正式入档）
+' 编号消息表达协作顺序；渲染：PlantUML
+allowmixing
+skinparam linetype ortho
+skinparam shadowing false
+
+object "用户" as User
+object "前端 SPA" as FE
+object "FastAPI API" as API
+object "Archive 应用服务" as ARC
+object "AgentJob(agent_jobs)" as JOB
+object "Worker" as W
+object "AgentGateway(LlmPort)" as GW
+object "LLM API" as L
+database "PostgreSQL" as DB
+
+User -> FE : 1: 上传材料/粘贴文本
+FE -> API : 2: POST /materials (multipart, CSRF)
+API -> ARC : 3: MaterialService.upload()
+ARC -> DB : 4: INSERT materials + agent_jobs(queued, enqueue_key)
+API --> FE : 5: 202 {material_id, job_id}
+
+W -> DB : 6: 领取任务(FOR UPDATE SKIP LOCKED)
+W -> GW : 7: LlmPort.extract_material(只读上下文)
+GW -> L : 8: 提示词+JSON Schema(结构化输出)
+L -> GW : 9: 候选 JSON
+GW -> GW : 10: L1 结构校验(失败修复重试一次)
+GW -> ARC : 11: 候选 DTO(含 excerpt/locator)
+
+ARC -> DB : 12: 待确认信息项+来源断言+History\n(同事务 job=succeeded；ON CONFLICT (dedupe_key) DO NOTHING)
+
+User -> FE : 13: 确认候选(逐条)
+FE -> API : 14: POST /items/{id}/confirm
+API -> ARC : 15: 领域状态机 confirm
+ARC -> DB : 16: 基线+InformationHistory(独立事务)
+
+note right of ARC
+  边界：Agent 只产出候选；
+  L4 用户确认与 L5 正式写入
+  为独立同步事务（阶段二 §7.4）
+end note
+@enduml

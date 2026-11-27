@@ -1,4 +1,66 @@
-*
-!site/
-!site/**
-!.gitignore
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+.coverage.*
+
+# Node
+node_modules/
+frontend/dist/
+.vite/
+*.tsbuildinfo
+
+# Environment files. .env.example stays tracked.
+.env
+.env.*
+!.env.example
+
+# Local data and uploads
+data/
+uploads/
+
+# Database dumps, backups, and logs
+*.dump
+*.sql.gz
+*.backup
+backups/
+logs/
+*.log
+
+# Delivery scratch
+.delivery_build/
+deliverables.zip
+
+# IDE
+.idea/
+RentMate/.idea/
+
+# Historical inner PyCharm environment
+RentMate/.venv/
+
+# Prototype generation scratch
+_proto_batch/
+_proto_gen.py
+.zcode/plans/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Local historical drafts. Kept on disk, excluded from the baseline.
+/# RentMate 产品与业务设计文档.txt
+/# RentMate 项目总纲与设计基线（终稿).txt
+/系统设计与数据库设计说明书开发主线.txt
+/# RentMate 用户需求调研方案.txt
+/原型设计与概要设计大作业要求.txt
+/rentmate alpha冲刺计划分析.txt
+/docs/development/internal/原始稿_20261126/TEAM_TASK_ALLOCATION_DRAFT.md

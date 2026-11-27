@@ -1,0 +1,20 @@
+classDiagram
+  class RentalPlan
+  class Property
+  class VerificationTask
+  class VerificationItem
+  class Issue
+  class IssueLog
+  class ComparisonPlan
+  class ComparisonDimension
+  class ComparisonResult
+  class ComparisonSummary
+  Property "1" --> "*" VerificationTask : has
+  VerificationTask "1" --> "*" VerificationItem : tenItems
+  Property "1" --> "*" Issue : has
+  Issue "1" --> "*" IssueLog : logs
+  RentalPlan "1" --> "*" ComparisonPlan : has
+  ComparisonPlan "*" --> "*" Property : includes
+  ComparisonPlan "1" --> "*" ComparisonDimension : configures
+  ComparisonPlan "1" --> "*" ComparisonResult : produces
+  ComparisonResult "1" --> "*" ComparisonSummary : summarizes

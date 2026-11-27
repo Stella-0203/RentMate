@@ -1,0 +1,19 @@
+classDiagram
+  class Property
+  class AgentJob
+  class ViewingRecord
+  class ViewingChecklist
+  class ViewingObservation
+  class CommunicationRecord
+  class CommunicationVersion
+  class ExtractedClaim
+  class InformationItem
+  Property "1" --> "*" ViewingRecord : has
+  ViewingRecord "1" --> "1" ViewingChecklist : checklist
+  ViewingRecord "1" --> "*" ViewingObservation : has
+  ViewingObservation "1" --> "*" ExtractedClaim : yields
+  Property "1" --> "*" CommunicationRecord : has
+  CommunicationRecord "1" --> "*" CommunicationVersion : versioned
+  CommunicationVersion "1" --> "*" ExtractedClaim : yields
+  ExtractedClaim "*" --> "0..1" InformationItem : archivesTo
+  AgentJob "0..1" --> "*" ExtractedClaim : produces

@@ -1,0 +1,72 @@
+"""Process configuration loaded from the environment."""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BACKEND_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = _BACKEND_ROOT.parent
+
+
+def _env_files() -> tuple[str, ...]:
+    candidates = (_REPO_ROOT / ".env", _BACKEND_ROOT / ".env")
+    return tuple(str(path) for path in candidates if path.is_file())
+
+
+class Settings(BaseSettings):
+    """Runtime settings.
+
+    Session lifetimes stay unset until the project confirms T-1.
+    SameSite=Lax and the CSRF/Origin checks are fixed by the design and have
+    no switch here.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=_env_files() or None,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_env: str = "local"
+    database_url: str
+    database_url_migrator: str | None = None
+    storage_dir: str = "./data/uploads"
+    max_upload_mb: int = Field(default=20, ge=1)
+    allow_register: bool = True
+    cookie_secure: bool = False
+    session_absolute_ttl_seconds: int | None = None
+    session_idle_ttl_seconds: int | None = None
+    allowed_origins: str = ""
+    llm_enabled: bool = False
+    llm_api_key: str = ""
+    llm_base_url: str = ""
+    llm_model: str = ""
+
+    @field_validator("session_absolute_ttl_seconds", "session_idle_ttl_seconds")
+    @classmethod
+    def _session_ttl_must_be_positive(cls, value: int | None) -> int | None:
+        if value is not None and value <= 0:
+            raise ValueError("session ttl must be a positive number of seconds")
+        return value
+
+    @property
+    def storage_path(self) -> Path:
+        path = Path(self.storage_dir)
+        if not path.is_absolute():
+            path = _REPO_ROOT / path
+        return path
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def allowed_origin_list(self) -> tuple[str, ...]:
+        return tuple(part.strip() for part in self.allowed_origins.split(",") if part.strip())
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

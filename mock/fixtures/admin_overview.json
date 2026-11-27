@@ -1,0 +1,7 @@
+{
+  "_scenario": "仅聚合计数，不含任何正文",
+  "plans": 2,
+  "properties": 3,
+  "materials": { "pending": 0, "failed": 1 },
+  "jobs": { "queued": 0, "running": 1, "failed": 1, "needs_manual": 1 }
+}

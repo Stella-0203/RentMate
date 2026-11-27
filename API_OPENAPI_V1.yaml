@@ -1,0 +1,1975 @@
+openapi: 3.1.0
+info:
+  title: RentMate API
+  version: "1.0.0"
+  description: |
+    RentMate Alpha 统一 API 契约（v1，2026-11-26，P0 已冻结）。
+    与 API_CONTRACT_V1.md 一一对应；P1 暂缓（API-CMP-10）与本期不实现（API-AUTH-05、API-ADM-04/05/06）
+    不在 paths 中列出，状态见 Contract §2。
+
+    认证：单会话令牌 + HttpOnly Cookie（A2）。写请求需 X-CSRF-Token。越权一律 404 OVERREACH。
+    A3：GET /results/{id} 的 stale 为读取时派生。
+servers:
+  - url: /api/v1
+    description: 同源（Caddy 反代）；局域网 http://<host>/api/v1
+
+tags:
+  - name: auth
+  - name: plans
+  - name: requirements
+  - name: properties
+  - name: materials
+  - name: items
+  - name: differences
+  - name: viewings
+  - name: communications
+  - name: claims
+  - name: issues
+  - name: verifications
+  - name: comparisons
+  - name: jobs
+  - name: admin
+
+security:
+  - sessionCookie: []
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: session
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    Size:
+      name: size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, minLength: 8, maxLength: 128 }
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema: { type: string }
+
+  responses:
+    Unauthorized:
+      description: 未登录或会话失效
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: CSRF 失败或功能关闭
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: 不存在或越权（统一 404）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ValidationFailed:
+      description: 字段校验失败
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: 版本冲突或状态非法
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+          enum: [AUTH_REQUIRED, AUTH_EXPIRED, REGISTRATION_DISABLED, CSRF_INVALID, OVERREACH, NOT_FOUND, VALIDATION_FAILED, VERSION_CONFLICT, STATE_ILLEGAL, IDEMPOTENT_REPLAY, JOB_FAILED, PAYLOAD_TOO_LARGE, UNSUPPORTED_FORMAT, INTERNAL_ERROR]
+        message: { type: string }
+        details: {}
+        request_id: { type: string }
+    PageMeta:
+      type: object
+      required: [page, size, total]
+      properties:
+        page: { type: integer }
+        size: { type: integer }
+        total: { type: integer }
+
+    User:
+      type: object
+      required: [id, email, display_name, role, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        display_name: { type: string }
+        role: { type: string, enum: [user, admin] }
+        created_at: { type: string, format: date-time }
+
+    Plan:
+      type: object
+      required: [id, name, is_demo, requirement_count, property_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        city: { type: [string, "null"] }
+        area: { type: [string, "null"] }
+        note: { type: [string, "null"] }
+        is_demo: { type: boolean }
+        requirement_count: { type: integer }
+        property_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    Requirement:
+      type: object
+      required: [id, plan_id, name, kind, dimension, status, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        plan_id: { type: string, format: uuid }
+        name: { type: string }
+        content: { type: [string, "null"] }
+        kind: { type: string, enum: [hard, preference], description: "阶段四 constraint_type" }
+        dimension: { type: string, minLength: 1, maxLength: 32 }
+        unit: { type: [string, "null"] }
+        operator: { type: [string, "null"], description: "不设枚举。无法解释时比较匹配为 undetermined" }
+        value_number: { type: [number, "null"], description: "阶段四 value_num" }
+        value_text: { type: [string, "null"] }
+        item_code: { type: [string, "null"], description: "开放目录，未知代码不拒收，不自动匹配核对十项" }
+        importance: { type: [integer, "null"], minimum: 1, maximum: 3 }
+        status: { type: string, enum: [active, shelved, deleted] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    Property:
+      type: object
+      required: [id, plan_id, name, status, material_count, pending_item_count, open_issue_count]
+      properties:
+        id: { type: string, format: uuid }
+        plan_id: { type: string, format: uuid }
+        name: { type: string }
+        source_channel: { type: [string, "null"] }
+        source_url: { type: [string, "null"] }
+        status: { type: string, enum: [to_learn, considering, abandoned, signed] }
+        material_count: { type: integer }
+        pending_item_count: { type: integer }
+        open_issue_count: { type: integer }
+
+    PropertyOverview:
+      type: object
+      required: [property_id, sections, badges]
+      properties:
+        property_id: { type: string, format: uuid }
+        sections:
+          type: object
+          required: [pending, confirmed, recheck, excluded]
+          properties:
+            pending: { type: integer }
+            confirmed: { type: integer }
+            recheck: { type: integer }
+            excluded: { type: integer }
+        badges:
+          type: object
+          required: [difference, recheck, source_unavailable]
+          properties:
+            difference: { type: integer }
+            recheck: { type: integer }
+            source_unavailable: { type: integer }
+
+    Material:
+      type: object
+      required: [id, plan_id, origin, original_filename, mime_type, byte_size, parse_status, is_deleted, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        plan_id: { type: string, format: uuid }
+        origin: { type: string, enum: [upload, communication, viewing, contract, other] }
+        original_filename: { type: string }
+        mime_type: { type: string }
+        byte_size: { type: integer }
+        parse_status: { type: string, enum: [pending, parsed, parse_failed, extraction_failed] }
+        parse_error: { type: [string, "null"] }
+        is_deleted: { type: boolean }
+        latest_job: { oneOf: [{ $ref: '#/components/schemas/Job' }, { type: "null" }] }
+        created_at: { type: string, format: date-time }
+
+    Item:
+      type: object
+      required: [id, property_id, name, category, nature, value_type, confirm_status, has_open_difference, source_status, assertion_count, version, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        property_id: { type: string, format: uuid }
+        item_code: { type: [string, "null"] }
+        name: { type: string }
+        category: { type: string, description: "自由字符串，不是 item_code" }
+        nature: { type: string, minLength: 1, description: "非空，不设五值闭集" }
+        value_type: { type: string, enum: [text, number, boolean, enum] }
+        value_text: { type: [string, "null"] }
+        value_number: { type: [number, "null"] }
+        value_unit: { type: [string, "null"] }
+        value_bool: { type: [boolean, "null"] }
+        condition_label: { type: [string, "null"] }
+        group_id: { type: [string, "null"], format: uuid }
+        confirm_status: { type: string, enum: [pending, confirmed, recheck, excluded] }
+        has_open_difference: { type: boolean }
+        source_status: { type: string, enum: [available, partial_deleted, unavailable] }
+        baseline_value_text: { type: [string, "null"] }
+        baseline_value_number: { type: [number, "null"] }
+        baseline_value_bool: { type: [boolean, "null"] }
+        baseline_value_unit: { type: [string, "null"] }
+        assertion_count: { type: integer }
+        version: { type: integer }
+        updated_at: { type: string, format: date-time }
+
+    Assertion:
+      type: object
+      required: [id, item_id, source_type, source_status, is_baseline]
+      properties:
+        id: { type: string, format: uuid }
+        item_id: { type: string, format: uuid }
+        source_type: { type: string, enum: [material, communication, viewing_observation, manual], description: "communication 的 carrier_id 是沟通版本 id" }
+        carrier_id: { type: [string, "null"], format: uuid }
+        role:
+          type: string
+          enum: [baseline, challenger, additional]
+          description: "差异中的每条断言必填。baseline 原确认值来源，challenger 新来源，additional 补充来源。信息项详情里的断言可省略"
+        excerpt: { type: [string, "null"] }
+        locator:
+          type: [object, "null"]
+          properties:
+            page: { type: [integer, "null"] }
+            char_start: { type: [integer, "null"] }
+            char_end: { type: [integer, "null"] }
+        source_status: { type: string, enum: [available, deleted] }
+        is_baseline: { type: boolean }
+
+    History:
+      type: object
+      required: [id, item_id, event_type, actor, created_at]
+      properties:
+        id: { type: integer, format: int64, description: "阶段四 information_history.id 为 bigserial" }
+        item_id: { type: string, format: uuid }
+        event_type:
+          type: string
+          enum: [created, confirmed, modified, recheck_entered, recheck_resolved, excluded, restored, difference_opened, difference_resolved, condition_split, source_deleted, source_revised]
+        before_value:
+          type: [object, "null"]
+          properties:
+            excerpt: { type: [string, "null"] }
+            value_text: { type: [string, "null"] }
+            value_number: { type: [number, "null"] }
+            value_bool: { type: [boolean, "null"] }
+            value_unit: { type: [string, "null"] }
+        after_value:
+          type: [object, "null"]
+          properties:
+            excerpt: { type: [string, "null"] }
+            value_text: { type: [string, "null"] }
+            value_number: { type: [number, "null"] }
+            value_bool: { type: [boolean, "null"] }
+            value_unit: { type: [string, "null"] }
+        actor: { type: string, enum: [user, system, agent] }
+        created_at: { type: string, format: date-time }
+
+    Difference:
+      type: object
+      required: [id, item_id, status, assertions, opened_at]
+      properties:
+        id: { type: string, format: uuid }
+        item_id: { type: string, format: uuid }
+        status: { type: string, enum: [open, resolved] }
+        resolution_type: { type: [string, "null"], enum: [keep_baseline, adopt_new, split_conditions, null], description: "存储码。uncertain 不写入本字段" }
+        resolution_note: { type: [string, "null"] }
+        assertions:
+          type: array
+          description: "每条必须带 role"
+          items:
+            allOf:
+              - { $ref: '#/components/schemas/Assertion' }
+              - type: object
+                required: [role]
+        opened_at: { type: string, format: date-time }
+        resolved_at: { type: [string, "null"], format: date-time }
+
+    Claim:
+      type: object
+      required: [id, property_id, claim_type, disposition, available_for_verification]
+      properties:
+        id: { type: string, format: uuid }
+        property_id: { type: string, format: uuid }
+        claim_type: { type: string, enum: [condition, commitment, open_question] }
+        content: { type: string }
+        excerpt: { type: [string, "null"] }
+        content_modified: { type: boolean }
+        disposition:
+          type: string
+          enum: [pending, archived, issue_created, issue_linked, kept, ignored]
+        source_kind: { type: string, enum: [communication, viewing_observation], description: "communication 的 source_id 是版本 id；viewing_observation 的 source_id 是观察 id" }
+        source_id: { type: string, format: uuid }
+        resulting_item_id: { type: [string, "null"], format: uuid }
+        resulting_issue_id: { type: [string, "null"], format: uuid }
+        available_for_verification: { type: boolean }
+
+    ChecklistItem:
+      type: object
+      required: [id, text, source_type, checked, order]
+      properties:
+        id: { type: string, format: uuid }
+        text: { type: string }
+        source_type:
+          type: string
+          enum: [requirement, confirmed_item, pending_item, difference_item]
+          description: "confirmed_item 为已确认档案信息。pending_item 与 difference_item 同属第三类"
+        source_ref: { type: [string, "null"], format: uuid }
+        checked: { type: boolean }
+        note: { type: [string, "null"] }
+        order: { type: integer }
+
+    Viewing:
+      type: object
+      required: [id, property_id, viewed_at, checklist]
+      properties:
+        id: { type: string, format: uuid }
+        property_id: { type: string, format: uuid }
+        viewed_at: { type: string, format: date-time }
+        remark: { type: [string, "null"] }
+        checklist:
+          type: array
+          items: { $ref: '#/components/schemas/ChecklistItem' }
+        observations:
+          type: array
+          items:
+            type: object
+            required: [id, content, created_at]
+            properties:
+              id: { type: string, format: uuid }
+              content: { type: string }
+              created_at: { type: string, format: date-time }
+
+    Communication:
+      type: object
+      required: [id, property_id, occurred_at, current_version]
+      properties:
+        id: { type: string, format: uuid }
+        property_id: { type: string, format: uuid }
+        occurred_at: { type: string, format: date-time }
+        counterparty: { type: [string, "null"] }
+        channel: { type: [string, "null"], enum: [wechat, phone, offline, other, null] }
+        current_version:
+          type: object
+          required: [id, version_no, content, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            version_no: { type: integer }
+            content: { type: string }
+            created_at: { type: string, format: date-time }
+        versions:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              version_no: { type: integer }
+              content: { type: string }
+              created_at: { type: string, format: date-time }
+        attachments:
+          type: array
+          items: { $ref: '#/components/schemas/Material' }
+
+    Issue:
+      type: object
+      required: [id, property_id, title, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        property_id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: [string, "null"] }
+        status: { type: string, enum: [tracking, resolved, closed_unresolved] }
+        links:
+          type: array
+          items:
+            type: object
+            properties:
+              target_type: { type: string, enum: [information_item, material, viewing_record, extracted_claim, verification_item] }
+              target_id: { type: string, format: uuid }
+              label: { type: [string, "null"] }
+        logs:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              content: { type: string }
+              created_at: { type: string, format: date-time }
+
+    VerificationItem:
+      type: object
+      required: [id, item_code, found, disposition, evidence]
+      properties:
+        id: { type: string, format: uuid }
+        item_code:
+          type: string
+          enum: [rent, deposit, payment_cycle, other_fees, lease_term, handover, repair, usage_limit, early_exit, deposit_refund]
+        found: { type: boolean }
+        excerpt: { type: [string, "null"] }
+        locator:
+          type: [object, "null"]
+          properties:
+            page: { type: [integer, "null"] }
+            char_start: { type: [integer, "null"] }
+            char_end: { type: [integer, "null"] }
+        text_match: { type: [string, "null"], enum: [match, mismatch, undetermined, null], description: "found=false 时必须为 null" }
+        archive_value: { type: [string, "null"] }
+        archive_item_id: { type: [string, "null"], format: uuid }
+        evidence:
+          type: array
+          items:
+            type: object
+            properties:
+              role: { type: string, enum: [archive, communication_claim, excluded] }
+              claim_id: { type: [string, "null"], format: uuid }
+              excerpt: { type: [string, "null"] }
+              label: { type: [string, "null"] }
+        disposition: { type: string, enum: [pending, accepted, modified, ignored] }
+        disposition_note: { type: [string, "null"] }
+        manual_excerpt: { type: [string, "null"] }
+        display_hint: { type: [string, "null"] }
+
+    VerificationTask:
+      type: object
+      required: [id, property_id, material_id, status, items]
+      properties:
+        id: { type: string, format: uuid }
+        property_id: { type: string, format: uuid }
+        material_id: { type: string, format: uuid }
+        status: { type: string, enum: [processing, completed] }
+        items:
+          type: array
+          minItems: 10
+          maxItems: 10
+          items: { $ref: '#/components/schemas/VerificationItem' }
+
+    ComparisonDimension:
+      type: object
+      required: [name, source, sort_order]
+      properties:
+        name: { type: string }
+        item_code: { type: [string, "null"] }
+        note: { type: [string, "null"] }
+        source: { type: string, enum: [default, custom] }
+        sort_order: { type: integer, minimum: 1 }
+
+    ComparisonPlan:
+      type: object
+      required: [id, plan_id, name, dimensions, property_ids]
+      properties:
+        id: { type: string, format: uuid }
+        plan_id: { type: string, format: uuid }
+        name: { type: string }
+        dimensions:
+          type: array
+          items: { $ref: '#/components/schemas/ComparisonDimension' }
+        property_ids:
+          type: array
+          items: { type: string, format: uuid }
+
+    ResultCell:
+      type: object
+      required: [property_id, info_status, value_display, source_status, evidence_count]
+      properties:
+        property_id: { type: string, format: uuid }
+        info_status:
+          type: string
+          enum: [confirmed, pending, no_info, difference, not_applicable]
+        match_status: { type: [string, "null"], enum: [match, mismatch, undetermined, null] }
+        value: {}
+        value_display: { type: string }
+        source_item_id: { type: [string, "null"], format: uuid }
+        source_status: { type: string, enum: [available, partial_deleted, unavailable] }
+        evidence_count: { type: integer }
+
+    Result:
+      type: object
+      required: [id, comparison_id, created_at, stale, columns, rows]
+      properties:
+        id: { type: string, format: uuid }
+        comparison_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        stale: { type: boolean, description: "A3: 读取时按输入 updated_at 派生，不落库" }
+        stale_reason:
+          type: array
+          items: { type: string, enum: [requirement_changed, item_changed, dimension_changed] }
+        columns:
+          type: array
+          items:
+            type: object
+            properties:
+              property_id: { type: string, format: uuid }
+              property_name: { type: string }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [dimension, cells]
+            properties:
+              dimension: { $ref: '#/components/schemas/ComparisonDimension' }
+              cells:
+                type: array
+                items: { $ref: '#/components/schemas/ResultCell' }
+        open_issue_count: { type: integer }
+
+    Job:
+      type: object
+      required: [id, task_type, status, attempt, max_attempts]
+      properties:
+        id: { type: string, format: uuid }
+        task_type:
+          type: string
+          enum: [extract_material, extract_commitments, organize_observation, extract_contract_items, summarize_comparison, cleanup_material_file, suggest_issues]
+        status: { type: string, enum: [queued, running, succeeded, failed, needs_manual, cancelled] }
+        target_type: { type: string }
+        target_id: { type: string, format: uuid }
+        attempt: { type: integer }
+        max_attempts: { type: integer }
+        error_code: { type: [string, "null"] }
+        error_message: { type: [string, "null"] }
+        result_summary: {}
+        replayed: { type: boolean }
+        queued_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+
+    AdminOverview:
+      type: object
+      required: [plans, properties, materials, jobs]
+      properties:
+        plans: { type: integer }
+        properties: { type: integer }
+        materials:
+          type: object
+          description: "D-103：待处理数与失败数，不含正文。failed = parse_failed + extraction_failed"
+          required: [pending, failed]
+          properties:
+            pending: { type: integer }
+            failed: { type: integer }
+        jobs:
+          type: object
+          properties:
+            queued: { type: integer }
+            running: { type: integer }
+            failed: { type: integer }
+            needs_manual: { type: integer }
+
+paths:
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: 注册并建立会话（D-105）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, display_name]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                display_name: { type: string, minLength: 1, maxLength: 40 }
+      responses:
+        '200': { description: 注册成功并 Set-Cookie, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: 登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200': { description: 登录成功并 Set-Cookie, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '401': { description: 邮箱或密码不正确，错误码 AUTH_REQUIRED, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: 退出（置 revoked_at）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: 已退出 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: 当前用户
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /plans:
+    get:
+      tags: [plans]
+      summary: 计划列表
+      parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/Size' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Plan' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [plans]
+      summary: 创建计划
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                city: { type: [string, "null"] }
+                area: { type: [string, "null"] }
+                note: { type: [string, "null"] }
+      responses:
+        '201': { description: 已创建, content: { application/json: { schema: { $ref: '#/components/schemas/Plan' } } } }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /plans/{plan_id}:
+    parameters:
+      - { name: plan_id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [plans]
+      summary: 计划详情
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Plan' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [plans]
+      summary: 更新计划
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                city: { type: [string, "null"] }
+                area: { type: [string, "null"] }
+                note: { type: [string, "null"] }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Plan' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /plans/{plan_id}/requirements:
+    parameters:
+      - { name: plan_id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [requirements]
+      summary: 需求列表
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Requirement' } } } }
+    post:
+      tags: [requirements]
+      summary: 新增需求
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, kind, dimension]
+              properties:
+                name: { type: string }
+                content: { type: [string, "null"] }
+                kind: { type: string, enum: [hard, preference] }
+                dimension: { type: string, minLength: 1, maxLength: 32 }
+                unit: { type: [string, "null"] }
+                operator: { type: [string, "null"] }
+                value_number: { type: [number, "null"] }
+                value_text: { type: [string, "null"] }
+                item_code: { type: [string, "null"] }
+                importance: { type: [integer, "null"] }
+      responses:
+        '201': { description: 已创建, content: { application/json: { schema: { $ref: '#/components/schemas/Requirement' } } } }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /requirements/{rid}:
+    parameters:
+      - { name: rid, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [requirements]
+      summary: 修改／暂搁。当前为 shelved 时把 status 改回 active 返回 409，本期不支持恢复
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                content: { type: [string, "null"] }
+                kind: { type: string, enum: [hard, preference] }
+                importance: { type: [integer, "null"] }
+                status: { type: string, enum: [active, shelved], description: "shelved→active 返回 409 STATE_ILLEGAL" }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Requirement' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [requirements]
+      summary: 软删除
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: 已删除 }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /plans/{plan_id}/properties:
+    parameters:
+      - { name: plan_id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [properties]
+      summary: 房源列表
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Property' } } } }
+    post:
+      tags: [properties]
+      summary: 添加房源
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                source_channel: { type: [string, "null"] }
+                source_url: { type: [string, "null"] }
+      responses:
+        '201': { description: 已创建, content: { application/json: { schema: { $ref: '#/components/schemas/Property' } } } }
+
+  /properties/{pid}:
+    parameters:
+      - { name: pid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [properties]
+      summary: 房源详情
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Property' } } } }
+    patch:
+      tags: [properties]
+      summary: 更新房源（含四态，仅用户可改）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                status: { type: string, enum: [to_learn, considering, abandoned, signed] }
+                source_channel: { type: [string, "null"] }
+                source_url: { type: [string, "null"] }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Property' } } } }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /properties/{pid}/overview:
+    parameters:
+      - { name: pid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [properties]
+      summary: 档案总览（四分区计数＋徽标汇总）
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PropertyOverview' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /properties/{pid}/materials:
+    parameters:
+      - { name: pid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [materials]
+      summary: 引用到该房源的材料
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Material' } } } }
+    post:
+      tags: [materials]
+      summary: 上传／粘贴材料（自动入队提取）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+          application/json:
+            schema:
+              type: object
+              required: [content_text]
+              properties:
+                content_text: { type: string, maxLength: 20000 }
+                original_filename: { type: string }
+      responses:
+        '202':
+          description: 已受理
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  material: { $ref: '#/components/schemas/Material' }
+                  job: { oneOf: [{ $ref: '#/components/schemas/Job' }, { type: "null" }] }
+        '413': { description: 文件过大, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '415': { description: 格式不支持, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /materials/{mid}:
+    parameters:
+      - { name: mid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [materials]
+      summary: 材料详情
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Material' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [materials]
+      summary: 墓碑删除并入队清理（B1）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: 已删除（幂等） }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /materials/{mid}/content:
+    parameters:
+      - { name: mid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [materials]
+      summary: 鉴权下载原文
+      responses:
+        '200': { description: 文件流, content: { application/octet-stream: { schema: { type: string, format: binary } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /materials/{mid}/impact:
+    parameters:
+      - { name: mid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [materials]
+      summary: 删除影响预览
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  material_id: { type: string, format: uuid }
+                  links:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        target_type: { type: string }
+                        target_id: { type: string, format: uuid }
+                        label: { type: [string, "null"] }
+                  affected_items:
+                    type: object
+                    properties:
+                      will_clear: { type: integer }
+                      will_keep: { type: integer }
+                  will_clear_assertions: { type: integer }
+
+  /materials/{mid}/extract:
+    parameters:
+      - { name: mid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [materials]
+      summary: 手动重新提取
+      parameters:
+        - { $ref: '#/components/parameters/CsrfToken' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '202':
+          description: 首次受理，replayed=false
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, replayed]
+                properties:
+                  job_id: { type: string, format: uuid }
+                  replayed: { type: boolean }
+        '200':
+          description: 重复提交，replayed=true
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, replayed]
+                properties:
+                  job_id: { type: string, format: uuid }
+                  replayed: { type: boolean }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /materials/{mid}/claims:
+    parameters:
+      - { name: mid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [materials]
+      summary: 本轮/历史提取候选
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Item' } }
+
+  /materials/{mid}/links:
+    parameters:
+      - { name: mid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [materials]
+      summary: 建立材料引用。目标须存在且与材料属于同一计划，否则 404 OVERREACH
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_type, target_id]
+              properties:
+                target_type: { type: string, enum: [property, communication, viewing_record, viewing_observation, verification_task, issue] }
+                target_id: { type: string, format: uuid }
+      responses:
+        '201': { description: 已建立 }
+        '409': { description: 引用已存在 }
+
+  /materials/{mid}/links/{target_type}/{target_id}:
+    parameters:
+      - { name: mid, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: target_type, in: path, required: true, schema: { type: string, enum: [property, communication, viewing_record, viewing_observation, verification_task, issue] } }
+      - { name: target_id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [materials]
+      summary: 解除引用（补充接口 MAT-10）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: 已解除 }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /properties/{pid}/items:
+    parameters:
+      - { name: pid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [items]
+      summary: 档案分区
+      parameters:
+        - { name: confirm_status, in: query, schema: { type: string, enum: [pending, confirmed, recheck, excluded] } }
+        - { name: category, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Item' } } } }
+    post:
+      tags: [items]
+      summary: 手动录入（结果为待确认）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, category, nature, value_type]
+              properties:
+                name: { type: string }
+                category: { type: string }
+                nature: { type: string, minLength: 1 }
+                item_code: { type: [string, "null"] }
+                value_type: { type: string, enum: [text, number, boolean, enum] }
+                value_text: { type: [string, "null"] }
+                value_number: { type: [number, "null"] }
+                value_unit: { type: [string, "null"] }
+                condition_label: { type: [string, "null"] }
+      responses:
+        '201': { description: 已创建（pending）, content: { application/json: { schema: { $ref: '#/components/schemas/Item' } } } }
+
+  /items/{iid}:
+    parameters:
+      - { name: iid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [items]
+      summary: 信息项详情
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Item' }
+                  - type: object
+                    properties:
+                      assertions: { type: array, items: { $ref: '#/components/schemas/Assertion' } }
+                      recheck_context:
+                        type: [object, "null"]
+                        description: 仅 confirm_status=recheck 时非空
+                        required: [baseline, source, before, after]
+                        properties:
+                          baseline:
+                            type: object
+                            properties:
+                              value_text: { type: [string, "null"] }
+                              value_number: { type: [number, "null"] }
+                              value_bool: { type: [boolean, "null"] }
+                              value_unit: { type: [string, "null"] }
+                          source:
+                            type: object
+                            required: [source_type]
+                            properties:
+                              source_type: { type: string, enum: [material, communication, viewing_observation, manual] }
+                              carrier_id: { type: [string, "null"], format: uuid }
+                          before:
+                            type: object
+                            properties:
+                              excerpt: { type: [string, "null"] }
+                              value_text: { type: [string, "null"] }
+                              value_number: { type: [number, "null"] }
+                              value_bool: { type: [boolean, "null"] }
+                              value_unit: { type: [string, "null"] }
+                          after:
+                            type: object
+                            properties:
+                              excerpt: { type: [string, "null"] }
+                              value_text: { type: [string, "null"] }
+                              value_number: { type: [number, "null"] }
+                              value_bool: { type: [boolean, "null"] }
+                              value_unit: { type: [string, "null"] }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /items/{iid}/confirm:
+    parameters:
+      - { name: iid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [items]
+      summary: 确认／修改后确认
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer }
+                value:
+                  type: [object, "null"]
+                  properties:
+                    value_text: { type: [string, "null"] }
+                    value_number: { type: [number, "null"] }
+                    value_unit: { type: [string, "null"] }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Item' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /items/{iid}/exclude:
+    parameters:
+      - { name: iid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [items]
+      summary: 排除
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Item' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /items/{iid}/restore:
+    parameters:
+      - { name: iid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [items]
+      summary: 恢复（回到排除前状态）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Item' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /items/{iid}/recheck:
+    parameters:
+      - { name: iid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [items]
+      summary: 待复核四出口处置（D-104）
+      description: keep 回 confirmed；adopt 更新基线；split 须提交用户已确认的原项与兄弟项，成功后两条均为 confirmed；uncertain 保持 recheck 并开差异。处置前不得自动解除。
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcome, version]
+              properties:
+                outcome: { type: string, enum: [keep, adopt, split, uncertain] }
+                version: { type: integer }
+                payload:
+                  type: object
+                  properties:
+                    value_text: { type: [string, "null"] }
+                    value_number: { type: [number, "null"] }
+                    value_bool: { type: [boolean, "null"] }
+                    value_unit: { type: [string, "null"] }
+                    condition_label: { type: [string, "null"] }
+                    note: { type: [string, "null"] }
+                    original:
+                      type: object
+                      description: split 必填。用户已查看的原项内容
+                      required: [condition_label]
+                      properties:
+                        value_text: { type: [string, "null"] }
+                        value_number: { type: [number, "null"] }
+                        value_bool: { type: [boolean, "null"] }
+                        value_unit: { type: [string, "null"] }
+                        condition_label: { type: string, minLength: 1 }
+                    sibling:
+                      type: object
+                      description: split 必填。用户已查看的兄弟项内容
+                      required: [condition_label]
+                      properties:
+                        name: { type: [string, "null"] }
+                        value_text: { type: [string, "null"] }
+                        value_number: { type: [number, "null"] }
+                        value_bool: { type: [boolean, "null"] }
+                        value_unit: { type: [string, "null"] }
+                        condition_label: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: 信息项数组。split 时含原项与兄弟项，均为 confirmed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Item' } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /items/{iid}/history:
+    parameters:
+      - { name: iid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [items]
+      summary: 变更历史（追加式）
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/History' } }
+
+  /items/{iid}/differences:
+    parameters:
+      - { name: iid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [differences]
+      summary: 差异列表
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Difference' } }
+
+  /differences/{did}/resolve:
+    parameters:
+      - { name: did, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [differences]
+      summary: 差异四出口。keep/adopt/split 写入 keep_baseline/adopt_new/split_conditions 且 resolved；uncertain 保持 open 且 resolution_type 为空。version 为当前信息项的乐观锁版本
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcome, version]
+              properties:
+                outcome: { type: string, enum: [keep, adopt, split, uncertain] }
+                version: { type: integer, description: "当前信息项 Item.version，不是差异记录自身的版本" }
+                note: { type: [string, "null"] }
+                conditions:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  difference: { $ref: '#/components/schemas/Difference' }
+                  item: { $ref: '#/components/schemas/Item' }
+                  sibling_items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Item' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /properties/{pid}/viewings:
+    parameters:
+      - { name: pid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [viewings]
+      summary: 看房列表
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Viewing' } }
+    post:
+      tags: [viewings]
+      summary: 发起看房（生成清单）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [viewed_at]
+              properties:
+                viewed_at: { type: string, format: date-time }
+                remark: { type: [string, "null"] }
+      responses:
+        '201': { description: 已创建, content: { application/json: { schema: { $ref: '#/components/schemas/Viewing' } } } }
+
+  /viewings/{vid}:
+    parameters:
+      - { name: vid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [viewings]
+      summary: 看房详情
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Viewing' } } } }
+    patch:
+      tags: [viewings]
+      summary: 更新备注与清单
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                remark: { type: [string, "null"] }
+                checklist:
+                  type: array
+                  items: { $ref: '#/components/schemas/ChecklistItem' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Viewing' } } } }
+
+  /viewings/{vid}/observations:
+    parameters:
+      - { name: vid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [viewings]
+      summary: 追加文字观察
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, maxLength: 2000 }
+      responses:
+        '201': { description: 已追加 }
+
+  /viewings/{vid}/organize:
+    parameters:
+      - { name: vid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [viewings]
+      summary: 触发观察整理（手动）
+      parameters:
+        - { $ref: '#/components/parameters/CsrfToken' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '202':
+          description: 首次受理，replayed=false
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, replayed]
+                properties:
+                  job_id: { type: string, format: uuid }
+                  replayed: { type: boolean }
+        '200':
+          description: 重复提交，replayed=true
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, replayed]
+                properties:
+                  job_id: { type: string, format: uuid }
+                  replayed: { type: boolean }
+
+  /viewings/{vid}/claims:
+    parameters:
+      - { name: vid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [viewings]
+      summary: 整理出的候选条目
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Claim' } }
+
+  /properties/{pid}/communications:
+    parameters:
+      - { name: pid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [communications]
+      summary: 沟通列表
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Communication' } }
+    post:
+      tags: [communications]
+      summary: 新建沟通（自动入队提取）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [occurred_at, content]
+              properties:
+                occurred_at: { type: string, format: date-time }
+                counterparty: { type: [string, "null"] }
+                channel: { type: [string, "null"], enum: [wechat, phone, offline, other, null] }
+                content: { type: string, maxLength: 20000 }
+                attachment_material_ids:
+                  type: array
+                  items: { type: string, format: uuid }
+      responses:
+        '201': { description: 已创建, content: { application/json: { schema: { $ref: '#/components/schemas/Communication' } } } }
+
+  /communications/{cid}:
+    parameters:
+      - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [communications]
+      summary: 沟通详情（含版本与附件）
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Communication' } } } }
+
+  /communications/{cid}/versions:
+    parameters:
+      - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [communications]
+      summary: 修改/追加（生成新版本，触发提取）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, maxLength: 20000 }
+      responses:
+        '201': { description: 新版本已创建, content: { application/json: { schema: { $ref: '#/components/schemas/Communication' } } } }
+
+  /communications/{cid}/claims:
+    parameters:
+      - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [communications]
+      summary: 条目列表（可按 disposition 过滤）
+      parameters:
+        - { name: disposition, in: query, schema: { type: string, enum: [pending, archived, issue_created, issue_linked, kept, ignored] } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Claim' } }
+
+  /claims/{clid}/dispose:
+    parameters:
+      - { name: clid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [claims]
+      summary: 五档处置
+      description: archive 建/关联信息项＋断言；create_issue / link_issue / keep / ignore。看房条目执行 link_issue 返回 422 VALIDATION_FAILED。沟通条目可以使用 link_issue。
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [archive, create_issue, link_issue, keep, ignore] }
+                content: { type: [string, "null"] }
+                value: {}
+                issue_id: { type: [string, "null"], format: uuid }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Claim' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: 看房条目执行 link_issue, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /properties/{pid}/issues:
+    parameters:
+      - { name: pid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [issues]
+      summary: 问题列表（按状态）
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [tracking, resolved, closed_unresolved] } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Issue' } }
+    post:
+      tags: [issues]
+      summary: 创建问题
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, maxLength: 200 }
+                description: { type: [string, "null"] }
+      responses:
+        '201': { description: 已创建, content: { application/json: { schema: { $ref: '#/components/schemas/Issue' } } } }
+
+  /issues/{iid}:
+    parameters:
+      - { name: iid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [issues]
+      summary: 问题详情
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Issue' } } } }
+    patch:
+      tags: [issues]
+      summary: 更新状态（三态）
+      description: 两种终态都从 tracking 进入。允许 resolved 改回 tracking。不得把 resolved 直接改为 closed_unresolved，否则 409 STATE_ILLEGAL。两种终态不改变信息项。
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [tracking, resolved, closed_unresolved] }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Issue' } } } }
+        '409': { description: resolved 直接改为 closed_unresolved, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /issues/{iid}/logs:
+    parameters:
+      - { name: iid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [issues]
+      summary: 追加处理日志
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, maxLength: 2000 }
+      responses:
+        '201': { description: 已追加 }
+
+  /issues/{iid}/links:
+    parameters:
+      - { name: iid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [issues]
+      summary: 追加依据关联
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_type, target_id]
+              properties:
+                target_type: { type: string, enum: [information_item, material, viewing_record, extracted_claim, verification_item] }
+                target_id: { type: string, format: uuid }
+      responses:
+        '201': { description: 已关联 }
+        '409': { description: 重复关联 }
+
+  /properties/{pid}/verifications:
+    parameters:
+      - { name: pid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [verifications]
+      summary: 核对任务列表
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        material_id: { type: string, format: uuid }
+                        status: { type: string, enum: [processing, completed] }
+    post:
+      tags: [verifications]
+      summary: 发起核对（同事务初始化十行）
+      parameters:
+        - { $ref: '#/components/parameters/CsrfToken' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [material_id]
+              properties:
+                material_id: { type: string, format: uuid }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        '202':
+          description: 首次受理，replayed=false
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verification_id, job_id, replayed]
+                properties:
+                  verification_id: { type: string, format: uuid }
+                  job_id: { type: string, format: uuid }
+                  replayed: { type: boolean }
+        '200':
+          description: 重复提交，replayed=true
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verification_id, job_id, replayed]
+                properties:
+                  verification_id: { type: string, format: uuid }
+                  job_id: { type: string, format: uuid }
+                  replayed: { type: boolean }
+
+  /verifications/{vid}:
+    parameters:
+      - { name: vid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [verifications]
+      summary: 任务＋十项
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/VerificationTask' } } } }
+
+  /verification-items/{viid}:
+    parameters:
+      - { name: viid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [verifications]
+      summary: 单项详情
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/VerificationItem' } } } }
+
+  /verification-items/{viid}/disposition:
+    parameters:
+      - { name: viid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [verifications]
+      summary: 逐项处置。accept/modify/ignore/manual 分别存储为 accepted/modified/ignored/modified。manual 同时写入 manual_excerpt
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [accept, modify, ignore, manual] }
+                excerpt: { type: [string, "null"] }
+                note: { type: [string, "null"] }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/VerificationItem' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /plans/{plan_id}/comparisons:
+    parameters:
+      - { name: plan_id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [comparisons]
+      summary: 方案列表
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ComparisonPlan' } }
+    post:
+      tags: [comparisons]
+      summary: 创建方案
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                property_ids:
+                  type: array
+                  items: { type: string, format: uuid }
+      responses:
+        '201': { description: 已创建, content: { application/json: { schema: { $ref: '#/components/schemas/ComparisonPlan' } } } }
+
+  /comparisons/{cid}:
+    parameters:
+      - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [comparisons]
+      summary: 方案＋维度
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ComparisonPlan' } } } }
+    patch:
+      tags: [comparisons]
+      summary: 维度整体替换（含排序）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dimensions]
+              properties:
+                dimensions:
+                  type: array
+                  items: { $ref: '#/components/schemas/ComparisonDimension' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ComparisonPlan' } } } }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /comparisons/{cid}/properties:
+    parameters:
+      - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [comparisons]
+      summary: 加入房源
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [property_id]
+              properties:
+                property_id: { type: string, format: uuid }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ComparisonPlan' } } } }
+        '422': { description: 跨计划或重复 }
+
+  /comparisons/{cid}/properties/{property_id}:
+    parameters:
+      - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: property_id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [comparisons]
+      summary: 移除房源（补充接口 CMP-06，替代 DELETE+body）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: 已移除 }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /comparisons/{cid}/generate:
+    parameters:
+      - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [comparisons]
+      summary: 生成比较快照（同步）
+      parameters:
+        - { $ref: '#/components/parameters/CsrfToken' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '200':
+          description: 已生成。同步接口，首次与重复都是 200，正文含 replayed
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Result' }
+                  - type: object
+                    required: [replayed]
+                    properties:
+                      replayed: { type: boolean }
+        '422': { description: 参与房源不足两套 }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /comparisons/{cid}/results:
+    parameters:
+      - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [comparisons]
+      summary: 结果列表
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        created_at: { type: string, format: date-time }
+                        stale: { type: boolean }
+
+  /results/{rid}:
+    parameters:
+      - { name: rid, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [comparisons]
+      summary: 结果详情（含 A3 派生的 stale）
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Result' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /jobs/{job_id}:
+    parameters:
+      - { name: job_id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [jobs]
+      summary: 任务状态
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /jobs:
+    get:
+      tags: [jobs]
+      summary: 目标相关任务
+      parameters:
+        - { name: target_type, in: query, required: true, schema: { type: string } }
+        - { name: target_id, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Job' } }
+
+  /admin/overview:
+    get:
+      tags: [admin]
+      summary: 后台概览（聚合计数，不含正文）
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminOverview' } } } }
+        '404': { description: 非 admin 一律 404 }
+
+  /admin/demo/reset:
+    post:
+      tags: [admin]
+      summary: 重置演示数据（不影响真实数据）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scope: { type: string, enum: [demo_only], default: demo_only }
+      responses:
+        '200':
+          description: 已重置
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reset: { type: boolean }
+                  plans: { type: integer }
+        '404': { description: 非 admin 一律 404 }
+
+  /admin/jobs:
+    get:
+      tags: [admin]
+      summary: 任务监控（仅元数据）
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [queued, running, succeeded, failed, needs_manual, cancelled] } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Job' } } } }
+        '404': { description: 非 admin 一律 404 }

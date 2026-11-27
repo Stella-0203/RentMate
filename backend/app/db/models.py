@@ -1,0 +1,9 @@
+"""Import Sprint 0 models so they share one metadata registry."""
+
+
+def import_all_models() -> None:
+    from app.modules.agent import models as agent_models
+    from app.modules.identity import models as identity_models
+    from app.modules.planning import models as planning_models
+
+    _ = (agent_models, identity_models, planning_models)

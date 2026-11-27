@@ -1,0 +1,69 @@
+{
+  "_scenario": "执行中 / 已成功 / 需人工 / 失败。与材料上的 latest_job 使用同一 id 和状态",
+  "items": [
+    {
+      "id": "50000000-0000-4000-8000-000000000001",
+      "task_type": "extract_material",
+      "status": "running",
+      "target_type": "material",
+      "target_id": "40000000-0000-4000-8000-000000000001",
+      "attempt": 1,
+      "max_attempts": 3,
+      "error_code": null,
+      "error_message": null,
+      "result_summary": null,
+      "replayed": false,
+      "queued_at": "2026-11-26T10:00:02+08:00",
+      "started_at": "2026-11-26T10:00:03+08:00",
+      "finished_at": null
+    },
+    {
+      "id": "50000000-0000-4000-8000-000000000002",
+      "task_type": "extract_contract_items",
+      "status": "needs_manual",
+      "target_type": "verification_task",
+      "target_id": "a0000000-0000-4000-8000-000000000001",
+      "attempt": 3,
+      "max_attempts": 3,
+      "error_code": "LLM_SCHEMA_INVALID",
+      "error_message": "连续 3 次结构化输出校验失败，请手动补充摘录",
+      "result_summary": { "created": 0, "rejected": 10 },
+      "replayed": false,
+      "queued_at": "2026-11-26T11:05:00+08:00",
+      "started_at": "2026-11-26T11:05:01+08:00",
+      "finished_at": "2026-11-26T11:06:40+08:00"
+    },
+    {
+      "id": "50000000-0000-4000-8000-000000000003",
+      "task_type": "extract_material",
+      "status": "succeeded",
+      "target_type": "material",
+      "target_id": "40000000-0000-4000-8000-000000000001",
+      "attempt": 1,
+      "max_attempts": 3,
+      "error_code": null,
+      "error_message": null,
+      "result_summary": { "created": 3, "rejected": 1 },
+      "replayed": false,
+      "queued_at": "2026-11-26T09:58:00+08:00",
+      "started_at": "2026-11-26T09:58:01+08:00",
+      "finished_at": "2026-11-26T09:58:22+08:00"
+    },
+    {
+      "id": "50000000-0000-4000-8000-000000000004",
+      "task_type": "cleanup_material_file",
+      "status": "failed",
+      "target_type": "material",
+      "target_id": "40000000-0000-4000-8000-000000000004",
+      "attempt": 3,
+      "max_attempts": 3,
+      "error_code": "STORAGE_DELETE_FAILED",
+      "error_message": "文件删除失败，需人工按 storage_key 清理",
+      "result_summary": null,
+      "replayed": false,
+      "queued_at": "2026-11-26T12:00:00+08:00",
+      "started_at": "2026-11-26T12:00:01+08:00",
+      "finished_at": "2026-11-26T12:02:30+08:00"
+    }
+  ]
+}

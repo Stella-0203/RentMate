@@ -1,0 +1,8 @@
+erDiagram
+  USERS ||--o{ RENTAL_PLANS : owns
+  USERS ||--o{ USER_SESSIONS : has
+  USERS ||--o{ AUDIT_LOGS : generates
+  USERS ||--o{ AGENT_JOBS : submits
+  RENTAL_PLANS ||--o{ REQUIREMENTS : has
+  RENTAL_PLANS ||--o{ PROPERTIES : contains
+  RENTAL_PLANS |o--o{ AGENT_JOBS : scopes

@@ -1,0 +1,32 @@
+flowchart LR
+  SH["shared"] 
+  PORT["app/ports：LlmPort / StoragePort / AuthPort"]
+  ID["identity"] --> PL["planning"]
+  PL --> PR["property"]
+  PR --> AR["archive"]
+  PR --> VW["viewing"]
+  PR --> CM["communication"]
+  EX["extraction"] --> AR
+  EX --> VW
+  EX --> CM
+  EX --> IS["issue"]
+  EX --> PORT
+  VE["verification"] --> PR
+  VE --> AR
+  VE --> EX
+  VE --> PORT
+  CO["comparison"] --> PL
+  CO --> PR
+  CO --> AR
+  CO --> IS
+  IS --> PR
+  AG["agent：LlmPort 适配器 + AgentJob"] 
+  AG -. 实现 .-> PORT
+  AD["admin"] --> ID
+  AD --> PL
+  AD --> PR
+  AD --> AR
+  AD --> AG
+  SH -. 工具 .- ID
+  SH -. 工具 .- AR
+  SH -. 工具 .- EX
