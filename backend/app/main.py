@@ -6,8 +6,11 @@ from fastapi import FastAPI
 
 from app.core.logging import configure_logging
 from app.core.settings import Settings, get_settings
-from app.db.session import create_db_engine, database_url_or_raise
+from app.db.session import create_db_engine, create_session_factory, database_url_or_raise
 from app.health import router as health_router
+from app.modules.identity.api import router as auth_router
+from app.shared.errors import register_exception_handlers
+from app.shared.request_context import RequestContextMiddleware
 
 
 @asynccontextmanager
@@ -16,6 +19,7 @@ async def _lifespan(app: FastAPI):
     settings.storage_path.mkdir(parents=True, exist_ok=True)
     engine = create_db_engine(settings.database_url)
     app.state.engine = engine
+    app.state.session_factory = create_session_factory(engine)
     try:
         yield
     finally:
@@ -30,7 +34,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging()
     app = FastAPI(title="RentMate", version="0.1.0", lifespan=_lifespan)
     app.state.settings = resolved
+    app.add_middleware(RequestContextMiddleware)
+    register_exception_handlers(app)
     app.include_router(health_router)
+    app.include_router(auth_router, prefix="/api/v1")
     return app
 
 

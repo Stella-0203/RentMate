@@ -27,4 +27,10 @@ def test_healthz_responds_when_database_is_down(tmp_path: Path) -> None:
 
 def test_openapi_exposes_only_the_health_route(tmp_path: Path) -> None:
     app = create_app(_settings(tmp_path))
-    assert set(app.openapi()["paths"]) == {"/healthz"}
+    assert set(app.openapi()["paths"]) == {
+        "/healthz",
+        "/api/v1/auth/register",
+        "/api/v1/auth/login",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/me",
+    }
