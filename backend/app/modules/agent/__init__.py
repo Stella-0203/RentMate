@@ -1,1 +1,1 @@
-"""Agent job persistence. No gateway, prompts, or job execution."""
+"""Agent queue primitives. No gateway, prompts, or job handlers."""
