@@ -1,5 +1,7 @@
 import { createRouter, createWebHistory } from "vue-router"
 import RouteShell from "../views/RouteShell.vue"
+import AuthPage from "../views/auth/AuthPage.vue"
+import PlansListPage from "../views/plans/PlansListPage.vue"
 import { useAuthStore } from "../stores/auth"
 
 declare module "vue-router" {
@@ -16,18 +18,18 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: [
     {
+      // 根路由重定向到计划列表（B3-C）；未登录由守卫继续转到 /auth，已登录直达 /plans
       path: "/",
-      component: RouteShell,
-      meta: { title: "工程骨架", requiresAuth: true },
+      redirect: "/plans",
     },
     {
       path: "/auth",
-      component: RouteShell,
+      component: AuthPage,
       meta: { title: "登录与注册", guestOnly: true },
     },
     {
       path: "/plans",
-      component: RouteShell,
+      component: PlansListPage,
       meta: { title: "我的计划", requiresAuth: true },
     },
     {

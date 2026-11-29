@@ -1,5 +1,5 @@
 /**
- * Mock 路由表与统一分发（D1-S2-3A：仅 GET；写路由在后续阶段按页面节奏补齐）
+ * Mock 路由表与统一分发（D1-S2-3A 建表；写路由按页面节奏接入——D1 认证、D2-B2 POST /plans）
  *
  * 职责：method + path 匹配路由 → 提取 path/query 参数 → 读取 MockDb 组装响应。
  * 响应形状严格对照 API_OPENAPI_V1.yaml（分页 5 列表 / {items} 3 列表 / 单对象）。
@@ -261,6 +261,23 @@ function asRecord(body: unknown): Record<string, unknown> | null {
   return body as Record<string, unknown>
 }
 
+/** 可选 nullable 文本字段收窄（契约 type: [string, "null"]）：缺失或 null → null；
+ * 非字符串记入 type 校验问题并按 null 处理，避免脏类型进入 DTO */
+function optionalNullableText(
+  value: unknown,
+  field: string,
+  issues: { field: string; issue: string }[],
+): string | null {
+  if (value === undefined || value === null) {
+    return null
+  }
+  if (typeof value !== "string") {
+    issues.push({ field, issue: "type" })
+    return null
+  }
+  return value
+}
+
 /** 注册邮箱格式（Mock 级校验，契约 OpenAPI format: email） */
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -326,7 +343,7 @@ function materialsForProperty(pid: string): Material[] {
 }
 
 /* ---------------------------------------------------------------------------
- * 路由表（17 条 GET；路径与响应形状以 API_OPENAPI_V1.yaml 为准）
+ * 路由表（GET 17 条 + 写 4 条；路径与响应形状以 API_OPENAPI_V1.yaml 为准）
  * ------------------------------------------------------------------------- */
 
 const mockRoutes: MockRoute[] = [
@@ -419,6 +436,50 @@ const mockRoutes: MockRoute[] = [
     handler: ({ query }) => {
       const { page, size } = parsePaging(query)
       return paged(mockPlans.all(), page, size)
+    },
+  },
+  {
+    method: "POST",
+    pattern: "plans",
+    handler: ({ body }) => {
+      // 契约 yaml:646-664：name 必填 1–80；city/area/note 可选 nullable；无 Idempotency-Key。
+      // 会话与 CSRF 由 dispatch 全局校验；成功经 MockStatusBody 返回 201 + 完整 Plan
+      //（is_demo/两计数按 D2-B2 已批准规则固定，时间戳复用 nowIso，仅内存态）。
+      const record = asRecord(body)
+      const issues: { field: string; issue: string }[] = []
+      const rawName = record?.name
+      let name = ""
+      if (rawName === undefined) {
+        issues.push({ field: "name", issue: "required" })
+      } else if (typeof rawName !== "string") {
+        issues.push({ field: "name", issue: "type" })
+      } else if (rawName.length < 1) {
+        issues.push({ field: "name", issue: "min_length" })
+      } else if (rawName.length > 80) {
+        issues.push({ field: "name", issue: "max_length" })
+      } else {
+        name = rawName
+      }
+      const city = optionalNullableText(record?.city, "city", issues)
+      const area = optionalNullableText(record?.area, "area", issues)
+      const note = optionalNullableText(record?.note, "note", issues)
+      if (issues.length > 0) {
+        throw mockError(422, "VALIDATION_FAILED", "计划信息校验失败", issues)
+      }
+      const plan: Plan = {
+        id: crypto.randomUUID(),
+        name,
+        city,
+        area,
+        note,
+        is_demo: false,
+        requirement_count: 0,
+        property_count: 0,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      }
+      mockPlans.add(plan)
+      return { status: 201, body: plan }
     },
   },
   {
