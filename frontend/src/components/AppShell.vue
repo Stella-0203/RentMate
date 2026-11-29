@@ -126,7 +126,7 @@ function handleCommand(command: string | number | object): void {
 
 .shell-header {
   flex-shrink: 0;
-  background: #ffffff;
+  background: #eaf2ff;
   border-bottom: 1px solid #e5e7eb;
   padding: 0 16px;
 }
@@ -163,8 +163,8 @@ function handleCommand(command: string | number | object): void {
 
 .shell-title {
   margin: 0;
-  font-size: 17px;
-  font-weight: 600;
+  font-size: 24px;
+  font-weight: 700;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

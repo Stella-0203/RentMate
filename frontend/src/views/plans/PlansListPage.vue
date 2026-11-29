@@ -198,7 +198,7 @@ async function handleCreate(): Promise<void> {
     </template>
 
     <template #actions>
-      <el-button type="primary" @click="openCreateDialog">新建计划</el-button>
+      <el-button type="primary" class="create-plan-btn" @click="openCreateDialog">新建计划</el-button>
     </template>
 
     <el-alert
@@ -302,6 +302,23 @@ async function handleCreate(): Promise<void> {
 /* 页面骨架（限宽/padding/页头）由 AppShell 提供，页面自身不再包容器，避免双重限宽 */
 .page-subtitle {
   margin: 0;
+}
+
+/* 标题区创建按钮：仅覆盖标题区这一个按钮的品牌色与状态，
+   经 EP 按钮 CSS 变量注入，不影响弹窗内"创建"按钮与全局 primary */
+.create-plan-btn {
+  --el-button-bg-color: #3987f6;
+  --el-button-border-color: #3987f6;
+  --el-button-text-color: #ffffff;
+  --el-button-hover-bg-color: #74abf9;
+  --el-button-hover-border-color: #74abf9;
+  --el-button-hover-text-color: #ffffff;
+  --el-button-active-bg-color: #2e6cc5;
+  --el-button-active-border-color: #2e6cc5;
+  --el-button-active-text-color: #ffffff;
+  --el-button-disabled-bg-color: #9cc3fb;
+  --el-button-disabled-border-color: #9cc3fb;
+  --el-button-disabled-text-color: #ffffff;
 }
 
 .state-alert {
