@@ -18,3 +18,35 @@ p,
 li {
   line-height: 1.6;
 }
+
+/* ---------------------------------------------------------------------------
+ * Day 1 共享基础样式
+ * 新页面（需求管理 / 房源工作台 / 404 / 连接失败）复用；既有 D2/D3 页面保持
+ * 各自 scoped 样式不变，避免视觉基线回归。
+ * ------------------------------------------------------------------------- */
+
+/* 白色面板：与 el-card / D3 工作台卡片同边框、圆角与轻阴影 */
+.rm-panel {
+  background: #ffffff;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  padding: 16px;
+  box-shadow: 0 0 12px rgba(0, 0, 0, 0.12);
+  box-sizing: border-box;
+}
+
+/* 品牌主按钮：经 EP 按钮 CSS 变量注入，不影响其他按钮 */
+.rm-brand-btn {
+  --el-button-bg-color: #3987f6;
+  --el-button-border-color: #3987f6;
+  --el-button-text-color: #ffffff;
+  --el-button-hover-bg-color: #74abf9;
+  --el-button-hover-border-color: #74abf9;
+  --el-button-hover-text-color: #ffffff;
+  --el-button-active-bg-color: #2e6cc5;
+  --el-button-active-border-color: #2e6cc5;
+  --el-button-active-text-color: #ffffff;
+  --el-button-disabled-bg-color: #9cc3fb;
+  --el-button-disabled-border-color: #9cc3fb;
+  --el-button-disabled-text-color: #ffffff;
+}
