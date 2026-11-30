@@ -1,1 +1,1 @@
-"""Planning persistence required by the job foreign key. No plan use cases."""
+"""Planning persistence. Rental plans and requirements; no plan use cases."""

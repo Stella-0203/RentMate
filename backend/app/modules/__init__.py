@@ -1,1 +1,1 @@
-"""Feature modules. Sprint 0 only registers the tables needed for a base migration."""
+"""Feature modules. Models register through app.db.models.import_all_models."""
