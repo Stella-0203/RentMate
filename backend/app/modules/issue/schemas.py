@@ -1,0 +1,107 @@
+"""Issue module API schemas.
+
+Shapes mirror API_CONTRACT_V1 §2.8/§3.10, ENUM_DICTIONARY_V1 §9, and the M09
+module spec. The contract DTO exposes id/property_id/title/description/
+status/links/logs only. The phase-4 `issues` table additionally has origin /
+priority / timestamps:
+- `priority` is already on the field-audit pending list (DB has it, the API
+  does not) — the API layer follows the contract and does not carry it;
+- `origin` is server-managed ('manual' for user-created issues; M07/M05/M08
+  pass their own origin when they create issues);
+- timestamps are omitted like PropertyDTO.
+
+`label` on links is derived from the linked target at read time and is not
+stored (phase-4 issue_links has no label column).
+"""
+
+from datetime import datetime
+from enum import StrEnum
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class IssueStatus(StrEnum):
+    """ENUM_DICTIONARY_V1 §9. Two terminals both entered from tracking;
+    closed_unresolved != resolved (D-49: 关闭≠解决)."""
+
+    TRACKING = "tracking"
+    RESOLVED = "resolved"
+    CLOSED_UNRESOLVED = "closed_unresolved"
+
+
+class LinkTargetType(StrEnum):
+    """ENUM_DICTIONARY_V1 §9: five link target kinds. The storage code is
+    extracted_claim, NOT claim."""
+
+    INFORMATION_ITEM = "information_item"
+    MATERIAL = "material"
+    VIEWING_RECORD = "viewing_record"
+    EXTRACTED_CLAIM = "extracted_claim"
+    VERIFICATION_ITEM = "verification_item"
+
+
+class IssueCreate(BaseModel):
+    """POST /properties/{pid}/issues body (ISSUE-02): title required,
+    description optional."""
+
+    title: str = Field(min_length=1, max_length=200)  # phase-4 column varchar(200)
+    description: str | None = None
+
+
+class IssueUpdate(BaseModel):
+    """PATCH /issues/{iid} body (ISSUE-04): {status} only — the M09 spec
+    defines no other updatable field."""
+
+    status: IssueStatus
+
+
+class LinkCreate(BaseModel):
+    """POST /issues/{iid}/links body (ISSUE-06). Same-property validation and
+    duplicate rejection live in the service/repo layers (tier 2)."""
+
+    target_type: LinkTargetType
+    target_id: UUID
+
+
+class LogCreate(BaseModel):
+    """POST /issues/{iid}/logs body (ISSUE-05). Append-only; no upper length
+    is defined anywhere (phase-4 column is text)."""
+
+    content: str = Field(min_length=1)
+
+
+class LinkDTO(BaseModel):
+    """Contract §3.10: {target_type, target_id, label}."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    target_type: LinkTargetType
+    target_id: UUID
+    label: str
+
+
+class IssueLogDTO(BaseModel):
+    """Contract §3.10: {id, content, created_at}. id is bigserial per
+    phase-4 §3.7.3, not a UUID."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    content: str
+    created_at: datetime
+
+
+class IssueDTO(BaseModel):
+    """GET /properties/{pid}/issues item and GET /issues/{iid} response.
+    Contract §3.10: no timestamps, no priority, no origin on the API."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    property_id: UUID
+    title: str
+    description: str | None = None
+    status: IssueStatus
+    links: list[LinkDTO] = Field(default_factory=list)
+    logs: list[IssueLogDTO] = Field(default_factory=list)
