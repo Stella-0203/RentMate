@@ -21,11 +21,14 @@ import type {
   AdminOverview,
   ApiError,
   Assertion,
-  AssertionSourceType,
   Claim,
   Communication,
+  Difference,
   ErrorCode,
-  Item,
+  History,
+  ItemConfirmStatus,
+  ItemDetail,
+  ItemValueInput,
   Job,
   Material,
   Plan,
@@ -44,7 +47,9 @@ import adminOverviewFixture from "../../../../mock/fixtures/admin_overview.json"
 import claimsListFixture from "../../../../mock/fixtures/claims_list.json"
 import communicationsListFixture from "../../../../mock/fixtures/communications_list.json"
 import comparisonResultFixture from "../../../../mock/fixtures/comparison_result.json"
+import differencesListFixture from "../../../../mock/fixtures/differences_list.json"
 import errorsFixture from "../../../../mock/fixtures/errors.json"
+import itemAssertionsFixture from "../../../../mock/fixtures/item_assertions.json"
 import itemRecheckFixture from "../../../../mock/fixtures/item_recheck.json"
 import itemsMixedFixture from "../../../../mock/fixtures/items_mixed.json"
 import jobsFixture from "../../../../mock/fixtures/jobs.json"
@@ -71,33 +76,8 @@ export type MaterialLinkTargetType =
   | "verification_task"
   | "issue"
 
-/** 待复核值快照（API_CONTRACT_V1 §5.3 recheck_context.baseline） */
-export interface RecheckValueSnapshot {
-  value_text?: string | null
-  value_number?: number | null
-  value_bool?: boolean | null
-  value_unit?: string | null
-}
-
-/** 待复核摘录快照（API_CONTRACT_V1 §5.3 recheck_context.before/after） */
-export interface RecheckExcerptSnapshot extends RecheckValueSnapshot {
-  excerpt?: string | null
-}
-
-/** 待复核上下文（API_CONTRACT_V1 §3.6「recheck_context 仅详情」+ §4.4/§5.3；
- * OpenAPI Item schema 未列该字段，属 MD↔yaml 缺口，类型按契约正文派生——已列入回写清单） */
-export interface RecheckContext {
-  baseline: RecheckValueSnapshot
-  source: { source_type: AssertionSourceType; carrier_id?: Uuid | null }
-  before: RecheckExcerptSnapshot
-  after: RecheckExcerptSnapshot
-}
-
-/** 信息项详情形态：列表字段 + 详情扩展（fixture item_recheck.json） */
-export type ItemDetail = Item & {
-  assertions?: Assertion[]
-  recheck_context?: RecheckContext | null
-}
+/** fixture 的 Mock-only 差异候选值；_candidate_value 会被 asDto 剥离，不进入 DTO */
+type DifferenceFixture = Difference & { _candidate_value?: ItemValueInput }
 
 /** 删除影响预览（API_CONTRACT_V1 §4.7；OpenAPI 为内联响应结构） */
 export interface MaterialImpact {
@@ -129,6 +109,13 @@ export interface MockDb {
   properties: Property[]
   propertyOverviews: PropertyOverview[]
   items: ItemDetail[]
+  /** 信息项变更历史（只增；本批写入，供后续 F15 使用） */
+  itemHistory: History[]
+  /** 排除前状态（Mock 内部字段，不进入任何 API 响应） */
+  itemPreviousStatus: Record<Uuid, ItemConfirmStatus>
+  differences: Difference[]
+  /** F14 adopt 所需的候选结构化值（Mock-only，不进入 DifferenceDTO） */
+  differenceCandidateValues: Record<Uuid, ItemValueInput>
   materials: Material[]
   materialImpacts: MaterialImpact[]
   jobs: Job[]
@@ -209,7 +196,9 @@ deepFreeze(adminOverviewFixture)
 deepFreeze(claimsListFixture)
 deepFreeze(communicationsListFixture)
 deepFreeze(comparisonResultFixture)
+deepFreeze(differencesListFixture)
 deepFreeze(errorsFixture)
+deepFreeze(itemAssertionsFixture)
 deepFreeze(itemRecheckFixture)
 deepFreeze(itemsMixedFixture)
 deepFreeze(jobsFixture)
@@ -230,6 +219,9 @@ deepFreeze(viewingsListFixture)
 function createInitialDb(): MockDb {
   const conflicts: MockDataConflict[] = []
   const conflictingAttachments: Material[] = []
+  const itemHistory: History[] = []
+  const itemPreviousStatus: Record<Uuid, ItemConfirmStatus> = {}
+  const differenceCandidateValues: Record<Uuid, ItemValueInput> = {}
 
   // 计划：plans_list 为集合基线；plan_detail 为同 id 详情副本，键序无关比对后合并或记冲突
   const plans = asDto<Plan[]>(plansListFixture.items)
@@ -270,6 +262,26 @@ function createInitialDb(): MockDb {
   } else {
     items.push(recheckDetail)
   }
+
+  // 候选来源断言：只补 items_mixed 中尚无详情断言的待确认项（002/007）。
+  // 不覆盖 item_recheck 已并入的 003 断言；每条断言的 carrier 必须指向同计划材料。
+  const itemAssertions = asDto<Assertion[]>(itemAssertionsFixture.assertions)
+  for (const assertion of itemAssertions) {
+    const item = items.find((candidate) => candidate.id === assertion.item_id)
+    if (item !== undefined) {
+      item.assertions = [...(item.assertions ?? []), assertion]
+    }
+  }
+
+  // 差异：公开字段严格按 DifferenceDTO；fixture 的 _candidate_value 是 Mock-only
+  // 的 adopt 候选值，先读入内部映射，再由 asDto 剥离下划线元数据，绝不进入响应。
+  const rawDifferences = differencesListFixture.items as DifferenceFixture[]
+  for (const raw of rawDifferences) {
+    if (raw._candidate_value !== undefined) {
+      differenceCandidateValues[raw.id] = structuredClone(raw._candidate_value)
+    }
+  }
+  const differences = asDto<Difference[]>(differencesListFixture.items)
 
   // 材料（B1）：materials_list 为 canonical（D-98 材料属计划）；
   // communications 附件中同 id 但 origin/created_at 不同的记录不覆盖、不合并，
@@ -317,6 +329,10 @@ function createInitialDb(): MockDb {
     properties,
     propertyOverviews,
     items,
+    itemHistory,
+    itemPreviousStatus,
+    differences,
+    differenceCandidateValues,
     materials,
     materialImpacts,
     jobs,
@@ -354,6 +370,28 @@ export function resetMockDb(): void {
 export function matchesMockBaseline(): boolean {
   getMockDb()
   return JSON.stringify(dbInstance) === baselineJson
+}
+
+/** 追加一条信息项历史（只增不改；ID 为 Mock 内的 bigserial 近似） */
+export function addMockItemHistory(entry: Omit<History, "id">): History {
+  const db = getMockDb()
+  const nextId = db.itemHistory.reduce((max, record) => Math.max(max, record.id), 0) + 1
+  const record: History = { id: nextId, ...entry }
+  db.itemHistory.push(record)
+  return record
+}
+
+/** 记录排除前状态（仅 Mock 内部；不进入 DTO） */
+export function setMockItemPreviousStatus(itemId: Uuid, status: ItemConfirmStatus): void {
+  getMockDb().itemPreviousStatus[itemId] = status
+}
+
+/** 取出并清除排除前状态（恢复时使用） */
+export function popMockItemPreviousStatus(itemId: Uuid): ItemConfirmStatus | undefined {
+  const db = getMockDb()
+  const status = db.itemPreviousStatus[itemId]
+  delete db.itemPreviousStatus[itemId]
+  return status
 }
 
 /* ---------------------------------------------------------------------------
@@ -406,6 +444,7 @@ export const mockRequirements: CollectionOps<Requirement> = createCollectionOps(
 export const mockProperties: CollectionOps<Property> = createCollectionOps((db) => db.properties)
 export const mockMaterials: CollectionOps<Material> = createCollectionOps((db) => db.materials)
 export const mockItems: CollectionOps<ItemDetail> = createCollectionOps((db) => db.items)
+export const mockDifferences: CollectionOps<Difference> = createCollectionOps((db) => db.differences)
 export const mockJobs: CollectionOps<Job> = createCollectionOps((db) => db.jobs)
 export const mockViewings: CollectionOps<Viewing> = createCollectionOps((db) => db.viewings)
 export const mockCommunications: CollectionOps<Communication> = createCollectionOps((db) => db.communications)
@@ -434,6 +473,10 @@ export function upsertMockPropertyOverview(record: PropertyOverview): PropertyOv
     list.push(record)
   }
   return record
+}
+
+export function getMockDifferenceCandidateValue(differenceId: Uuid): ItemValueInput | undefined {
+  return getMockDb().differenceCandidateValues[differenceId]
 }
 
 export function getMockMaterialImpact(materialId: Uuid): MaterialImpact | undefined {

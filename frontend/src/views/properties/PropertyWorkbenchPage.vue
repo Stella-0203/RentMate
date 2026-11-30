@@ -30,6 +30,7 @@ import EmptyState from "../../components/EmptyState.vue"
 import PageError from "../../components/PageError.vue"
 import SourceInfo from "../../components/SourceInfo.vue"
 import StatusBadge from "../../components/StatusBadge.vue"
+import ArchiveTab from "../../components/property/ArchiveTab.vue"
 import { PROPERTY_STATUS_TEXT } from "../../types/enums"
 import type { Plan, Property, PropertyStatus } from "../../types/api"
 
@@ -77,7 +78,7 @@ const TABS: readonly TabDef[] = [
     key: "archive",
     label: "档案",
     title: "房源档案",
-    description: "按确认状态查看这套房的信息，并在后续版本中处理差异与来源。",
+    description: "按确认状态查看信息，处理待确认候选、待复核项与来源差异；来源历史在后续批次提供。",
     emptyTitle: "档案数据尚未接入",
     emptyDescription: "当前页签为结构预览。后续版本将在此展示已确认、待确认、待复核和已排除的信息。",
     blocks: [
@@ -525,20 +526,24 @@ onBeforeUnmount(() => {
             <p class="tab-desc">{{ activeTabDef.description }}</p>
           </header>
 
-          <EmptyState
-            :title="activeTabDef.emptyTitle"
-            :description="activeTabDef.emptyDescription"
-            compact
-          />
+          <ArchiveTab v-if="activeTab === 'archive'" :pid="pid" />
 
-          <div class="tab-blocks">
-            <div v-for="block in activeTabDef.blocks" :key="block.title" class="tab-block">
-              <h4 class="tab-block-title">{{ block.title }}</h4>
-              <p class="tab-block-hint">{{ block.hint }}</p>
+          <template v-else>
+            <EmptyState
+              :title="activeTabDef.emptyTitle"
+              :description="activeTabDef.emptyDescription"
+              compact
+            />
+
+            <div class="tab-blocks">
+              <div v-for="block in activeTabDef.blocks" :key="block.title" class="tab-block">
+                <h4 class="tab-block-title">{{ block.title }}</h4>
+                <p class="tab-block-hint">{{ block.hint }}</p>
+              </div>
             </div>
-          </div>
 
-          <p class="tab-reserved">预留操作入口：{{ activeTabDef.reserved }}</p>
+            <p class="tab-reserved">预留操作入口：{{ activeTabDef.reserved }}</p>
+          </template>
         </div>
       </section>
     </template>

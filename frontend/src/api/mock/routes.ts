@@ -27,9 +27,14 @@ import type {
   ApiError,
   Claim,
   ClaimDisposition,
+  Difference,
   ErrorCode,
+  History,
+  HistoryValueSnapshot,
   Item,
   ItemConfirmStatus,
+  ItemDetail,
+  ItemValueInput,
   Job,
   Material,
   PageMeta,
@@ -46,16 +51,18 @@ import type {
   Communication,
 } from "../../types/api"
 
-import type { ItemDetail, MaterialImpact } from "./db"
+import type { MaterialImpact } from "./db"
 
 import {
+  addMockItemHistory,
   getMockAdminOverview,
+  getMockDifferenceCandidateValue,
   getMockMaterialImpact,
-  getMockPropertyOverview,
   getMockUser,
   mockClaims,
   mockCommunications,
   mockComparisonResults,
+  mockDifferences,
   mockItems,
   mockJobs,
   mockMaterials,
@@ -64,6 +71,8 @@ import {
   mockRequirements,
   mockVerificationTasks,
   mockViewings,
+  popMockItemPreviousStatus,
+  setMockItemPreviousStatus,
 } from "./db"
 
 import { clearSession, getSession, getSessionUser, setSession, validateCsrf } from "./session"
@@ -388,6 +397,200 @@ function toItemListItem(detail: ItemDetail): Item {
   void assertions
   void recheck_context
   return item
+}
+
+function requireItem(iid: string): ItemDetail {
+  const item = mockItems.byId(iid)
+  if (item === undefined) {
+    throw notFound()
+  }
+  return item
+}
+
+/** 读取必填整数 version；缺失/非整数 → 422（契约确认/排除/恢复/recheck 均必填） */
+function readVersion(record: Record<string, unknown> | null, issues: ValidationIssue[]): number | null {
+  const raw = record?.version
+  if (raw === undefined) {
+    issues.push({ field: "version", issue: "required" })
+    return null
+  }
+  if (typeof raw !== "number" || !Number.isInteger(raw)) {
+    issues.push({ field: "version", issue: "type" })
+    return null
+  }
+  return raw
+}
+
+type RecheckOutcome = "keep" | "adopt" | "split" | "uncertain"
+const RECHECK_OUTCOMES = ["keep", "adopt", "split", "uncertain"] as const satisfies readonly RecheckOutcome[]
+
+function asRecheckOutcome(value: unknown): RecheckOutcome | null {
+  return typeof value === "string" && (RECHECK_OUTCOMES as readonly string[]).includes(value)
+    ? (value as RecheckOutcome)
+    : null
+}
+
+type DifferenceOutcome = "keep" | "adopt" | "split" | "uncertain"
+const DIFFERENCE_OUTCOMES = ["keep", "adopt", "split", "uncertain"] as const satisfies readonly DifferenceOutcome[]
+
+function asDifferenceOutcome(value: unknown): DifferenceOutcome | null {
+  return typeof value === "string" && (DIFFERENCE_OUTCOMES as readonly string[]).includes(value)
+    ? (value as DifferenceOutcome)
+    : null
+}
+
+function requireDifference(did: string): Difference {
+  const difference = mockDifferences.byId(did)
+  if (difference === undefined) {
+    throw notFound()
+  }
+  return difference
+}
+
+function readNote(record: Record<string, unknown> | null, issues: ValidationIssue[]): string | null {
+  const raw = record?.note
+  if (raw === undefined || raw === null) {
+    return null
+  }
+  if (typeof raw !== "string") {
+    issues.push({ field: "note", issue: "type" })
+    return null
+  }
+  return raw
+}
+
+/** 乐观锁校验：不一致 → 409 VERSION_CONFLICT，绝不覆盖最新数据 */
+function assertItemVersion(item: ItemDetail, version: number): void {
+  if (item.version !== version) {
+    throw mockError(409, "VERSION_CONFLICT", "内容已被修改，请刷新后重试", {
+      expected_version: item.version,
+      actual_version: version,
+    })
+  }
+}
+
+function itemValueSnapshot(item: ItemDetail): HistoryValueSnapshot {
+  return {
+    excerpt: null,
+    value_text: item.value_text ?? null,
+    value_number: item.value_number ?? null,
+    value_bool: item.value_bool ?? null,
+    value_unit: item.value_unit ?? null,
+  }
+}
+
+function itemHasBaseline(item: ItemDetail): boolean {
+  return (
+    (item.baseline_value_text !== undefined && item.baseline_value_text !== null) ||
+    (item.baseline_value_number !== undefined && item.baseline_value_number !== null) ||
+    (item.baseline_value_bool !== undefined && item.baseline_value_bool !== null)
+  )
+}
+
+function hasItemValueInput(input: ItemValueInput | undefined): boolean {
+  return (
+    input !== undefined &&
+    ((input.value_text !== undefined && input.value_text !== null) ||
+      (input.value_number !== undefined && input.value_number !== null))
+  )
+}
+
+/** 收窄 confirm 的 value / recheck 的 payload；不接收 value_bool（本批只处理 text/number） */
+function readItemValueInput(raw: unknown, issues: ValidationIssue[]): ItemValueInput | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    issues.push({ field: "value", issue: "type" })
+    return undefined
+  }
+  const record = raw as Record<string, unknown>
+  const input: ItemValueInput = {}
+
+  if (record.value_text !== undefined) {
+    if (record.value_text !== null && typeof record.value_text !== "string") {
+      issues.push({ field: "value_text", issue: "type" })
+    } else {
+      input.value_text = record.value_text as string | null
+    }
+  }
+  if (record.value_number !== undefined) {
+    if (
+      record.value_number !== null &&
+      (typeof record.value_number !== "number" || !Number.isFinite(record.value_number))
+    ) {
+      issues.push({ field: "value_number", issue: "type" })
+    } else {
+      input.value_number = record.value_number as number | null
+    }
+  }
+  if (record.value_unit !== undefined) {
+    if (record.value_unit !== null && typeof record.value_unit !== "string") {
+      issues.push({ field: "value_unit", issue: "type" })
+    } else {
+      input.value_unit = record.value_unit as string | null
+    }
+  }
+
+  if (
+    input.value_text !== undefined &&
+    input.value_text !== null &&
+    input.value_number !== undefined &&
+    input.value_number !== null
+  ) {
+    issues.push({ field: "value", issue: "mutually_exclusive" })
+  }
+  return input
+}
+
+/** 生成值列补丁；文本/数值互斥，提供一列时清空另一列 */
+function applyItemValueInput(input: ItemValueInput): Partial<ItemDetail> {
+  const patch: Partial<ItemDetail> = {}
+  if (input.value_text !== undefined) {
+    patch.value_text = input.value_text
+  }
+  if (input.value_number !== undefined) {
+    patch.value_number = input.value_number
+  }
+  if (input.value_unit !== undefined) {
+    patch.value_unit = input.value_unit
+  }
+  if (patch.value_text !== undefined && patch.value_text !== null) {
+    patch.value_number = null
+  }
+  if (patch.value_number !== undefined && patch.value_number !== null) {
+    patch.value_text = null
+  }
+  return patch
+}
+
+function appendItemHistory(
+  itemId: string,
+  eventType: History["event_type"],
+  before: HistoryValueSnapshot,
+  after: HistoryValueSnapshot | null,
+): void {
+  addMockItemHistory({
+    item_id: itemId,
+    event_type: eventType,
+    before_value: before,
+    after_value: after,
+    actor: "user",
+    created_at: nowIso(),
+  })
+}
+
+/** 按契约排序：category，再 item_code；同 group 的兄弟项保持原相对顺序 */
+function sortItemsForArchive(items: Item[]): Item[] {
+  return [...items].sort((left, right) => {
+    const byCategory = left.category.localeCompare(right.category, "zh-Hans-CN")
+    if (byCategory !== 0) {
+      return byCategory
+    }
+    const leftCode = left.item_code ?? ""
+    const rightCode = right.item_code ?? ""
+    return leftCode.localeCompare(rightCode)
+  })
 }
 
 /** 材料按计划归属近似过滤（fixture 的材料集合即房源 …0001 的引用材料集；
@@ -927,8 +1130,10 @@ const mockRoutes: MockRoute[] = [
     method: "GET",
     pattern: "properties/:pid/overview",
     handler: ({ params }) => {
+      // 档案总览是实时派生计数：写操作后必须反映最新 items。
+      // property_overview.json 保留为初始 fixture 的正确性基准，不在路由层短路读取。
       const pid = requireProperty(params.pid).id
-      const overview: PropertyOverview = getMockPropertyOverview(pid) ?? computePropertyOverview(pid)
+      const overview: PropertyOverview = computePropertyOverview(pid)
       return overview
     },
   },
@@ -951,7 +1156,7 @@ const mockRoutes: MockRoute[] = [
       if (category !== undefined) {
         items = items.filter((item) => item.category === category)
       }
-      return paged(items, page, size)
+      return paged(sortItemsForArchive(items), page, size)
     },
   },
   {
@@ -963,6 +1168,305 @@ const mockRoutes: MockRoute[] = [
         throw notFound()
       }
       return detail
+    },
+  },
+  {
+    method: "POST",
+    pattern: "items/:iid/confirm",
+    handler: ({ params, body }) => {
+      // 契约 yaml:1116：body { version, value?{value_text,value_number,value_unit} }；
+      // value 省略=按候选原值确认；提供 value=修改后确认，原始断言摘录保持不变。
+      const item = requireItem(params.iid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const version = readVersion(record, issues)
+      const valueInput = readItemValueInput(record?.value, issues)
+      if (issues.length > 0 || version === null) {
+        throw mockError(422, "VALIDATION_FAILED", "确认参数校验失败", issues)
+      }
+      if (item.confirm_status !== "pending" && item.confirm_status !== "recheck") {
+        throw mockError(409, "STATE_ILLEGAL", "当前状态不能确认")
+      }
+      assertItemVersion(item, version)
+
+      const before = itemValueSnapshot(item)
+      const patch = valueInput === undefined ? {} : applyItemValueInput(valueInput)
+      const modified = valueInput !== undefined && Object.keys(valueInput).length > 0
+      const nextText = patch.value_text !== undefined ? patch.value_text : item.value_text ?? null
+      const nextNumber = patch.value_number !== undefined ? patch.value_number : item.value_number ?? null
+      const nextUnit = patch.value_unit !== undefined ? patch.value_unit : item.value_unit ?? null
+
+      const updated = mockItems.update(item.id, {
+        ...patch,
+        confirm_status: "confirmed",
+        baseline_value_text: nextText,
+        baseline_value_number: nextNumber,
+        baseline_value_bool: item.value_bool ?? null,
+        baseline_value_unit: nextUnit,
+        version: item.version + 1,
+        updated_at: nowIso(),
+        recheck_context: null,
+      })
+      if (updated === undefined) {
+        throw notFound()
+      }
+      appendItemHistory(item.id, modified ? "modified" : "confirmed", before, itemValueSnapshot(updated))
+      return toItemListItem(updated)
+    },
+  },
+  {
+    method: "POST",
+    pattern: "items/:iid/exclude",
+    handler: ({ params, body }) => {
+      // 契约 yaml:1142：body { version }；排除后不删除断言/基线，恢复时回到排除前状态。
+      const item = requireItem(params.iid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const version = readVersion(record, issues)
+      if (issues.length > 0 || version === null) {
+        throw mockError(422, "VALIDATION_FAILED", "排除参数校验失败", issues)
+      }
+      if (item.confirm_status === "excluded") {
+        throw mockError(409, "STATE_ILLEGAL", "信息项已排除")
+      }
+      assertItemVersion(item, version)
+
+      setMockItemPreviousStatus(item.id, item.confirm_status)
+      const updated = mockItems.update(item.id, {
+        confirm_status: "excluded",
+        version: item.version + 1,
+        updated_at: nowIso(),
+      })
+      if (updated === undefined) {
+        throw notFound()
+      }
+      appendItemHistory(item.id, "excluded", itemValueSnapshot(item), null)
+      return toItemListItem(updated)
+    },
+  },
+  {
+    method: "POST",
+    pattern: "items/:iid/restore",
+    handler: ({ params, body }) => {
+      // 契约 yaml:1162：body { version }；恢复必须回到排除前状态。
+      // Mock 无历史库时，以排除前状态映射为准；初始 excluded fixture 无映射，
+      // 按“是否有基线”回退：有基线→confirmed，无基线→pending。
+      const item = requireItem(params.iid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const version = readVersion(record, issues)
+      if (issues.length > 0 || version === null) {
+        throw mockError(422, "VALIDATION_FAILED", "恢复参数校验失败", issues)
+      }
+      if (item.confirm_status !== "excluded") {
+        throw mockError(409, "STATE_ILLEGAL", "只有已排除的信息项可以恢复")
+      }
+      assertItemVersion(item, version)
+
+      const previous = popMockItemPreviousStatus(item.id) ?? (itemHasBaseline(item) ? "confirmed" : "pending")
+      const restoredStatus: ItemConfirmStatus = previous === "excluded" ? "pending" : previous
+      const updated = mockItems.update(item.id, {
+        confirm_status: restoredStatus,
+        version: item.version + 1,
+        updated_at: nowIso(),
+      })
+      if (updated === undefined) {
+        throw notFound()
+      }
+      appendItemHistory(item.id, "restored", itemValueSnapshot(item), itemValueSnapshot(updated))
+      return toItemListItem(updated)
+    },
+  },
+  {
+    method: "POST",
+    pattern: "items/:iid/recheck",
+    handler: ({ params, body }) => {
+      // 契约 yaml:1182 / API_CONTRACT_V1 §4.4：keep/adopt 回 confirmed；uncertain 保持
+      // recheck 并开差异；split 需接口负责人确认兄弟项语义，本批不实现。
+      const item = requireItem(params.iid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const version = readVersion(record, issues)
+      const outcome = asRecheckOutcome(record?.outcome)
+      if (outcome === null) {
+        issues.push({ field: "outcome", issue: record?.outcome === undefined ? "required" : "invalid" })
+      }
+      if (issues.length > 0 || version === null || outcome === null) {
+        throw mockError(422, "VALIDATION_FAILED", "重新核对参数校验失败", issues)
+      }
+      if (item.confirm_status !== "recheck") {
+        throw mockError(409, "STATE_ILLEGAL", "当前不是待复核状态")
+      }
+      if (outcome === "split") {
+        throw mockError(422, "VALIDATION_FAILED", "拆分信息待接口确认，本批不开放", [
+          { field: "outcome", issue: "not_supported" },
+        ])
+      }
+      assertItemVersion(item, version)
+
+      const before = itemValueSnapshot(item)
+      let updated: ItemDetail | undefined
+
+      if (outcome === "uncertain") {
+        updated = mockItems.update(item.id, {
+          confirm_status: "recheck",
+          has_open_difference: true,
+          version: item.version + 1,
+          updated_at: nowIso(),
+        })
+        if (updated === undefined) {
+          throw notFound()
+        }
+        appendItemHistory(item.id, "difference_opened", before, itemValueSnapshot(updated))
+      } else {
+        const patch = outcome === "adopt" ? readItemValueInput(record?.payload, issues) : undefined
+        const after = item.recheck_context?.after
+        const adoptedInput =
+          outcome === "adopt" && !hasItemValueInput(patch) && after !== undefined
+            ? {
+                value_text: after.value_text ?? null,
+                value_number: after.value_number ?? null,
+                value_unit: after.value_unit ?? null,
+              }
+            : patch
+        if (issues.length > 0) {
+          throw mockError(422, "VALIDATION_FAILED", "重新核对参数校验失败", issues)
+        }
+        if (outcome === "adopt" && !hasItemValueInput(adoptedInput)) {
+          throw mockError(422, "VALIDATION_FAILED", "采纳新值缺少可用的值", [
+            { field: "payload", issue: "required" },
+          ])
+        }
+        const valuePatch = outcome === "adopt" ? applyItemValueInput(adoptedInput ?? {}) : {}
+        const nextText = valuePatch.value_text !== undefined ? valuePatch.value_text : item.value_text ?? null
+        const nextNumber = valuePatch.value_number !== undefined ? valuePatch.value_number : item.value_number ?? null
+        const nextUnit = valuePatch.value_unit !== undefined ? valuePatch.value_unit : item.value_unit ?? null
+        updated = mockItems.update(item.id, {
+          ...valuePatch,
+          confirm_status: "confirmed",
+          has_open_difference: false,
+          baseline_value_text: nextText,
+          baseline_value_number: nextNumber,
+          baseline_value_bool: item.value_bool ?? null,
+          baseline_value_unit: nextUnit,
+          version: item.version + 1,
+          updated_at: nowIso(),
+          recheck_context: null,
+        })
+        if (updated === undefined) {
+          throw notFound()
+        }
+        appendItemHistory(item.id, "recheck_resolved", before, itemValueSnapshot(updated))
+      }
+
+      return { items: [toItemListItem(updated)] }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "items/:iid/differences",
+    handler: ({ params }) => {
+      // 契约 yaml:1259：返回该信息项的全部差异（含已处理）。
+      requireItem(params.iid)
+      return { items: mockDifferences.all().filter((difference) => difference.item_id === params.iid) }
+    },
+  },
+  {
+    method: "POST",
+    pattern: "differences/:did/resolve",
+    handler: ({ params, body }) => {
+      // 契约 yaml:1275 / API_CONTRACT_V1 §4.5：version 是当前 Item.version；
+      // keep→keep_baseline+resolved；adopt→adopt_new+resolved；uncertain 保持 open。
+      // split 的 conditions 语义未确认，本批不开放。
+      const difference = requireDifference(params.did)
+      const item = requireItem(difference.item_id)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const version = readVersion(record, issues)
+      const outcome = asDifferenceOutcome(record?.outcome)
+      const note = readNote(record, issues)
+      if (outcome === null) {
+        issues.push({ field: "outcome", issue: record?.outcome === undefined ? "required" : "invalid" })
+      }
+      if (issues.length > 0 || version === null || outcome === null) {
+        throw mockError(422, "VALIDATION_FAILED", "差异裁决参数校验失败", issues)
+      }
+      if (difference.status !== "open") {
+        throw mockError(409, "STATE_ILLEGAL", "差异已处理")
+      }
+      assertItemVersion(item, version)
+      if (outcome === "split") {
+        throw mockError(422, "VALIDATION_FAILED", "拆分条件待接口确认，本批不开放", [
+          { field: "outcome", issue: "not_supported" },
+        ])
+      }
+
+      const before = itemValueSnapshot(item)
+
+      if (outcome === "uncertain") {
+        const updatedDifference = mockDifferences.update(difference.id, {
+          status: "open",
+          resolution_type: null,
+          resolution_note: note,
+          resolved_at: null,
+        })
+        if (updatedDifference === undefined) {
+          throw notFound()
+        }
+        const updatedItem = mockItems.update(item.id, { has_open_difference: true })
+        if (updatedItem === undefined) {
+          throw notFound()
+        }
+        // uncertain 只更新差异记录，不改 Item 值/基线/版本；仍需用户后续处理。
+        return { difference: updatedDifference, item: toItemListItem(updatedItem) }
+      }
+
+      const resolutionType = outcome === "keep" ? "keep_baseline" : "adopt_new"
+      const updatedDifference = mockDifferences.update(difference.id, {
+        status: "resolved",
+        resolution_type: resolutionType,
+        resolution_note: note,
+        resolved_at: nowIso(),
+      })
+      if (updatedDifference === undefined) {
+        throw notFound()
+      }
+
+      let updatedItem: ItemDetail | undefined
+      if (outcome === "keep") {
+        updatedItem = mockItems.update(item.id, {
+          has_open_difference: false,
+          version: item.version + 1,
+          updated_at: nowIso(),
+        })
+      } else {
+        // DifferenceDTO 只暴露来源摘录，不暴露结构化候选值；adopt 使用 Mock-only 映射。
+        const candidate = getMockDifferenceCandidateValue(difference.id)
+        if (candidate === undefined || !hasItemValueInput(candidate)) {
+          throw mockError(422, "VALIDATION_FAILED", "Mock 差异候选值未配置", [
+            { field: "outcome", issue: "candidate_missing" },
+          ])
+        }
+        const valuePatch = applyItemValueInput(candidate)
+        const nextText = valuePatch.value_text !== undefined ? valuePatch.value_text : item.value_text ?? null
+        const nextNumber = valuePatch.value_number !== undefined ? valuePatch.value_number : item.value_number ?? null
+        const nextUnit = valuePatch.value_unit !== undefined ? valuePatch.value_unit : item.value_unit ?? null
+        updatedItem = mockItems.update(item.id, {
+          ...valuePatch,
+          has_open_difference: false,
+          baseline_value_text: nextText,
+          baseline_value_number: nextNumber,
+          baseline_value_bool: item.value_bool ?? null,
+          baseline_value_unit: nextUnit,
+          version: item.version + 1,
+          updated_at: nowIso(),
+        })
+      }
+      if (updatedItem === undefined) {
+        throw notFound()
+      }
+      appendItemHistory(item.id, "difference_resolved", before, itemValueSnapshot(updatedItem))
+      return { difference: updatedDifference, item: toItemListItem(updatedItem) }
     },
   },
   {

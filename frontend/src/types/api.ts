@@ -393,6 +393,40 @@ export interface Assertion {
   is_baseline: boolean
 }
 
+/** 待复核值快照（GET /items/{iid} 内联 recheck_context.baseline） */
+export interface RecheckValueSnapshot {
+  value_text?: string | null
+  value_number?: number | null
+  value_bool?: boolean | null
+  value_unit?: string | null
+}
+
+/** 待复核摘录快照（GET /items/{iid} 内联 recheck_context.before/after） */
+export interface RecheckExcerptSnapshot extends RecheckValueSnapshot {
+  excerpt?: string | null
+}
+
+/** 待复核上下文（仅 confirm_status=recheck 的详情返回） */
+export interface RecheckContext {
+  baseline: RecheckValueSnapshot
+  source: { source_type: AssertionSourceType; carrier_id?: Uuid | null }
+  before: RecheckExcerptSnapshot
+  after: RecheckExcerptSnapshot
+}
+
+/** 信息项详情响应（GET /items/{iid} 的 Item + assertions + recheck_context） */
+export interface ItemDetail extends Item {
+  assertions?: Assertion[]
+  recheck_context?: RecheckContext | null
+}
+
+/** POST /items/{iid}/confirm 的 value 字段（契约只开放文本/数值/单位） */
+export interface ItemValueInput {
+  value_text?: string | null
+  value_number?: number | null
+  value_unit?: string | null
+}
+
 /* ---------------------------------------------------------------------------
  * 历史
  * ------------------------------------------------------------------------- */
