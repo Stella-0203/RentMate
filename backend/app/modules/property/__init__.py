@@ -1,1 +1,1 @@
-"""Property management module (M03)."""
+"""Property persistence. Metadata only; no property use cases."""

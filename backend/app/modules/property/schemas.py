@@ -84,3 +84,50 @@ class PropertyOverviewDTO(BaseModel):
     property_id: UUID
     sections: OverviewSections
     badges: OverviewBadges
+
+
+# --- ORM -> API conversion -------------------------------------------------
+# The ORM uses phase-4 column names while the DTOs use contract names;
+# convert explicitly (same pattern as archive/schemas.py::material_dto).
+# PropertyDTO deliberately carries no timestamps (contract §3.4 / fixtures).
+
+
+def property_dto(
+    row: object,
+    *,
+    material_count: int,
+    pending_item_count: int,
+    open_issue_count: int = 0,
+) -> PropertyDTO:
+    """Build a PropertyDTO from a Property row plus derived counts.
+
+    ``open_issue_count`` defaults to 0: the issues table does not exist yet
+    (M09 migration pending). TODO(M09): replace with a real COUNT once the
+    issues table lands; keep the four-state 'tracking' definition in sync.
+    """
+    return PropertyDTO(
+        id=row.id,
+        plan_id=row.plan_id,
+        name=row.name,
+        source_channel=row.source_channel,
+        source_url=row.source_link,
+        status=PropertyStatus(row.status),
+        material_count=material_count,
+        pending_item_count=pending_item_count,
+        open_issue_count=open_issue_count,
+    )
+
+
+def overview_dto(
+    property_id,
+    *,
+    sections: dict[str, int],
+    badges: dict[str, int],
+) -> PropertyOverviewDTO:
+    """Build the F12 overview aggregation (M04/M09 results only)."""
+    return PropertyOverviewDTO(
+        property_id=property_id,
+        sections=OverviewSections(**sections),
+        badges=OverviewBadges(**badges),
+    )
+
