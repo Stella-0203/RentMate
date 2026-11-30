@@ -81,7 +81,11 @@ function handleCommand(command: string | number | object): void {
             <router-link v-if="props.backTo" :to="props.backTo" class="shell-back">← 返回</router-link>
             <h1 class="shell-title">{{ props.title }}</h1>
           </div>
-          <div v-if="$slots.context" class="shell-context">
+          <div
+            v-if="$slots.context"
+            class="shell-context"
+            :class="{ 'shell-context-aligned': props.backTo !== undefined }"
+          >
             <slot name="context" />
           </div>
         </div>
@@ -153,21 +157,36 @@ function handleCommand(command: string | number | object): void {
   min-width: 0;
 }
 
+/* 返回按钮：全站统一浅蓝轻量按钮（仅带 backTo 的页面渲染） */
 .shell-back {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: #eaf2ff;
+  color: #2875df;
   font-size: 13px;
-  color: #6b7280;
+  line-height: 20px;
   text-decoration: none;
+  transition: background-color 0.15s ease;
 }
 
 .shell-back:hover {
-  color: var(--el-color-primary);
+  background: #d8e8ff;
+  color: #2875df;
+}
+
+.shell-back:focus-visible {
+  outline: 2px solid #2875df;
+  outline-offset: 1px;
 }
 
 .shell-title {
   margin: 0;
   font-size: 24px;
   font-weight: 700;
+  color: #111827;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -176,8 +195,15 @@ function handleCommand(command: string | number | object): void {
 .shell-context {
   margin: 2px 0 8px;
   font-size: 12px;
-  color: #6b7280;
+  color: #5b6b82;
   line-height: 1.5;
+}
+
+/* 有返回按钮时，辅助说明左缘对齐主标题：
+   偏移 = 返回按钮实测宽度（文字 41.9167 + 左右各 10px 内边距）+ 标题行 8px 间距。
+   无返回按钮（计划列表 / 工作台内嵌视图）不加偏移，保持原有左对齐。 */
+.shell-context-aligned {
+  padding-left: 69.9167px;
 }
 
 .shell-actions {
