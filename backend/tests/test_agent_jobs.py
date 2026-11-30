@@ -1,5 +1,6 @@
 """Agent-1 queue checks against the local PostgreSQL database."""
 
+import dataclasses
 import os
 import threading
 import uuid
@@ -14,20 +15,28 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.settings import Settings
 from app.db.session import create_db_engine, create_session_factory
 from app.modules.agent.jobs import (
+    ClaimedJob,
     claim,
+    clear_handlers,
     complete,
     enqueue,
     fail,
+    get_handler,
+    load_job_payload,
     reap_expired,
+    register_handler,
     registered_task_types,
     renew_if_due,
     renew_lease,
 )
+from app.modules.agent.cleanup import make_cleanup_handler
 from app.modules.identity.models import User
 from app.worker_main import describe_worker, run_iteration
+from test_cleanup_handler import FakeStorage
 
 _T0 = datetime(2026, 6, 1, 8, 0, tzinfo=timezone.utc)
 _TYPES = ("extract_material",)
+_CLEANUP = ("cleanup_material_file",)
 _LEASE = timedelta(minutes=5)
 
 
@@ -376,6 +385,83 @@ def test_retry_backoff_is_thirty_then_sixty_then_failed(db: sessionmaker[Session
         assert claim(session, "worker-b", _TYPES, third_at + timedelta(days=1)) is None
 
 
+def test_cleanup_failures_back_off_then_need_manual(db: sessionmaker[Session]) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "cleanup-fail", task_type="cleanup_material_file")
+    _guard(db)
+    with _tx(db) as session:
+        claimed = claim(session, "worker-a", _CLEANUP, _T0)
+    assert claimed is not None and claimed.attempt == 1
+    with _tx(db) as session:
+        assert fail(session, job_id, "worker-a", "STORAGE", "first", _T0) is True
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["attempt"] == 1
+    assert _at(row["next_attempt_at"]) == _T0 + timedelta(seconds=30)
+    assert row["error_code"] == "STORAGE"
+    assert row["last_error"] == "first"
+    with _tx(db) as session:
+        assert claim(session, "worker-a", _CLEANUP, _T0 + timedelta(seconds=29)) is None
+    second_at = _T0 + timedelta(seconds=30)
+    with _tx(db) as session:
+        claimed = claim(session, "worker-a", _CLEANUP, second_at)
+    assert claimed is not None and claimed.attempt == 2
+    with _tx(db) as session:
+        assert fail(session, job_id, "worker-a", "STORAGE", "second", second_at) is True
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["attempt"] == 2
+    assert _at(row["next_attempt_at"]) == second_at + timedelta(seconds=60)
+    with _tx(db) as session:
+        assert claim(session, "worker-a", _CLEANUP, second_at + timedelta(seconds=59)) is None
+    third_at = second_at + timedelta(seconds=60)
+    with _tx(db) as session:
+        claimed = claim(session, "worker-a", _CLEANUP, third_at)
+    assert claimed is not None and claimed.attempt == 3
+    with _tx(db) as session:
+        assert fail(session, job_id, "worker-a", "STORAGE", "third", third_at) is True
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "needs_manual"
+    assert row["attempt"] == 3
+    assert row["error_code"] == "STORAGE"
+    assert row["last_error"] == "third"
+    assert _at(row["finished_at"]) == third_at
+    assert row["worker_id"] is None
+    assert row["lease_expires_at"] is None
+    assert row["next_attempt_at"] is None
+    with _tx(db) as session:
+        assert claim(session, "worker-b", _CLEANUP, third_at + timedelta(days=1)) is None
+
+
+def test_cleanup_exhausted_lease_needs_manual(db: sessionmaker[Session]) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "cleanup-exhaust", task_type="cleanup_material_file")
+    _guard(db)
+    now = _T0
+    for expected in (1, 2, 3):
+        with _tx(db) as session:
+            claimed = claim(session, "worker-a", _CLEANUP, now)
+        assert claimed is not None and claimed.attempt == expected
+        now = _at(claimed.lease_expires_at) + timedelta(seconds=1)
+        with _tx(db) as session:
+            reap_expired(session, now)
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "needs_manual"
+    assert row["attempt"] == 3
+    assert row["last_error"] == "lease expired"
+    assert row["error_code"] is None
+    assert row["finished_at"] is not None
+    assert row["worker_id"] is None
+    assert row["lease_expires_at"] is None
+    assert row["next_attempt_at"] is None
+    with _tx(db) as session:
+        assert claim(session, "worker-b", _CLEANUP, now + timedelta(hours=1)) is None
+
+
 def test_old_worker_cannot_renew_complete_or_fail(db: sessionmaker[Session]) -> None:
     user_id = _user(db)
     job_id = _add(db, user_id, "fence")
@@ -499,6 +585,285 @@ def test_idle_worker_does_not_claim(db: sessionmaker[Session]) -> None:
     described = describe_worker(settings)
     assert "no job handlers registered" in described
     assert "llm_enabled=False" in described
+
+
+def _boom(_payload: object) -> None:
+    raise OSError("disk")
+
+
+def test_unregistered_cleanup_job_is_not_claimed(db: sessionmaker[Session]) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "unregistered-cleanup", task_type="cleanup_material_file")
+    _guard(db)
+    run_iteration(db, "worker-a", _T0)
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["attempt"] == 0
+    assert row["worker_id"] is None
+
+
+def test_worker_runs_handler_after_the_claim_commits(db: sessionmaker[Session]) -> None:
+    user_id = _user(db)
+    body = {"material_id": "m-1", "storage_key": "materials/file.txt"}
+    with _tx(db) as session:
+        result = enqueue(
+            session,
+            task_type="cleanup_material_file",
+            target_type="material",
+            target_id=uuid.uuid4(),
+            user_id=user_id,
+            enqueue_key="worker-payload",
+            payload=body,
+        )
+    _guard(db)
+    seen: dict[str, object] = {}
+
+    def handle(payload: object) -> None:
+        row = _read(db, result.id)
+        assert row is not None
+        seen["during"] = (row["status"], row["attempt"], payload)
+
+    register_handler("cleanup_material_file", handle)
+    run_iteration(db, "worker-a", _T0)
+    assert seen["during"] == ("running", 1, body)
+    row = _read(db, result.id)
+    assert row is not None
+    assert row["status"] == "succeeded"
+    assert row["worker_id"] is None
+    assert row["lease_expires_at"] is None
+
+
+def test_worker_blank_cleanup_key_succeeds_without_delete(db: sessionmaker[Session]) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "blank-key", task_type="cleanup_material_file")
+    _guard(db)
+    storage = FakeStorage()
+    register_handler("cleanup_material_file", make_cleanup_handler(storage))
+    run_iteration(db, "worker-a", _T0)
+    assert storage.deleted == []
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "succeeded"
+
+
+def test_worker_requeues_a_failed_cleanup(db: sessionmaker[Session]) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "cleanup-retry", task_type="cleanup_material_file")
+    _guard(db)
+    register_handler("cleanup_material_file", _boom)
+    run_iteration(db, "worker-a", _T0)
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["attempt"] == 1
+    assert _at(row["next_attempt_at"]) == _T0 + timedelta(seconds=30)
+    assert row["error_code"] == "handler_error"
+    assert row["last_error"] == "OSError"
+    assert row["worker_id"] is None
+
+
+def test_worker_third_cleanup_failure_needs_manual(db: sessionmaker[Session]) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "cleanup-third", task_type="cleanup_material_file")
+    _guard(db)
+    register_handler("cleanup_material_file", _boom)
+    now = _T0
+    row: dict[str, object] | None = None
+    for _ in range(3):
+        run_iteration(db, "worker-a", now)
+        row = _read(db, job_id)
+        assert row is not None
+        if row["status"] == "queued":
+            now = _at(row["next_attempt_at"])
+    assert row is not None
+    assert row["status"] == "needs_manual"
+    assert row["attempt"] == 3
+    assert row["finished_at"] is not None
+    assert row["worker_id"] is None
+    assert row["lease_expires_at"] is None
+    assert row["next_attempt_at"] is None
+    run_iteration(db, "worker-b", now + timedelta(days=1))
+    again = _read(db, job_id)
+    assert again is not None
+    assert again["status"] == "needs_manual"
+    assert again["attempt"] == 3
+
+
+def test_worker_third_extract_failure_stays_failed(db: sessionmaker[Session]) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "extract-third")
+    _guard(db)
+    register_handler("extract_material", _boom)
+    now = _T0
+    row: dict[str, object] | None = None
+    for _ in range(3):
+        run_iteration(db, "worker-a", now)
+        row = _read(db, job_id)
+        assert row is not None
+        if row["status"] == "queued":
+            now = _at(row["next_attempt_at"])
+    assert row is not None
+    assert row["status"] == "failed"
+    assert row["attempt"] == 3
+
+
+def test_worker_missing_handler_does_not_consume_the_attempt(
+    db: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "missing-handler", task_type="cleanup_material_file")
+    _guard(db)
+    register_handler("cleanup_material_file", _remember)
+    monkeypatch.setattr("app.worker_main.get_handler", lambda _task_type: None)
+    run_iteration(db, "worker-a", _T0)
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["attempt"] == 0
+    assert row["worker_id"] is None
+
+
+def test_worker_payload_error_leaves_the_job_queued(
+    db: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "payload-error", task_type="cleanup_material_file")
+    _guard(db)
+    register_handler("cleanup_material_file", _remember)
+
+    def explode(_session: object, _job_id: object) -> dict[str, object]:
+        raise RuntimeError("job payload was not found")
+
+    monkeypatch.setattr("app.worker_main.load_job_payload", explode)
+    run_iteration(db, "worker-a", _T0)
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["attempt"] == 0
+
+
+def test_worker_complete_respects_worker_id_fence(db: sessionmaker[Session]) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "worker-fence", task_type="cleanup_material_file")
+    _guard(db)
+
+    def steal(_payload: object) -> None:
+        session = db()
+        try:
+            session.execute(
+                text(
+                    """
+                    UPDATE agent_jobs
+                    SET worker_id = 'worker-b'
+                    WHERE id = :id AND status = 'running'
+                    """
+                ),
+                {"id": job_id},
+            )
+            session.commit()
+        finally:
+            session.close()
+
+    register_handler("cleanup_material_file", steal)
+    run_iteration(db, "worker-a", _T0)
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "running"
+    assert row["worker_id"] == "worker-b"
+    assert row["attempt"] == 1
+    assert row["finished_at"] is None
+    assert row["error_code"] is None
+
+
+def _remember(_payload: object) -> None:
+    return None
+
+
+def _cleanup(_payload: object) -> None:
+    return None
+
+
+def test_handler_registry_tracks_registration_and_clears() -> None:
+    register_handler("extract_material", _remember)
+    register_handler("cleanup_material_file", _cleanup)
+    assert get_handler("extract_material") is _remember
+    assert get_handler("cleanup_material_file") is _cleanup
+    assert get_handler("organize_observation") is None
+    assert registered_task_types() == ("extract_material", "cleanup_material_file")
+    clear_handlers()
+    assert registered_task_types() == ()
+    assert get_handler("extract_material") is None
+    assert get_handler("cleanup_material_file") is None
+
+
+def test_claimed_job_structure_has_no_payload() -> None:
+    assert [field.name for field in dataclasses.fields(ClaimedJob)] == [
+        "id",
+        "user_id",
+        "task_type",
+        "target_type",
+        "target_id",
+        "status",
+        "attempt",
+        "max_attempts",
+        "worker_id",
+        "lease_expires_at",
+        "started_at",
+        "enqueue_key",
+    ]
+
+
+def test_clear_handlers_prevents_claiming_a_previously_registered_type(
+    db: sessionmaker[Session],
+) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "cleared-type")
+    _guard(db)
+    register_handler("extract_material", _remember)
+    clear_handlers()
+    with _tx(db) as session:
+        assert claim(session, "worker-a", registered_task_types(), _T0) is None
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["attempt"] == 0
+    assert row["worker_id"] is None
+
+
+def test_load_job_payload_reads_the_enqueued_body_before_commit(
+    db: sessionmaker[Session],
+) -> None:
+    user_id = _user(db)
+    _guard(db)
+    body = {"material_id": "m-1", "storage_key": "materials/file.txt"}
+    with _tx(db) as session:
+        result = enqueue(
+            session,
+            task_type="extract_material",
+            target_type="material",
+            target_id=uuid.uuid4(),
+            user_id=user_id,
+            enqueue_key="payload-body",
+            payload=body,
+        )
+    session = db()
+    try:
+        claimed = claim(session, "worker-a", ("extract_material",), _T0)
+        assert claimed is not None
+        assert load_job_payload(session, claimed.id) == body
+        session.rollback()
+    finally:
+        session.close()
+    row = _read(db, result.id)
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["attempt"] == 0
+    with _tx(db) as session:
+        with pytest.raises(RuntimeError, match="job payload was not found"):
+            load_job_payload(session, uuid.uuid4())
 
 
 @contextmanager

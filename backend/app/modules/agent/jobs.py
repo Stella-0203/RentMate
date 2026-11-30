@@ -5,7 +5,7 @@ and do not commit, roll back, or open another session.
 """
 
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -21,10 +21,10 @@ _RENEW_AFTER = timedelta(minutes=2)
 _RENEW_EVERY = timedelta(seconds=60)
 _BACKOFF_SECONDS = {1: 30, 2: 60}
 _LEASE_EXPIRED = "lease expired"
+_CLEANUP_TASK = "cleanup_material_file"
 
-# Agent-2 registers real handlers. Agent-1 leaves this empty, so the worker
-# reaps expired leases and does not claim.
-_HANDLERS: dict[str, Any] = {}
+# Callers register handlers explicitly. Importing this module adds none.
+_HANDLERS: dict[str, Callable[..., Any]] = {}
 
 
 @dataclass(frozen=True)
@@ -60,6 +60,51 @@ class ClaimedJob:
 
 def registered_task_types() -> tuple[str, ...]:
     return tuple(_HANDLERS)
+
+
+def register_handler(task_type: str, handler: Callable[..., Any]) -> None:
+    """Store a task-type handler. A later registration replaces the same type."""
+
+    if not isinstance(task_type, str) or not task_type:
+        raise ValueError("task_type must be a non-empty string")
+    if not callable(handler):
+        raise TypeError("handler must be callable")
+    _HANDLERS[task_type] = handler
+
+
+def get_handler(task_type: str) -> Callable[..., Any] | None:
+    """Return the handler for this type, or None when nothing is registered."""
+
+    return _HANDLERS.get(task_type)
+
+
+def clear_handlers() -> None:
+    """Remove every handler. Tests use this so one case cannot claim for another."""
+
+    _HANDLERS.clear()
+
+
+def load_job_payload(db: Session, job_id: uuid.UUID) -> dict[str, Any]:
+    """Read one job payload on the caller's session. Does not commit.
+
+    A missing row raises RuntimeError. Callers must not continue with an
+    empty payload in that case. An enqueued empty object is returned as-is.
+    """
+
+    row = (
+        db.execute(
+            text("SELECT payload FROM agent_jobs WHERE id = :id"),
+            {"id": job_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise RuntimeError("job payload was not found")
+    payload = row["payload"]
+    if not isinstance(payload, Mapping):
+        raise RuntimeError("job payload was not found")
+    return dict(payload)
 
 
 def enqueue(
@@ -179,17 +224,22 @@ def claim(
 
 
 def reap_expired(db: Session, now: datetime) -> tuple[int, int]:
-    """Fail exhausted leases and requeue the ones that can still run.
+    """Close exhausted leases and requeue the ones that can still run.
 
-    Returns ``(failed, requeued)``. Retryable expired jobs go back to
+    Returns ``(closed, requeued)``. Retryable expired jobs go back to
     ``queued`` immediately. This is not the 30/60 second failure backoff.
+    Exhausted ``cleanup_material_file`` jobs become ``needs_manual``. Every
+    other exhausted job becomes ``failed``. ``error_code`` is left untouched.
     """
 
     failed = db.execute(
         text(
             """
             UPDATE agent_jobs
-            SET status = 'failed',
+            SET status = CASE
+                    WHEN task_type = :cleanup_task THEN 'needs_manual'
+                    ELSE 'failed'
+                END,
                 finished_at = :now,
                 worker_id = NULL,
                 lease_expires_at = NULL,
@@ -200,7 +250,7 @@ def reap_expired(db: Session, now: datetime) -> tuple[int, int]:
               AND attempt >= max_attempts
             """
         ),
-        {"now": now, "last_error": _LEASE_EXPIRED},
+        {"now": now, "last_error": _LEASE_EXPIRED, "cleanup_task": _CLEANUP_TASK},
     ).rowcount
     requeued = db.execute(
         text(
@@ -296,16 +346,18 @@ def fail(
     last_error: str,
     now: datetime,
 ) -> bool:
-    """Backoff a retryable failure, or finish as failed when attempts are used up.
+    """Backoff a retryable failure, or finish when attempts are used up.
 
     The error code is stored as given. This function does not classify model errors.
+    Exhausted ``cleanup_material_file`` jobs become ``needs_manual``. Every
+    other exhausted job becomes ``failed``.
     """
 
     locked = (
         db.execute(
             text(
                 """
-                SELECT attempt, max_attempts
+                SELECT task_type, attempt, max_attempts
                 FROM agent_jobs
                 WHERE id = :id AND worker_id = :worker_id AND status = 'running'
                 FOR UPDATE
@@ -320,11 +372,12 @@ def fail(
         return False
     delay = _backoff(int(locked["attempt"]), int(locked["max_attempts"]))
     if delay is None:
+        terminal = "needs_manual" if locked["task_type"] == _CLEANUP_TASK else "failed"
         db.execute(
             text(
                 """
                 UPDATE agent_jobs
-                SET status = 'failed',
+                SET status = :terminal_status,
                     finished_at = :now,
                     worker_id = NULL,
                     lease_expires_at = NULL,
@@ -338,6 +391,7 @@ def fail(
                 "id": job_id,
                 "worker_id": worker_id,
                 "now": now,
+                "terminal_status": terminal,
                 "error_code": error_code,
                 "last_error": last_error,
             },
