@@ -136,6 +136,9 @@ function handleCommand(command: string | number | object): void {
   align-items: center;
   gap: 12px;
   min-height: 56px;
+  /* 与主体同样的内容上限：>1200px 时页头标题与页面内容左缘对齐 */
+  max-width: 1200px;
+  margin: 0 auto;
 }
 
 .shell-title-area {
@@ -255,7 +258,9 @@ function handleCommand(command: string | number | object): void {
 .shell-body {
   flex: 1;
   width: 100%;
-  max-width: 892px;
+  /* Day 1：由 892px 放宽到 1200px，给房源六页签与后续比较矩阵留出空间；
+     断点与页面网格仍按 ≤768 / 769–1200 / >1200 三档 */
+  max-width: 1200px;
   margin: 0 auto;
   padding: 24px 16px 48px;
   box-sizing: border-box;

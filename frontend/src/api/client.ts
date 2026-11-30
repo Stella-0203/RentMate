@@ -25,6 +25,7 @@
 import { useMock, apiBase } from "../config"
 import { dispatchMockRequest } from "./mock/routes"
 import { getCsrfToken } from "./mock/session"
+import { notifyAuthExpired } from "./session-events"
 import type { ApiError, ErrorCode } from "../types/api"
 
 /* ---------------------------------------------------------------------------
@@ -245,12 +246,39 @@ async function requestViaFetch<T>(method: string, cleanPath: string, searchParam
  * 统一入口
  * ------------------------------------------------------------------------- */
 
+/** 认证流程自身的 401 不触发"会话失效跳转"：登录失败、初始化探测、登出清理各有既定处理 */
+const SESSION_EXPIRY_EXEMPT_PATHS = new Set([
+  "/auth/me",
+  "/auth/login",
+  "/auth/register",
+  "/auth/logout",
+])
+
+/** 受保护请求 401 → 广播会话失效（路由跳转由 main.ts 统一执行，避免 client ↔ router 循环依赖） */
+function notifyIfSessionExpired(error: unknown, cleanPath: string): void {
+  if (!(error instanceof ApiClientError) || error.kind !== "http" || error.status !== 401) {
+    return
+  }
+  if (error.payload.code !== "AUTH_REQUIRED" && error.payload.code !== "AUTH_EXPIRED") {
+    return
+  }
+  if (SESSION_EXPIRY_EXEMPT_PATHS.has(cleanPath)) {
+    return
+  }
+  notifyAuthExpired()
+}
+
 export async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<ApiResponse<T>> {
   const method = (options.method ?? "GET").toUpperCase()
   const { cleanPath, searchParams } = splitPathAndQuery(options.path, options.query)
   const headers = resolveCsrfHeaders(method, cleanPath, options.headers ?? {})
-  if (useMock) {
-    return requestViaMock<T>(method, cleanPath, searchParams, headers, options.body)
+  try {
+    if (useMock) {
+      return await requestViaMock<T>(method, cleanPath, searchParams, headers, options.body)
+    }
+    return await requestViaFetch<T>(method, cleanPath, searchParams, headers, options.body)
+  } catch (error) {
+    notifyIfSessionExpired(error, cleanPath)
+    throw error
   }
-  return requestViaFetch<T>(method, cleanPath, searchParams, headers, options.body)
 }

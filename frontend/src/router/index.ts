@@ -2,6 +2,10 @@ import { createRouter, createWebHistory } from "vue-router"
 import RouteShell from "../views/RouteShell.vue"
 import AuthPage from "../views/auth/AuthPage.vue"
 import PlansListPage from "../views/plans/PlansListPage.vue"
+import PlanWorkbenchPage from "../views/plans/PlanWorkbenchPage.vue"
+import PropertyWorkbenchPage from "../views/properties/PropertyWorkbenchPage.vue"
+import NotFoundPage from "../views/NotFoundPage.vue"
+import ServiceUnavailablePage from "../views/ServiceUnavailablePage.vue"
 import { useAuthStore } from "../stores/auth"
 
 declare module "vue-router" {
@@ -11,6 +15,11 @@ declare module "vue-router" {
     requiresAuth?: boolean
     /** 已登录用户不可访问（如 /auth；守卫重定向到 /plans） */
     guestOnly?: boolean
+    /**
+     * 需要管理员角色（预留扩展点）。A01 后台接入时在 /admin 路由启用；
+     * 未启用前守卫分支不生效，不影响当前前台页面。
+     */
+    requiresAdmin?: boolean
   }
 }
 
@@ -34,12 +43,12 @@ export const router = createRouter({
     },
     {
       path: "/plans/:planId",
-      component: RouteShell,
+      component: PlanWorkbenchPage,
       meta: { title: "计划工作台", requiresAuth: true },
     },
     {
       path: "/plans/:planId/properties/:pid",
-      component: RouteShell,
+      component: PropertyWorkbenchPage,
       meta: { title: "房源工作台", requiresAuth: true },
     },
     {
@@ -51,6 +60,18 @@ export const router = createRouter({
       path: "/admin",
       component: RouteShell,
       meta: { title: "后台概览", requiresAuth: true },
+    },
+    {
+      // 初始化失败（网络等非 401）：受保护页面不白屏，提供重试与恢复原地址
+      path: "/unavailable",
+      component: ServiceUnavailablePage,
+      meta: { title: "暂时无法连接" },
+    },
+    {
+      // 404 兜底：必须位于所有具体路由之后
+      path: "/:pathMatch(.*)*",
+      component: NotFoundPage,
+      meta: { title: "页面不存在" },
     },
   ],
 })
@@ -71,13 +92,18 @@ router.beforeEach(async (to) => {
     await auth.ensureInitialized()
   } catch {
     if (to.meta.requiresAuth === true) {
-      return false
+      // 不再 return false 导致白屏：转错误页，保留原地址供重试后恢复
+      return { path: "/unavailable", query: { redirect: to.fullPath } }
     }
   }
   if (to.meta.requiresAuth === true && !auth.isAuthenticated) {
     return { path: "/auth", query: { redirect: to.fullPath } }
   }
   if (to.meta.guestOnly === true && auth.isAuthenticated) {
+    return { path: "/plans" }
+  }
+  // 预留：后台角色守卫。requiresAdmin 在 A01 接入时启用，当前无路由设置该标记。
+  if (to.meta.requiresAdmin === true && auth.user?.role !== "admin") {
     return { path: "/plans" }
   }
   return true

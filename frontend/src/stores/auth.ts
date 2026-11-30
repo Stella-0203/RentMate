@@ -84,6 +84,16 @@ export const useAuthStore = defineStore("auth", () => {
     return registered
   }
 
+  /**
+   * 会话被服务端判定失效（受保护请求 401 AUTH_REQUIRED / AUTH_EXPIRED）：
+   * 清空本地用户并标记初始化完成，避免守卫再次探测；跳转由 main.ts 统一执行。
+   */
+  function markSessionExpired(): void {
+    user.value = null
+    initError.value = null
+    initialized.value = true
+  }
+
   /** 登出：成功清空 user；失败不能假装成功——保留用户并向上抛出 */
   async function logout(): Promise<void> {
     try {
@@ -111,6 +121,7 @@ export const useAuthStore = defineStore("auth", () => {
     initError,
     isAuthenticated,
     ensureInitialized,
+    markSessionExpired,
     login,
     register,
     logout,

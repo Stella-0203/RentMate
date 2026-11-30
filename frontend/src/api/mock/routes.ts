@@ -1,5 +1,6 @@
 /**
- * Mock 路由表与统一分发（D1-S2-3A 建表；写路由按页面节奏接入——D1 认证、D2-B2 POST /plans）
+ * Mock 路由表与统一分发（D1-S2-3A 建表；写路由按页面节奏接入——D1 认证、D2-B2 POST /plans、
+ * D3-B1 需求组 POST/PATCH/DELETE、D3-B2-1 计划 PATCH 与房源 POST）
  *
  * 职责：method + path 匹配路由 → 提取 path/query 参数 → 读取 MockDb 组装响应。
  * 响应形状严格对照 API_OPENAPI_V1.yaml（分页 5 列表 / {items} 3 列表 / 单对象）。
@@ -36,6 +37,8 @@ import type {
   Property,
   PropertyOverview,
   Requirement,
+  RequirementImportance,
+  RequirementKind,
   Result,
   User,
   VerificationTask,
@@ -278,6 +281,41 @@ function optionalNullableText(
   return value
 }
 
+/** 字段级校验问题（422 details 元素；结构与既有写路由内联 details 一致） */
+interface ValidationIssue {
+  field: string
+  issue: string
+}
+
+/** kind 枚举收窄（yaml:722 hard|preference）：合法返回字面量；非法/缺失记 issue 并返回 null */
+function asRequirementKind(
+  value: unknown,
+  field: string,
+  issues: ValidationIssue[],
+): RequirementKind | null {
+  if (value === "hard" || value === "preference") {
+    return value
+  }
+  issues.push({ field, issue: value === undefined ? "required" : "invalid" })
+  return null
+}
+
+/** importance 收窄（yaml:149 可空整数 1-3）：undefined/null 视为未填；越界记 issue */
+function asOptionalImportance(
+  value: unknown,
+  field: string,
+  issues: ValidationIssue[],
+): RequirementImportance | null {
+  if (value === undefined || value === null) {
+    return null
+  }
+  if (value === 1 || value === 2 || value === 3) {
+    return value
+  }
+  issues.push({ field, issue: "invalid" })
+  return null
+}
+
 /** 注册邮箱格式（Mock 级校验，契约 OpenAPI format: email） */
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -304,6 +342,23 @@ function requireProperty(pid: string): Property {
     throw notFound()
   }
   return property
+}
+
+/** B1：需求写操作后按 active 口径重算计划 requirement_count（API_CONTRACT_V1 §3.2：派生仅统计 active）。
+ * 只更新计数字段——不改计划 updated_at，不触碰其他字段。 */
+function syncPlanRequirementCount(planId: string): void {
+  const activeCount = mockRequirements
+    .all()
+    .filter((requirement) => requirement.plan_id === planId && requirement.status === "active")
+    .length
+  mockPlans.update(planId, { requirement_count: activeCount })
+}
+
+/** B2-1：房源写操作后重算计划 property_count（API_CONTRACT_V1 §3.2：派生计数）。
+ * 只更新计数字段——不改计划 updated_at，不触碰其他字段（与 syncPlanRequirementCount 同构）。 */
+function syncPlanPropertyCount(planId: string): void {
+  const propertyCount = mockProperties.all().filter((property) => property.plan_id === planId).length
+  mockPlans.update(planId, { property_count: propertyCount })
 }
 
 /** PROP-05 档案总览为派生计数（契约 §3.4）：从 items 集合实时计算。
@@ -343,7 +398,10 @@ function materialsForProperty(pid: string): Material[] {
 }
 
 /* ---------------------------------------------------------------------------
- * 路由表（GET 17 条 + 写 4 条；路径与响应形状以 API_OPENAPI_V1.yaml 为准）
+ * 路由表（GET 17 条 + 写 9 条；路径与响应形状以 API_OPENAPI_V1.yaml 为准）
+ * 写路由接入节奏：D1 认证 3 条、D2-B2 POST /plans、D3-B1 需求组 POST/PATCH/DELETE、
+ * D3-B2-1 计划 PATCH /plans/{plan_id} 与房源 POST /plans/{plan_id}/properties、
+ * Day 1 房源详情 GET/PATCH /properties/{pid}。
  * ------------------------------------------------------------------------- */
 
 const mockRoutes: MockRoute[] = [
@@ -491,13 +549,249 @@ const mockRoutes: MockRoute[] = [
     },
   },
   {
+    method: "PATCH",
+    pattern: "plans/:planId",
+    handler: ({ params, body }) => {
+      // 契约 yaml:675-691：部分更新 name/city/area/note，未传字段保持原值；body 无 required，
+      // 空 patch 合法（仅随成功刷新 updated_at）。yaml 未声明 422，但 API_CONTRACT_V1 §3.2
+      // 规定 name 1-80——按已确认决策对非法输入返回 422（与 POST /plans 同构）。
+      // city/area/note 可空：传 null 显式清空。请求体契约外字段不进入 patch，不写入。
+      const plan = requirePlan(params.planId)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const patch: Partial<Plan> = {}
+
+      if (record?.name !== undefined) {
+        const rawName = record.name
+        if (typeof rawName !== "string") {
+          issues.push({ field: "name", issue: "type" })
+        } else if (rawName.length < 1) {
+          issues.push({ field: "name", issue: "min_length" })
+        } else if (rawName.length > 80) {
+          issues.push({ field: "name", issue: "max_length" })
+        } else {
+          patch.name = rawName
+        }
+      }
+      if (record?.city !== undefined) {
+        patch.city = optionalNullableText(record.city, "city", issues)
+      }
+      if (record?.area !== undefined) {
+        patch.area = optionalNullableText(record.area, "area", issues)
+      }
+      if (record?.note !== undefined) {
+        patch.note = optionalNullableText(record.note, "note", issues)
+      }
+
+      if (issues.length > 0) {
+        throw mockError(422, "VALIDATION_FAILED", "计划信息校验失败", issues)
+      }
+
+      // 部分更新：CollectionOps.update 为浅合并，未传字段保持原值；
+      // updated_at 随每次成功 PATCH 刷新（与 B1 PATCH requirements 语义一致）
+      const updated = mockPlans.update(plan.id, { ...patch, updated_at: nowIso() })
+      if (updated === undefined) {
+        throw notFound()
+      }
+      return updated
+    },
+  },
+  {
     method: "GET",
     pattern: "plans/:planId/requirements",
     handler: ({ params, query }) => {
       requirePlan(params.planId)
       const { page, size } = parsePaging(query)
-      const requirements: Requirement[] = mockRequirements.all().filter((r) => r.plan_id === params.planId)
+      // 软删除需求不进入列表（API-REQ-04 软删除：行保留、已删条目不出现）；total 为过滤后数量
+      const requirements: Requirement[] = mockRequirements
+        .all()
+        .filter((r) => r.plan_id === params.planId && r.status !== "deleted")
       return paged(requirements, page, size)
+    },
+  },
+  {
+    method: "POST",
+    pattern: "plans/:planId/requirements",
+    handler: ({ params, body }) => {
+      // 契约 yaml:708-732：name/kind/dimension 必填；长度按 API_CONTRACT_V1 §3.3
+      //（name 1-80、content ≤2000）；importance 可选 1-3（yaml:149）；unit/operator/
+      // value_number/value_text/item_code 可选 nullable，不加契约外约束。
+      // plan_id 只取路径参数，请求体不可覆盖；会话与 CSRF 由 dispatch 全局校验。
+      const plan = requirePlan(params.planId)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+
+      const rawName = record?.name
+      let name = ""
+      if (rawName === undefined) {
+        issues.push({ field: "name", issue: "required" })
+      } else if (typeof rawName !== "string") {
+        issues.push({ field: "name", issue: "type" })
+      } else if (rawName.length < 1) {
+        issues.push({ field: "name", issue: "min_length" })
+      } else if (rawName.length > 80) {
+        issues.push({ field: "name", issue: "max_length" })
+      } else {
+        name = rawName
+      }
+
+      const kind = asRequirementKind(record?.kind, "kind", issues)
+
+      const rawDimension = record?.dimension
+      let dimension = ""
+      if (rawDimension === undefined) {
+        issues.push({ field: "dimension", issue: "required" })
+      } else if (typeof rawDimension !== "string") {
+        issues.push({ field: "dimension", issue: "type" })
+      } else if (rawDimension.length < 1) {
+        issues.push({ field: "dimension", issue: "min_length" })
+      } else if (rawDimension.length > 32) {
+        issues.push({ field: "dimension", issue: "max_length" })
+      } else {
+        dimension = rawDimension
+      }
+
+      const content = optionalNullableText(record?.content, "content", issues)
+      if (content !== null && content.length > 2000) {
+        issues.push({ field: "content", issue: "max_length" })
+      }
+      const unit = optionalNullableText(record?.unit, "unit", issues)
+      const operator = optionalNullableText(record?.operator, "operator", issues)
+      const valueText = optionalNullableText(record?.value_text, "value_text", issues)
+      const itemCode = optionalNullableText(record?.item_code, "item_code", issues)
+
+      const rawValueNumber = record?.value_number
+      let valueNumber: number | null = null
+      if (rawValueNumber !== undefined && rawValueNumber !== null) {
+        if (typeof rawValueNumber !== "number" || !Number.isFinite(rawValueNumber)) {
+          issues.push({ field: "value_number", issue: "type" })
+        } else {
+          valueNumber = rawValueNumber
+        }
+      }
+
+      const importance = asOptionalImportance(record?.importance, "importance", issues)
+
+      if (issues.length > 0 || kind === null) {
+        throw mockError(422, "VALIDATION_FAILED", "需求信息校验失败", issues)
+      }
+      const requirement: Requirement = {
+        id: crypto.randomUUID(),
+        plan_id: plan.id,
+        name,
+        content,
+        kind,
+        dimension,
+        unit,
+        operator,
+        value_number: valueNumber,
+        value_text: valueText,
+        item_code: itemCode,
+        importance,
+        status: "active",
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      }
+      mockRequirements.add(requirement)
+      syncPlanRequirementCount(plan.id)
+      return { status: 201, body: requirement }
+    },
+  },
+  {
+    method: "PATCH",
+    pattern: "requirements/:rid",
+    handler: ({ params, body }) => {
+      // 契约 yaml:734-754：部分更新 name/content/kind/importance/status，未传字段保持原值。
+      // 已删除再修改 → 409 STATE_ILLEGAL（ERROR_CODE_V1 §3 plans/requirements 行）；
+      // shelved→active 本期不支持恢复 → 409（yaml:739/751；Q-API-2）。
+      // PATCH 请求体无 plan_id 字段，跨计划改属在契约层面不可能（D3-B1 §6.6 边界）。
+      const requirement = mockRequirements.byId(params.rid)
+      if (requirement === undefined) {
+        throw notFound()
+      }
+      if (requirement.status === "deleted") {
+        throw mockError(409, "STATE_ILLEGAL", "需求已删除，不能再修改")
+      }
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const patch: Partial<Requirement> = {}
+
+      if (record?.name !== undefined) {
+        const rawName = record.name
+        if (typeof rawName !== "string") {
+          issues.push({ field: "name", issue: "type" })
+        } else if (rawName.length < 1) {
+          issues.push({ field: "name", issue: "min_length" })
+        } else if (rawName.length > 80) {
+          issues.push({ field: "name", issue: "max_length" })
+        } else {
+          patch.name = rawName
+        }
+      }
+
+      if (record?.content !== undefined) {
+        const content = optionalNullableText(record.content, "content", issues)
+        if (content !== null && content.length > 2000) {
+          issues.push({ field: "content", issue: "max_length" })
+        } else {
+          patch.content = content
+        }
+      }
+
+      if (record?.kind !== undefined) {
+        const kind = asRequirementKind(record.kind, "kind", issues)
+        if (kind !== null) {
+          patch.kind = kind
+        }
+      }
+
+      if (record?.importance !== undefined) {
+        patch.importance = asOptionalImportance(record.importance, "importance", issues)
+      }
+
+      if (record?.status !== undefined) {
+        const rawStatus = record.status
+        const nextStatus: "active" | "shelved" | null =
+          rawStatus === "active" || rawStatus === "shelved" ? rawStatus : null
+        if (nextStatus === null) {
+          // PATCH status 仅开放 active/shelved（yaml:751），deleted 不经由本接口
+          issues.push({ field: "status", issue: "invalid" })
+        } else if (requirement.status === "shelved" && nextStatus === "active") {
+          throw mockError(409, "STATE_ILLEGAL", "暂搁的需求本期不支持恢复")
+        } else {
+          patch.status = nextStatus
+        }
+      }
+
+      if (issues.length > 0) {
+        throw mockError(422, "VALIDATION_FAILED", "需求信息校验失败", issues)
+      }
+
+      // 部分更新：CollectionOps.update 为浅合并，未传字段保持原值
+      const updated = mockRequirements.update(requirement.id, { ...patch, updated_at: nowIso() })
+      if (updated === undefined) {
+        throw notFound()
+      }
+      syncPlanRequirementCount(updated.plan_id)
+      return updated
+    },
+  },
+  {
+    method: "DELETE",
+    pattern: "requirements/:rid",
+    handler: ({ params }) => {
+      // 契约 yaml:755-761：软删除（行保留、status 置 deleted），204 无正文；
+      // 重复删除 → 409 STATE_ILLEGAL（D3 已确认决策，与 materials 重复删除先例同构）。
+      const requirement = mockRequirements.byId(params.rid)
+      if (requirement === undefined) {
+        throw notFound()
+      }
+      if (requirement.status === "deleted") {
+        throw mockError(409, "STATE_ILLEGAL", "需求已删除，不能重复删除")
+      }
+      mockRequirements.update(requirement.id, { status: "deleted", updated_at: nowIso() })
+      syncPlanRequirementCount(requirement.plan_id)
+      return { status: 204, body: null }
     },
   },
   {
@@ -506,8 +800,127 @@ const mockRoutes: MockRoute[] = [
     handler: ({ params, query }) => {
       requirePlan(params.planId)
       const { page, size } = parsePaging(query)
-      const properties = mockProperties.all().filter((p) => p.plan_id === params.planId)
+      // B2-1：Property schema 与 fixtures 均无 created_at，不虚构时间字段——按数组插入序
+      // 逆序输出（fixture 数组顺序视为既有展示顺序；新增经 add 追加到尾部，逆序后自然置顶）。
+      // filter 产生新数组，逆序不改动内存库原序；排序在分页切片之前执行，total 仍为该计划全部房源数。
+      const properties = mockProperties
+        .all()
+        .filter((p) => p.plan_id === params.planId)
+        .reverse()
       return paged(properties, page, size)
+    },
+  },
+  {
+    method: "POST",
+    pattern: "plans/:planId/properties",
+    handler: ({ params, body }) => {
+      // 契约 yaml:778-794：name 必填，source_channel/source_url 可选 nullable；201 + 完整 Property。
+      // yaml 未声明 422/404，按已确认决策：计划不存在 404（与既有 GET properties requirePlan
+      // 同构）、name 缺失/类型错误 422（与 POST /plans、B1 POST requirements 先例同构）。
+      // name 契约无长度约束（F07 设计稿 120 为 UI UX 限制，Mock 不加契约外校验）。
+      // plan_id 只取路径参数，请求体不可覆盖；status 默认 to_learn、三计数初始化 0
+      // （Property schema + ENUM_DICTIONARY §3）；成功后重算 Plan.property_count
+      // （仅计数，不动 updated_at，syncPlanPropertyCount 同构 B1）。会话与 CSRF 由 dispatch 全局校验。
+      const plan = requirePlan(params.planId)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+
+      const rawName = record?.name
+      let name = ""
+      if (rawName === undefined) {
+        issues.push({ field: "name", issue: "required" })
+      } else if (typeof rawName !== "string") {
+        issues.push({ field: "name", issue: "type" })
+      } else {
+        name = rawName
+      }
+
+      const sourceChannel = optionalNullableText(record?.source_channel, "source_channel", issues)
+      const sourceUrl = optionalNullableText(record?.source_url, "source_url", issues)
+
+      if (issues.length > 0) {
+        throw mockError(422, "VALIDATION_FAILED", "房源信息校验失败", issues)
+      }
+      const property: Property = {
+        id: crypto.randomUUID(),
+        plan_id: plan.id,
+        name,
+        source_channel: sourceChannel,
+        source_url: sourceUrl,
+        status: "to_learn",
+        material_count: 0,
+        pending_item_count: 0,
+        open_issue_count: 0,
+      }
+      mockProperties.add(property)
+      syncPlanPropertyCount(plan.id)
+      return { status: 201, body: property }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "properties/:pid",
+    handler: ({ params }) => {
+      // 契约 yaml:796-802：房源详情。房源资源路径不含 plan_id，跨计划归属由页面
+      // 以 property.plan_id 与路由 planId 比对后拒绝展示（Mock 无法从路径校验归属）。
+      // 返回浅拷贝：Mock 内存库为活引用，避免页面持有后被他处写入静默改值。
+      const property = requireProperty(params.pid)
+      return { ...property }
+    },
+  },
+  {
+    method: "PATCH",
+    pattern: "properties/:pid",
+    handler: ({ params, body }) => {
+      // 契约 yaml:803-820：部分更新 name/status/source_channel/source_url；未传字段保持原值。
+      // 只接受契约开放字段，请求体其余键（含三计数/id/plan_id）一律忽略，不写入。
+      // name 契约无长度约束（UI 的 120 为交互层 UX 限制），此处只校验类型；
+      // status 为四态闭集（ENUM_DICTIONARY §3）；来源字段可空，传 null 显式清空。
+      // yaml 未声明 404，按既有资源路由口径：不存在 → 404 NOT_FOUND。
+      const property = requireProperty(params.pid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const patch: Partial<Property> = {}
+
+      if (record?.name !== undefined) {
+        if (typeof record.name !== "string") {
+          issues.push({ field: "name", issue: "type" })
+        } else {
+          patch.name = record.name
+        }
+      }
+
+      if (record?.status !== undefined) {
+        const rawStatus = record.status
+        if (
+          rawStatus === "to_learn" ||
+          rawStatus === "considering" ||
+          rawStatus === "abandoned" ||
+          rawStatus === "signed"
+        ) {
+          patch.status = rawStatus
+        } else {
+          issues.push({ field: "status", issue: "invalid" })
+        }
+      }
+
+      if (record?.source_channel !== undefined) {
+        patch.source_channel = optionalNullableText(record.source_channel, "source_channel", issues)
+      }
+      if (record?.source_url !== undefined) {
+        patch.source_url = optionalNullableText(record.source_url, "source_url", issues)
+      }
+
+      if (issues.length > 0) {
+        throw mockError(422, "VALIDATION_FAILED", "房源信息校验失败", issues)
+      }
+
+      const updated = mockProperties.update(property.id, patch)
+      if (updated === undefined) {
+        throw notFound()
+      }
+      // 浅拷贝返回：Property 无 updated_at，计数为派生字段且不随本接口变化
+      return { ...updated }
     },
   },
   {

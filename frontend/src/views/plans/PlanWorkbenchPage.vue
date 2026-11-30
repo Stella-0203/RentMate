@@ -1,0 +1,1238 @@
+<script setup lang="ts">
+/**
+ * 计划工作台（D3-B2-2-1 骨架与数据展示；D3-B2-2-2 编辑计划 / 添加房源；
+ * Day 1 内嵌 F08 需求管理 + 房源卡片进入 F11）
+ *
+ * 职责边界：
+ *   - 三个区域（计划信息 / 需求摘要 / 房源列表）各自独立 loading、error、retry，
+ *     任一区域失败不影响其余区域展示与重试；
+ *   - 数据一律经 apiRequest 直取（route param planId + 页面取数），不引入 Store；
+ *   - 需求与房源为分页接口，按 size=100 循环拉全量后再做前端统计（不假设首页含全部）；
+ *   - 房源直接使用 GET 返回顺序（Mock 已按插入序逆序输出），前端不再反转；
+ *   - 双层竞态保护：计划代次 planGeneration（planId 变化时递增，旧计划响应全部作废）
+ *     + 区域独立请求序号（重试只作废本区域的在途请求）；写请求同样以代次校验结果；
+ *   - 计划详情 404 为页面级错误（整页替换 + 返回列表入口），并跳过其余两区请求；
+ *   - 编辑计划（PATCH，全字段可选，空串提交为 null）与添加房源（POST，name 必填）
+ *     均以弹窗承载：脏检查后才弹放弃确认，成功后以接口返回/重新拉取的数据为准；
+ *   - F08 需求管理为本页内嵌视图（showRequirements 切换，不新增路由）；返回时
+ *     重新拉取需求摘要与计划计数；
+ *   - 房源卡片整卡点击进入 /plans/:planId/properties/:pid；去比较仍为预留入口（D5）。
+ */
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue"
+import { useRoute, useRouter } from "vue-router"
+import { ElMessage, ElMessageBox } from "element-plus"
+import type { FormInstance, FormRules } from "element-plus"
+import { apiRequest, ApiClientError } from "../../api/client"
+import AppShell from "../../components/AppShell.vue"
+import RequirementsManager from "../../components/requirements/RequirementsManager.vue"
+import { fetchAllPages } from "../../utils/paging"
+import { PROPERTY_STATUS_TEXT } from "../../types/enums"
+import type { Plan, Property, Requirement } from "../../types/api"
+
+const route = useRoute()
+const router = useRouter()
+
+/** 当前计划标识（路由参数；非字符串视为空，走页面级错误） */
+const planId = computed(() => {
+  const raw = route.params.planId
+  return typeof raw === "string" ? raw : ""
+})
+
+/* ---------------------------------------------------------------------------
+ * 区域状态（三区各自独立）
+ * ------------------------------------------------------------------------- */
+
+const plan = ref<Plan | null>(null)
+const planLoading = ref(false)
+const planError = ref<string | null>(null)
+const planNotFound = ref(false)
+
+const requirements = ref<Requirement[]>([])
+const requirementsLoading = ref(false)
+const requirementsError = ref<string | null>(null)
+
+const properties = ref<Property[]>([])
+const propertiesLoading = ref(false)
+const propertiesError = ref<string | null>(null)
+
+/** F08 需求管理内嵌视图：true 时整页替换工作台主体，返回后刷新摘要 */
+const showRequirements = ref(false)
+
+/* ---------------------------------------------------------------------------
+ * 双层竞态标识
+ *   generation：计划代次——planId 变化/组件卸载时递增，旧计划的一切响应作废；
+ *   各 seq：区域请求序号——该区域重试只递增自身，不废弃其他区域在途请求。
+ * ------------------------------------------------------------------------- */
+
+let planGeneration = 0
+let planRequestSeq = 0
+let requirementsRequestSeq = 0
+let propertiesRequestSeq = 0
+/** 需求/房源两区是否已发起过：计划 404 时两区跳过，重试计划成功后才补发 */
+let sectionsStarted = false
+
+function planRequestActive(generation: number, seq: number): boolean {
+  return generation === planGeneration && seq === planRequestSeq
+}
+
+function requirementsRequestActive(generation: number, seq: number): boolean {
+  return generation === planGeneration && seq === requirementsRequestSeq
+}
+
+function propertiesRequestActive(generation: number, seq: number): boolean {
+  return generation === planGeneration && seq === propertiesRequestSeq
+}
+
+/* ---------------------------------------------------------------------------
+ * 通用工具
+ * ------------------------------------------------------------------------- */
+
+function describeError(error: unknown): string {
+  if (error instanceof ApiClientError) {
+    if (error.kind === "network") {
+      return "服务暂时不可用，请稍后重试"
+    }
+    return error.payload.message
+  }
+  if (error instanceof Error && error.message !== "") {
+    return error.message
+  }
+  return "操作失败，请稍后重试"
+}
+
+/** 清空三区数据与状态（planId 切换时在发起新请求前调用） */
+function resetAll(): void {
+  plan.value = null
+  planLoading.value = false
+  planError.value = null
+  planNotFound.value = false
+  requirements.value = []
+  requirementsLoading.value = false
+  requirementsError.value = null
+  properties.value = []
+  propertiesLoading.value = false
+  propertiesError.value = null
+  sectionsStarted = false
+}
+
+/* ---------------------------------------------------------------------------
+ * 区域加载
+ * ------------------------------------------------------------------------- */
+
+async function loadPlan(): Promise<void> {
+  planRequestSeq += 1
+  const generation = planGeneration
+  const seq = planRequestSeq
+  planLoading.value = true
+  planError.value = null
+  planNotFound.value = false
+  try {
+    const response = await apiRequest<Plan>({ path: `/plans/${planId.value}` })
+    if (!planRequestActive(generation, seq)) {
+      return
+    }
+    if (response.body === null) {
+      planError.value = "响应数据为空，请重试"
+      return
+    }
+    // 浅拷贝后再入状态：Mock 返回的是内存库活引用（写入会原地修改同一对象），
+    // 赋同一引用时 ref 判定未变化，computed（如 pageTitle）不会重算
+    plan.value = { ...response.body }
+  } catch (error) {
+    if (!planRequestActive(generation, seq)) {
+      return
+    }
+    if (error instanceof ApiClientError && error.kind === "http" && error.status === 404) {
+      plan.value = null
+      planNotFound.value = true
+      return
+    }
+    planError.value = describeError(error)
+  } finally {
+    // 过期请求不得关闭新请求的 loading
+    if (planRequestActive(generation, seq)) {
+      planLoading.value = false
+    }
+  }
+}
+
+async function loadRequirements(): Promise<void> {
+  requirementsRequestSeq += 1
+  const generation = planGeneration
+  const seq = requirementsRequestSeq
+  requirementsLoading.value = true
+  requirementsError.value = null
+  try {
+    const items = await fetchAllPages<Requirement>(
+      `/plans/${planId.value}/requirements`,
+      () => requirementsRequestActive(generation, seq),
+    )
+    if (items === null) {
+      return
+    }
+    if (!requirementsRequestActive(generation, seq)) {
+      return
+    }
+    // 元素浅拷贝：避免持有 Mock 内存库活引用（后续写入会静默改值而不触发渲染）
+    requirements.value = items.map((item) => ({ ...item }))
+  } catch (error) {
+    if (!requirementsRequestActive(generation, seq)) {
+      return
+    }
+    // 任一页失败：整块进入错误态，丢弃不完整数据
+    requirements.value = []
+    requirementsError.value = describeError(error)
+  } finally {
+    if (requirementsRequestActive(generation, seq)) {
+      requirementsLoading.value = false
+    }
+  }
+}
+
+async function loadProperties(): Promise<void> {
+  propertiesRequestSeq += 1
+  const generation = planGeneration
+  const seq = propertiesRequestSeq
+  propertiesLoading.value = true
+  propertiesError.value = null
+  try {
+    const items = await fetchAllPages<Property>(
+      `/plans/${planId.value}/properties`,
+      () => propertiesRequestActive(generation, seq),
+    )
+    if (items === null) {
+      return
+    }
+    if (!propertiesRequestActive(generation, seq)) {
+      return
+    }
+    // 元素浅拷贝：同上，切面与 Mock 内存库引用解耦
+    properties.value = items.map((item) => ({ ...item }))
+  } catch (error) {
+    if (!propertiesRequestActive(generation, seq)) {
+      return
+    }
+    properties.value = []
+    propertiesError.value = describeError(error)
+  } finally {
+    if (propertiesRequestActive(generation, seq)) {
+      propertiesLoading.value = false
+    }
+  }
+}
+
+/** 初次加载 / planId 变化：递增代次 → 清空旧数据 → 计划成功后再并行拉两区 */
+async function loadAll(): Promise<void> {
+  planGeneration += 1
+  const generation = planGeneration
+  resetAll()
+  if (planId.value === "") {
+    planNotFound.value = true
+    return
+  }
+  await loadPlan()
+  // 计划加载期间 planId 又变了：交由新的 loadAll 负责
+  if (generation !== planGeneration) {
+    return
+  }
+  // 404 为页面级错误：跳过其余两区请求
+  if (planNotFound.value) {
+    return
+  }
+  sectionsStarted = true
+  void loadRequirements()
+  void loadProperties()
+}
+
+/** 计划区重试：只刷新计划，不动两区；若此前 404 阻断了两区，成功后补发 */
+async function retryPlan(): Promise<void> {
+  if (planId.value === "") {
+    return
+  }
+  const generation = planGeneration
+  await loadPlan()
+  if (generation !== planGeneration) {
+    return
+  }
+  if (planNotFound.value || sectionsStarted) {
+    return
+  }
+  sectionsStarted = true
+  void loadRequirements()
+  void loadProperties()
+}
+
+function retryRequirements(): void {
+  void loadRequirements()
+}
+
+function retryProperties(): void {
+  void loadProperties()
+}
+
+onBeforeUnmount(() => {
+  // 卸载后丢弃所有在途响应
+  planGeneration += 1
+})
+
+/* ---------------------------------------------------------------------------
+ * 派生数据
+ * ------------------------------------------------------------------------- */
+
+const pageTitle = computed(() => plan.value?.name ?? "计划工作台")
+
+const contextText = computed(() => {
+  const current = plan.value
+  if (current === null) {
+    return ""
+  }
+  return [current.city, current.area]
+    .filter((value): value is string => typeof value === "string" && value !== "")
+    .join(" · ")
+})
+
+const hasPlanExtra = computed(() => {
+  const current = plan.value
+  if (current === null) {
+    return false
+  }
+  return Boolean(current.city) || Boolean(current.area) || Boolean(current.note)
+})
+
+/** 生效中需求（GET 已排除 deleted，此处仅按 status 收窄） */
+const activeRequirements = computed(() =>
+  requirements.value.filter((requirement) => requirement.status === "active"),
+)
+
+const hardCount = computed(
+  () => activeRequirements.value.filter((requirement) => requirement.kind === "hard").length,
+)
+const preferenceCount = computed(
+  () => activeRequirements.value.filter((requirement) => requirement.kind === "preference").length,
+)
+const shelvedCount = computed(
+  () => requirements.value.filter((requirement) => requirement.status === "shelved").length,
+)
+/** 按接口返回顺序取前三条 active 需求（暂搁不进入） */
+const topRequirements = computed(() => activeRequirements.value.slice(0, 3))
+const hasMoreActive = computed(() => activeRequirements.value.length > 3)
+const hasAnyRequirement = computed(() => requirements.value.length > 0)
+
+const propertyCount = computed(() => properties.value.length)
+const propertyHeading = computed(() => {
+  if (propertiesLoading.value || propertiesError.value !== null) {
+    return "房源列表"
+  }
+  return `房源列表（${propertyCount.value}）`
+})
+const canCompare = computed(() => propertyCount.value >= 2)
+
+/* ---------------------------------------------------------------------------
+ * 表单：422 字段错误映射（复用 D2 计划列表页的处理模式，未抽公共模块）
+ * ------------------------------------------------------------------------- */
+
+/** 服务端 issue 码 → 中文提示（与 Mock 写路由 details 的 issue 取值对齐） */
+const ISSUE_TEXTS: Record<string, string> = {
+  required: "为必填项",
+  type: "类型不正确",
+  min_length: "长度不足",
+  max_length: "长度超出限制",
+}
+
+const PLAN_FIELD_LABELS: Record<string, string> = {
+  name: "计划名称",
+  city: "城市",
+  area: "区域",
+  note: "备注",
+}
+
+const PROPERTY_FIELD_LABELS: Record<string, string> = {
+  name: "房源名称",
+  source_channel: "来源渠道",
+  source_url: "来源链接",
+}
+
+function applyServerFieldErrors(
+  details: unknown,
+  target: Record<string, string>,
+  labels: Record<string, string>,
+): void {
+  if (!Array.isArray(details)) {
+    return
+  }
+  for (const item of details) {
+    if (item === null || typeof item !== "object") {
+      continue
+    }
+    const record = item as Record<string, unknown>
+    const field = typeof record.field === "string" ? record.field : ""
+    const issue = typeof record.issue === "string" ? record.issue : ""
+    if (field === "" || issue === "") {
+      continue
+    }
+    const issueText = ISSUE_TEXTS[issue] ?? "校验未通过"
+    target[field] = `${labels[field] ?? field}${issueText}`
+  }
+}
+
+function clearRecord(record: Record<string, string>): void {
+  for (const key of Object.keys(record)) {
+    delete record[key]
+  }
+}
+
+/** 弹窗放弃确认（服务式 API；customStyle 约束宽度，375px 视口不溢出） */
+async function confirmDiscard(message: string, title: string): Promise<boolean> {
+  try {
+    await ElMessageBox.confirm(message, title, {
+      confirmButtonText: "放弃",
+      cancelButtonText: "继续填写",
+      type: "warning",
+      customStyle: { maxWidth: "calc(100vw - 32px)" },
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 表单：编辑计划（PATCH /plans/{plan_id}；四字段全部提交，空串 → null 清空）
+ * ------------------------------------------------------------------------- */
+
+const editDialogVisible = ref(false)
+const editFormRef = ref<FormInstance>()
+const editForm = reactive({ name: "", city: "", area: "", note: "" })
+/** 打开时的表单快照：与当前值比对判断"有未保存修改" */
+const editBaseline = ref("")
+const editSubmitting = ref(false)
+const editError = ref<string | null>(null)
+const editServerErrors = reactive<Record<string, string>>({})
+
+const editRules: FormRules = {
+  name: [
+    { required: true, message: "请输入计划名称" },
+    { max: 80, message: "计划名称不能超过 80 个字符" },
+  ],
+}
+
+function openEditDialog(): void {
+  // 两弹窗互斥：避免程序化调用绕过遮罩时叠加两份弹窗状态
+  if (addDialogVisible.value) {
+    return
+  }
+  const current = plan.value
+  if (current === null) {
+    return
+  }
+  editForm.name = current.name
+  editForm.city = current.city ?? ""
+  editForm.area = current.area ?? ""
+  editForm.note = current.note ?? ""
+  editBaseline.value = JSON.stringify(editForm)
+  editError.value = null
+  clearRecord(editServerErrors)
+  editDialogVisible.value = true
+}
+
+function editDirty(): boolean {
+  return JSON.stringify(editForm) !== editBaseline.value
+}
+
+/** 关闭（右上角 X / 遮罩 / ESC）与取消按钮共用：未修改直接关，有修改先确认 */
+function closeEditDialogIfAllowed(done: () => void): void {
+  if (editSubmitting.value) {
+    return
+  }
+  if (!editDirty()) {
+    done()
+    return
+  }
+  void confirmDiscard("放弃本次修改？未保存的内容将丢失。", "放弃修改").then((discard) => {
+    if (discard) {
+      done()
+    }
+  })
+}
+
+function cancelEditDialog(): void {
+  closeEditDialogIfAllowed(() => {
+    editDialogVisible.value = false
+  })
+}
+
+async function submitEdit(): Promise<void> {
+  if (editSubmitting.value) {
+    return
+  }
+  const form = editFormRef.value
+  if (form === undefined) {
+    return
+  }
+  try {
+    await form.validate()
+  } catch {
+    return
+  }
+  clearRecord(editServerErrors)
+  editError.value = null
+  editSubmitting.value = true
+  const generation = planGeneration
+  try {
+    const response = await apiRequest<Plan>({
+      method: "PATCH",
+      path: `/plans/${planId.value}`,
+      body: {
+        name: editForm.name,
+        city: editForm.city === "" ? null : editForm.city,
+        area: editForm.area === "" ? null : editForm.area,
+        note: editForm.note === "" ? null : editForm.note,
+      },
+    })
+    // 提交期间切换了计划：本次结果不写入新计划页面
+    if (generation !== planGeneration) {
+      return
+    }
+    if (response.body !== null) {
+      // 浅拷贝：见 loadPlan 同处注释（Mock PATCH 返回内存库同一对象引用）
+      plan.value = { ...response.body }
+    }
+    editDialogVisible.value = false
+    ElMessage.success("计划信息已更新")
+  } catch (error) {
+    if (generation !== planGeneration) {
+      return
+    }
+    if (error instanceof ApiClientError && error.kind === "http" && error.status === 422) {
+      applyServerFieldErrors(error.payload.details, editServerErrors, PLAN_FIELD_LABELS)
+      editError.value = error.payload.message
+    } else {
+      editError.value = describeError(error)
+    }
+  } finally {
+    if (generation === planGeneration) {
+      editSubmitting.value = false
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 表单：添加房源（POST /plans/{plan_id}/properties；name 必填，其余可空）
+ * name 的 120 字上限属交互层 UX 约束（契约未设长度限制）。
+ * ------------------------------------------------------------------------- */
+
+const addDialogVisible = ref(false)
+const addFormRef = ref<FormInstance>()
+const addForm = reactive({ name: "", source_channel: "", source_url: "" })
+const addBaseline = ref("")
+const addSubmitting = ref(false)
+const addError = ref<string | null>(null)
+const addServerErrors = reactive<Record<string, string>>({})
+
+const addRules: FormRules = {
+  name: [
+    { required: true, message: "请填写房源名称" },
+    { max: 120, message: "房源名称不能超过 120 个字符" },
+  ],
+}
+
+function openAddDialog(): void {
+  // 两弹窗互斥：同上
+  if (editDialogVisible.value) {
+    return
+  }
+  // 每次打开都重新初始化，绝不带出上一次未保存内容
+  addForm.name = ""
+  addForm.source_channel = ""
+  addForm.source_url = ""
+  addBaseline.value = JSON.stringify(addForm)
+  addError.value = null
+  clearRecord(addServerErrors)
+  addDialogVisible.value = true
+}
+
+function addDirty(): boolean {
+  return JSON.stringify(addForm) !== addBaseline.value
+}
+
+function closeAddDialogIfAllowed(done: () => void): void {
+  if (addSubmitting.value) {
+    return
+  }
+  if (!addDirty()) {
+    done()
+    return
+  }
+  void confirmDiscard("放弃添加？本次填写的内容不会保存。", "放弃添加").then((discard) => {
+    if (discard) {
+      done()
+    }
+  })
+}
+
+function cancelAddDialog(): void {
+  closeAddDialogIfAllowed(() => {
+    addDialogVisible.value = false
+  })
+}
+
+async function submitAdd(): Promise<void> {
+  if (addSubmitting.value) {
+    return
+  }
+  const form = addFormRef.value
+  if (form === undefined) {
+    return
+  }
+  try {
+    await form.validate()
+  } catch {
+    return
+  }
+  clearRecord(addServerErrors)
+  addError.value = null
+  addSubmitting.value = true
+  const generation = planGeneration
+  try {
+    await apiRequest<Property>({
+      method: "POST",
+      path: `/plans/${planId.value}/properties`,
+      body: {
+        name: addForm.name,
+        source_channel: addForm.source_channel === "" ? null : addForm.source_channel,
+        source_url: addForm.source_url === "" ? null : addForm.source_url,
+      },
+    })
+    if (generation !== planGeneration) {
+      return
+    }
+    addDialogVisible.value = false
+    ElMessage.success("房源已添加")
+    // 以服务端数据为准：复用既有竞态机制重取列表与计划计数，不伪造本地成功数据
+    void loadProperties()
+    void loadPlan()
+  } catch (error) {
+    if (generation !== planGeneration) {
+      return
+    }
+    if (error instanceof ApiClientError && error.kind === "http" && error.status === 422) {
+      applyServerFieldErrors(error.payload.details, addServerErrors, PROPERTY_FIELD_LABELS)
+      addError.value = error.payload.message
+    } else {
+      addError.value = describeError(error)
+    }
+  } finally {
+    if (generation === planGeneration) {
+      addSubmitting.value = false
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * F08 入口 / F11 跳转 / 预留入口
+ * ------------------------------------------------------------------------- */
+
+/** 进入 F08：计划已加载才可进入；关闭其他弹窗，避免叠加 */
+function openRequirements(): void {
+  if (plan.value === null) {
+    return
+  }
+  editDialogVisible.value = false
+  addDialogVisible.value = false
+  showRequirements.value = true
+  if (typeof window !== "undefined") {
+    window.scrollTo({ top: 0 })
+  }
+}
+
+/** 返回 F06：重新读取需求摘要与计划计数（F08 内可能增改删暂搁） */
+function closeRequirements(): void {
+  showRequirements.value = false
+  void loadRequirements()
+  void loadPlan()
+}
+
+/** 房源卡片整卡进入 F11（路由同时携带 planId 与 pid） */
+function openProperty(propertyId: string): void {
+  void router.push(`/plans/${planId.value}/properties/${propertyId}`)
+}
+
+function handleCompare(): void {
+  if (!canCompare.value) {
+    return
+  }
+  ElMessage.info("比较功能将在后续版本开放")
+}
+
+function goBackToList(): void {
+  void router.push("/plans")
+}
+
+/* ---------------------------------------------------------------------------
+ * 入口监听：必须置于所有依赖声明之后
+ * （immediate 回调在 setup 期间同步执行，若监听器声明在弹窗状态之前，
+ *   回调访问其后的 const 会落入暂时性死区并抛 ReferenceError）
+ * ------------------------------------------------------------------------- */
+
+watch(
+  planId,
+  () => {
+    // 换计划：退出需求管理、关闭并复位两个弹窗，旧计划未保存内容不带入新计划
+    showRequirements.value = false
+    editDialogVisible.value = false
+    addDialogVisible.value = false
+    editSubmitting.value = false
+    addSubmitting.value = false
+    void loadAll()
+  },
+  { immediate: true },
+)
+</script>
+
+<template>
+  <AppShell
+    :title="showRequirements ? '需求' : pageTitle"
+    :back-to="showRequirements ? undefined : '/plans'"
+  >
+    <template #context>
+      <p v-if="showRequirements && plan !== null" class="page-subtitle">
+        所属计划：{{ plan.name }}
+      </p>
+      <p v-else-if="contextText !== ''" class="page-subtitle">{{ contextText }}</p>
+    </template>
+
+    <!-- F08：计划工作台内嵌需求管理（不新增路由；返回时刷新摘要） -->
+    <RequirementsManager
+      v-if="showRequirements && !planNotFound"
+      :plan-id="planId"
+      :plan-name="plan?.name ?? ''"
+      @back="closeRequirements"
+    />
+
+    <!-- 计划详情 404：页面级错误，整页替换主体，保留顶栏返回入口 -->
+    <div v-else-if="planNotFound" class="page-error">
+      <p class="page-error-title">计划不存在或已删除</p>
+      <p class="page-error-hint">该计划可能已被删除，或链接地址有误。</p>
+      <el-button type="primary" class="brand-btn" @click="goBackToList">返回计划列表</el-button>
+    </div>
+
+    <div v-else class="workbench">
+      <!-- 1. 计划信息区 -->
+      <section class="wb-card" aria-label="计划信息">
+        <header class="wb-card-head">
+          <h2 class="wb-card-title">计划信息</h2>
+          <el-button size="small" @click="openEditDialog">编辑计划</el-button>
+        </header>
+
+        <p v-if="planLoading && plan === null" class="hint">正在加载计划信息…</p>
+
+        <el-alert
+          v-else-if="planError !== null"
+          type="error"
+          :title="planError"
+          :closable="false"
+          show-icon
+        >
+          <div class="state-actions">
+            <span>计划信息加载失败，可点击重试。</span>
+            <el-button size="small" :loading="planLoading" @click="retryPlan">重试</el-button>
+          </div>
+        </el-alert>
+
+        <div v-else-if="plan !== null" class="wb-card-body">
+          <div class="plan-head">
+            <h3 class="plan-name">{{ plan.name }}</h3>
+            <span v-if="plan.is_demo" class="demo-badge">演示</span>
+          </div>
+          <ul v-if="hasPlanExtra" class="info-list">
+            <li v-if="plan.city" class="info-row">
+              <span class="info-label">城市</span>
+              <span class="info-value">{{ plan.city }}</span>
+            </li>
+            <li v-if="plan.area" class="info-row">
+              <span class="info-label">区域</span>
+              <span class="info-value">{{ plan.area }}</span>
+            </li>
+            <li v-if="plan.note" class="info-row">
+              <span class="info-label">备注</span>
+              <span class="info-value">{{ plan.note }}</span>
+            </li>
+          </ul>
+          <p v-else class="hint">暂无更多计划信息</p>
+        </div>
+      </section>
+
+      <!-- 2/3. 需求摘要 + 房源列表（桌面两列，≤768px 单列） -->
+      <div class="workbench-grid">
+        <section class="wb-card" aria-label="需求摘要">
+          <header class="wb-card-head">
+            <h2 class="wb-card-title">需求摘要</h2>
+            <el-button size="small" @click="openRequirements">管理需求</el-button>
+          </header>
+
+          <p v-if="requirementsLoading" class="hint">正在加载需求…</p>
+
+          <el-alert
+            v-else-if="requirementsError !== null"
+            type="error"
+            :title="requirementsError"
+            :closable="false"
+            show-icon
+          >
+            <div class="state-actions">
+              <span>需求摘要加载失败，可点击重试。</span>
+              <el-button size="small" :loading="requirementsLoading" @click="retryRequirements">
+                重试
+              </el-button>
+            </div>
+          </el-alert>
+
+          <div v-else class="wb-card-body">
+            <p v-if="!hasAnyRequirement" class="hint">
+              还没有需求。没有需求也可以添加房源；比较时只展示房源信息，不做是否符合的判断。
+            </p>
+            <template v-else>
+              <div class="req-counts">
+                <span class="req-count"><strong>{{ hardCount }}</strong> 硬性条件</span>
+                <span class="req-count"><strong>{{ preferenceCount }}</strong> 偏好</span>
+                <span class="req-count"><strong>{{ shelvedCount }}</strong> 暂搁</span>
+              </div>
+              <ul v-if="topRequirements.length > 0" class="req-names">
+                <li v-for="requirement in topRequirements" :key="requirement.id" class="req-name">
+                  {{ requirement.name }}
+                </li>
+              </ul>
+              <p v-if="hasMoreActive" class="hint">还有其余需求</p>
+            </template>
+          </div>
+        </section>
+
+        <section class="wb-card" aria-label="房源列表">
+          <header class="wb-card-head">
+            <h2 class="wb-card-title">{{ propertyHeading }}</h2>
+            <div class="head-actions">
+              <el-button size="small" type="primary" class="brand-btn" @click="openAddDialog">
+                添加房源
+              </el-button>
+              <el-button size="small" :disabled="!canCompare" @click="handleCompare">
+                去比较
+              </el-button>
+            </div>
+          </header>
+
+          <p v-if="!canCompare && !propertiesLoading && propertiesError === null" class="hint">
+            至少添加两套房源后才能比较。
+          </p>
+
+          <p v-if="propertiesLoading" class="hint">正在加载房源…</p>
+
+          <el-alert
+            v-else-if="propertiesError !== null"
+            type="error"
+            :title="propertiesError"
+            :closable="false"
+            show-icon
+          >
+            <div class="state-actions">
+              <span>房源列表加载失败，可点击重试。</span>
+              <el-button size="small" :loading="propertiesLoading" @click="retryProperties">
+                重试
+              </el-button>
+            </div>
+          </el-alert>
+
+          <div v-else class="wb-card-body">
+            <p v-if="properties.length === 0" class="hint">还没有房源。</p>
+            <ul v-else class="property-list">
+              <li
+                v-for="item in properties"
+                :key="item.id"
+                class="property-card property-card-clickable"
+                role="button"
+                tabindex="0"
+                @click="openProperty(item.id)"
+                @keydown.enter="openProperty(item.id)"
+                @keydown.space.prevent="openProperty(item.id)"
+              >
+                <div class="property-head">
+                  <span class="property-name">{{ item.name }}</span>
+                  <span class="status-badge">{{ PROPERTY_STATUS_TEXT[item.status] }}</span>
+                </div>
+                <p v-if="item.source_channel" class="property-source">
+                  来源：{{ item.source_channel }}
+                </p>
+                <p v-if="item.status === 'abandoned' || item.status === 'signed'" class="property-note">
+                  默认不进入新的比较
+                </p>
+              </li>
+            </ul>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- 编辑计划：PATCH /plans/{planId}，四字段全部可选，空串按 null 提交（显式清空） -->
+    <el-dialog
+      v-model="editDialogVisible"
+      title="编辑计划信息"
+      :width="'min(92vw, 480px)'"
+      :top="'6vh'"
+      :before-close="closeEditDialogIfAllowed"
+      class="workbench-dialog"
+    >
+      <el-alert v-if="editError" type="error" :title="editError" show-icon class="form-alert" />
+      <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-position="top">
+        <el-form-item label="计划名称" prop="name" :error="editServerErrors.name">
+          <el-input
+            v-model.trim="editForm.name"
+            maxlength="80"
+            show-word-limit
+            placeholder="1-80 个字符"
+          />
+        </el-form-item>
+        <el-form-item label="城市" prop="city" :error="editServerErrors.city">
+          <el-input v-model.trim="editForm.city" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="区域" prop="area" :error="editServerErrors.area">
+          <el-input v-model.trim="editForm.area" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="备注" prop="note" :error="editServerErrors.note">
+          <el-input v-model.trim="editForm.note" placeholder="可选" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="editSubmitting" @click="cancelEditDialog">取消</el-button>
+        <el-button type="primary" :loading="editSubmitting" @click="submitEdit">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 添加房源：POST /plans/{planId}/properties，name 必填，来源信息可空 -->
+    <el-dialog
+      v-model="addDialogVisible"
+      title="添加房源"
+      :width="'min(92vw, 480px)'"
+      :top="'6vh'"
+      :before-close="closeAddDialogIfAllowed"
+      class="workbench-dialog"
+    >
+      <el-alert v-if="addError" type="error" :title="addError" show-icon class="form-alert" />
+      <p v-if="plan !== null" class="form-context">所属计划：{{ plan.name }}</p>
+      <el-form ref="addFormRef" :model="addForm" :rules="addRules" label-position="top">
+        <el-form-item label="房源名称" prop="name" :error="addServerErrors.name">
+          <el-input
+            v-model.trim="addForm.name"
+            maxlength="120"
+            show-word-limit
+            placeholder="例如小区和户型的简称"
+          />
+        </el-form-item>
+        <el-form-item label="来源渠道" prop="source_channel" :error="addServerErrors.source_channel">
+          <el-input v-model.trim="addForm.source_channel" placeholder="可选，例如中介或平台名称" />
+        </el-form-item>
+        <el-form-item label="来源链接" prop="source_url" :error="addServerErrors.source_url">
+          <el-input v-model.trim="addForm.source_url" placeholder="可选，原始页面地址" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="addSubmitting" @click="cancelAddDialog">取消</el-button>
+        <el-button type="primary" :loading="addSubmitting" @click="submitAdd">添加</el-button>
+      </template>
+    </el-dialog>
+  </AppShell>
+</template>
+
+<style scoped>
+/* 页面骨架（限宽/padding/页头）由 AppShell 提供，页面自身不再包容器 */
+.page-subtitle {
+  margin: 0;
+}
+
+.workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.wb-card {
+  /* 与 D2 计划列表的 el-card 默认外观对齐：同边框色/圆角/轻阴影，
+     padding 取 16px（工作台嵌套卡片，信息密度高于列表页） */
+  background: #ffffff;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  padding: 16px;
+  box-shadow: 0 0 12px rgba(0, 0, 0, 0.12);
+}
+
+.wb-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.wb-card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.wb-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 主按钮品牌色：仅覆盖本页按钮，经 EP 按钮 CSS 变量注入（与 D2 计划列表同模式） */
+.brand-btn {
+  --el-button-bg-color: #3987f6;
+  --el-button-border-color: #3987f6;
+  --el-button-text-color: #ffffff;
+  --el-button-hover-bg-color: #74abf9;
+  --el-button-hover-border-color: #74abf9;
+  --el-button-hover-text-color: #ffffff;
+  --el-button-active-bg-color: #2e6cc5;
+  --el-button-active-border-color: #2e6cc5;
+  --el-button-active-text-color: #ffffff;
+  --el-button-disabled-bg-color: #9cc3fb;
+  --el-button-disabled-border-color: #9cc3fb;
+  --el-button-disabled-text-color: #ffffff;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.state-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hint {
+  margin: 0;
+  font-size: 13px;
+  color: #6b7280;
+  line-height: 1.6;
+}
+
+/* 计划信息 */
+.plan-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plan-name {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: #111827;
+  word-break: break-all;
+}
+
+.demo-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #6b7280;
+  border: 1px solid #9ca3af;
+  border-radius: 3px;
+  padding: 0 5px;
+  line-height: 18px;
+}
+
+.info-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.info-row {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.info-label {
+  flex-shrink: 0;
+  width: 40px;
+  color: #6b7280;
+}
+
+.info-value {
+  color: #374151;
+  word-break: break-all;
+}
+
+/* 需求摘要 */
+.req-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.req-count {
+  font-size: 13px;
+  color: #374151;
+}
+
+.req-count strong {
+  font-size: 16px;
+  font-weight: 700;
+  margin-right: 2px;
+}
+
+.req-names {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.req-name {
+  font-size: 13px;
+  color: #374151;
+  word-break: break-all;
+}
+
+/* 房源列表 */
+.property-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.property-card {
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  padding: 12px;
+}
+
+/* 整卡进入 F11：轻量 hover/focus 反馈，不改变 D3 卡片静态视觉 */
+.property-card-clickable {
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.property-card-clickable:hover {
+  border-color: #9cc3fb;
+  box-shadow: 0 2px 10px rgba(57, 135, 246, 0.16);
+}
+
+.property-card-clickable:focus-visible {
+  outline: 2px solid #3987f6;
+  outline-offset: 2px;
+}
+
+.property-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.property-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #374151;
+  word-break: break-all;
+}
+
+.status-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #6b7280;
+  border: 1px solid #9ca3af;
+  border-radius: 3px;
+  padding: 0 5px;
+  line-height: 18px;
+}
+
+.property-source {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #6b7280;
+  overflow-wrap: anywhere;
+}
+
+.property-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+/* 弹窗内元素（编辑计划 / 添加房源） */
+.form-alert {
+  margin-bottom: 16px;
+}
+
+.form-context {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: #6b7280;
+  overflow-wrap: anywhere;
+}
+
+/* 页面级错误（计划 404） */
+.page-error {
+  padding: 48px 16px;
+  text-align: center;
+}
+
+.page-error-title {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.page-error-hint {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: #6b7280;
+}
+
+/* 响应式：≤768px 单列；769–1200px 需求窄列 + 房源自适应；>1200px 同一两列在
+   AppShell 892px 容器内微调留白（AppShell 限宽保持不变） */
+.workbench-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (min-width: 769px) {
+  .workbench-grid {
+    grid-template-columns: 300px minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 1201px) {
+  .workbench-grid {
+    grid-template-columns: 320px minmax(0, 1fr);
+    gap: 20px;
+  }
+}
+
+/* 窄屏触控：卡片头按钮抬高点击区域（视觉尺寸保持 small） */
+@media (max-width: 768px) {
+  .wb-card-head .el-button {
+    min-height: 32px;
+  }
+}
+</style>

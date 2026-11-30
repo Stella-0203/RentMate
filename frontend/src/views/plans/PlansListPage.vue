@@ -5,6 +5,7 @@
  * 职责边界：
  *   - 只做列表呈现与新建入口：数据经 apiRequest 直取 GET /plans（页内状态，不建 Store）；
  *   - 自有/演示分区仅对当前页 items 按 is_demo 前端分类，不新增后端筛选参数；
+ *   - 卡片整张可点击进入计划工作台（D3-B2-2-1；卡片内无其他操作按钮，无需冒泡处理）；
  *   - 新建弹窗提交 POST /plans：成功后按 newPage = ceil((total+1)/size) 切页重新请求列表
  *    （Mock 为尾部追加，切到最后一页保证新计划可见），不自动跳转计划详情；
  *   - 422 details 映射为对应表单项错误，其余错误整体提示，不吞错；
@@ -12,6 +13,7 @@
  *   - 空状态与演示徽标用页面自身 CSS，不为本批次额外引入展示组件。
  */
 import { computed, onMounted, reactive, ref } from "vue"
+import { useRouter } from "vue-router"
 import type { FormInstance, FormRules } from "element-plus"
 import { apiRequest, ApiClientError } from "../../api/client"
 import AppShell from "../../components/AppShell.vue"
@@ -19,6 +21,13 @@ import type { PageMeta, Plan } from "../../types/api"
 
 /** GET /plans 响应（yaml:637-644：PageMeta allOf {items: Plan[]}） */
 type PlanPage = PageMeta & { items: Plan[] }
+
+const router = useRouter()
+
+/** 整卡点击进入计划工作台（路由参数带计划标识，工作台不提供计划切换） */
+function openPlan(targetPlanId: string): void {
+  void router.push(`/plans/${targetPlanId}`)
+}
 
 /* ---------------------------------------------------------------------------
  * 列表请求与分页
@@ -229,7 +238,12 @@ async function handleCreate(): Promise<void> {
           <h2>自有计划</h2>
           <div v-if="ownPlans.length === 0" class="section-empty">当前页暂无自有计划</div>
           <div v-else class="plan-grid">
-            <el-card v-for="plan in ownPlans" :key="plan.id" class="plan-card">
+            <el-card
+              v-for="plan in ownPlans"
+              :key="plan.id"
+              class="plan-card plan-card-clickable"
+              @click="openPlan(plan.id)"
+            >
               <h3 class="plan-name">{{ plan.name }}</h3>
               <p v-if="plan.city !== null || plan.area !== null" class="plan-place">
                 {{ [plan.city, plan.area].filter(Boolean).join(" · ") }}
@@ -246,7 +260,12 @@ async function handleCreate(): Promise<void> {
           <p class="section-hint">以下为系统内置的演示数据，仅供预览。</p>
           <div v-if="demoPlans.length === 0" class="section-empty">当前页暂无演示计划</div>
           <div v-else class="plan-grid">
-            <el-card v-for="plan in demoPlans" :key="plan.id" class="plan-card">
+            <el-card
+              v-for="plan in demoPlans"
+              :key="plan.id"
+              class="plan-card plan-card-clickable"
+              @click="openPlan(plan.id)"
+            >
               <div class="plan-card-head">
                 <h3 class="plan-name">{{ plan.name }}</h3>
                 <span class="demo-badge">演示</span>
@@ -319,6 +338,19 @@ async function handleCreate(): Promise<void> {
   --el-button-disabled-bg-color: #9cc3fb;
   --el-button-disabled-border-color: #9cc3fb;
   --el-button-disabled-text-color: #ffffff;
+}
+
+.plan-card {
+  /* el-card 根元素继承 scoped 属性；可点击态只加轻量反馈，不改 D2 已验收视觉 */
+  transition: box-shadow 0.15s ease;
+}
+
+.plan-card-clickable {
+  cursor: pointer;
+}
+
+.plan-card-clickable:hover {
+  box-shadow: 0 2px 10px rgba(57, 135, 246, 0.16);
 }
 
 .state-alert {
@@ -440,9 +472,16 @@ async function handleCreate(): Promise<void> {
   margin-bottom: 16px;
 }
 
-@media (max-width: 480px) {
+/* 统一断点（阶段六 §4.3）：≤768px 单列；769–1200px 两列；>1200px 自适应桌面网格 */
+@media (max-width: 768px) {
   .plan-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1200px) {
+  .plan-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>
