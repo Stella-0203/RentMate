@@ -12,10 +12,11 @@ requirement behind it), and `channel` is optional/nullable in both API and
 database. The API layer needed no change; the migration owner applies the
 phase-4 column definition change.
 
-MaterialDTO below is the §3.5 translation kept here only because the
-materials module (M04) does not exist yet; move it to
-app/modules/materials/schemas.py when M04 starts. Its latest_job field is a
-JobDTO per §3.12, typed loosely until the agent module ships schemas (M11).
+MaterialDTO is imported from the M04 archive module, the single authoritative
+definition; this module no longer redefines it (lead review 2026-11-29:
+remove the duplicate MaterialDTO / MaterialOrigin / ParseStatus). The material
+origin and parse-status value sets live in app.db.checks
+(MATERIAL_ORIGINS / MATERIAL_PARSE_STATUSES), per ENUM_DICTIONARY_V1.
 """
 
 from datetime import datetime
@@ -23,6 +24,8 @@ from enum import StrEnum
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.modules.archive.schemas import MaterialDTO  # M04 authoritative definition
 
 
 class Channel(StrEnum):
@@ -32,25 +35,6 @@ class Channel(StrEnum):
     PHONE = "phone"
     OFFLINE = "offline"
     OTHER = "other"
-
-
-class MaterialOrigin(StrEnum):
-    """Contract §3.5."""
-
-    UPLOAD = "upload"
-    COMMUNICATION = "communication"
-    VIEWING = "viewing"
-    CONTRACT = "contract"
-    OTHER = "other"
-
-
-class ParseStatus(StrEnum):
-    """Contract §3.5."""
-
-    PENDING = "pending"
-    PARSED = "parsed"
-    PARSE_FAILED = "parse_failed"
-    EXTRACTION_FAILED = "extraction_failed"
 
 
 class CommunicationCreate(BaseModel):
@@ -87,24 +71,6 @@ class VersionDTO(BaseModel):
     id: UUID
     version_no: int = Field(ge=1)
     content: str
-    created_at: datetime
-
-
-class MaterialDTO(BaseModel):
-    """Contract §3.5 translation (temporary home, see module docstring)."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: UUID
-    plan_id: UUID
-    origin: MaterialOrigin
-    original_filename: str
-    mime_type: str
-    byte_size: int = Field(ge=0)
-    parse_status: ParseStatus
-    parse_error: str | None = None
-    is_deleted: bool
-    latest_job: dict[str, object] | None = None  # JobDTO (§3.12) once M11 ships schemas
     created_at: datetime
 
 

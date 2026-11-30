@@ -8,6 +8,7 @@ and intentionally not covered here.
 
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -18,7 +19,13 @@ from app.modules.communication.schemas import (
     CommunicationDTO,
     VersionCreate,
 )
-from app.modules.communication.service import FIRST_VERSION_NO, next_version_no
+from app.modules.communication.service import (
+    COMMUNICATION_VERSION_TARGET_TYPE,
+    EXTRACT_COMMITMENTS_TASK_TYPE,
+    FIRST_VERSION_NO,
+    extract_commitments_enqueue_key,
+    next_version_no,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -35,6 +42,25 @@ def test_first_version_is_one_and_appends_increment() -> None:
 def test_version_numbering_rejects_nonsense_input() -> None:
     with pytest.raises(ValueError):
         next_version_no(0)
+
+
+# --- extract_commitments enqueue key (design doc §2.5, pure) -----------------
+
+
+def test_extract_commitments_key_format_matches_design_doc() -> None:
+    version_id = uuid4()
+    assert EXTRACT_COMMITMENTS_TASK_TYPE == "extract_commitments"
+    assert COMMUNICATION_VERSION_TARGET_TYPE == "communication_version"
+    assert extract_commitments_enqueue_key(version_id) == (
+        f"extract_commitments:communication_version:{version_id}"
+    )
+
+
+def test_extract_commitments_key_is_unique_per_version_and_within_column() -> None:
+    first, second = uuid4(), uuid4()
+    assert extract_commitments_enqueue_key(first) != extract_commitments_enqueue_key(second)
+    # agent_jobs.enqueue_key is String(200); one version id stays far below it.
+    assert len(extract_commitments_enqueue_key(first)) < 200
 
 
 # --- create body (POST /properties/{pid}/communications) ---------------------
@@ -95,5 +121,7 @@ def test_communication_dto_parses_the_fixture() -> None:
     assert [v.version_no for v in record.versions] == [1, 2]
     # Old versions keep their own content: append-only, never rewritten.
     assert record.versions[0].content != record.versions[1].content
-    assert record.attachments[0].origin.value == "communication"
-    assert record.attachments[0].parse_status.value == "parsed"
+    # MaterialDTO now comes from M04 (archive.schemas), where origin and
+    # parse_status are plain strings backed by app.db.checks value sets.
+    assert record.attachments[0].origin == "communication"
+    assert record.attachments[0].parse_status == "parsed"
