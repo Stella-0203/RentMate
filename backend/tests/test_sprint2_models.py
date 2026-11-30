@@ -97,6 +97,7 @@ def test_material_constraints_and_indexes() -> None:
     assert _length(table.c.mime_type) == 120 and table.c.mime_type.nullable
     assert isinstance(table.c.byte_size.type, BigInteger) and table.c.byte_size.nullable
     assert isinstance(table.c.checksum_sha256.type, CHAR) and table.c.checksum_sha256.type.length == 64
+    assert _length(table.c.parse_status) == 32
     assert _default(table.c.parse_status) == "'pending'"
     assert table.c.deleted_at.nullable and table.c.content_deleted_at.nullable
     assert "is_deleted" not in table.c
