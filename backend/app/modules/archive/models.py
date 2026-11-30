@@ -66,7 +66,7 @@ class Material(Base):
     byte_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     checksum_sha256: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
     parse_status: Mapped[str] = mapped_column(
-        String(16), nullable=False, server_default=text("'pending'")
+        String(32), nullable=False, server_default=text("'pending'")
     )
     parse_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     uploaded_by: Mapped[uuid.UUID] = mapped_column(
