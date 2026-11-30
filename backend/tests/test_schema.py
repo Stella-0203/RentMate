@@ -36,7 +36,7 @@ def test_foreign_key_delete_actions_match_the_design() -> None:
 def test_alembic_reads_the_sprint0_head() -> None:
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["0006_communication_records"]
+    assert script.get_heads() == ["0007_issues"]
     revision = script.get_revision("0002_sprint2_core_tables")
     assert revision is not None
     assert revision.down_revision == "0001_sprint0_base"
@@ -52,6 +52,9 @@ def test_alembic_reads_the_sprint0_head() -> None:
     communication = script.get_revision("0006_communication_records")
     assert communication is not None
     assert communication.down_revision == "0005_parse_status_length"
+    issues = script.get_revision("0007_issues")
+    assert issues is not None
+    assert issues.down_revision == "0006_communication_records"
 
 
 def test_history_migration_protects_and_reverses() -> None:
