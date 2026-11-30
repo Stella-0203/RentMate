@@ -128,3 +128,53 @@ class RequirementDTO(BaseModel):
     status: RequirementStatus
     created_at: datetime
     updated_at: datetime
+
+
+# --- ORM -> API conversion -------------------------------------------------
+# The ORM uses phase-4 column names while the DTOs use contract names;
+# ConfigDict(from_attributes=True) alone cannot bridge them, so convert
+# explicitly (same pattern as archive/schemas.py::material_dto).
+
+
+def plan_dto(
+    row: object, *, requirement_count: int, property_count: int
+) -> PlanDTO:
+    """Build a PlanDTO from a RentalPlan row plus derived counts."""
+    return PlanDTO(
+        id=row.id,
+        name=row.name,
+        city=row.target_city,
+        area=row.target_area,
+        note=row.note,
+        is_demo=row.is_demo,
+        requirement_count=requirement_count,
+        property_count=property_count,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def requirement_dto(row: object) -> RequirementDTO:
+    """Build a RequirementDTO from a Requirement row.
+
+    value_num is Numeric(14,4) (Decimal) in the DB; the contract exposes a
+    JSON number, so convert to float at the boundary.
+    """
+    value = row.value_num
+    return RequirementDTO(
+        id=row.id,
+        plan_id=row.plan_id,
+        name=row.name,
+        content=row.description,
+        kind=RequirementKind(row.constraint_type),
+        dimension=row.dimension,
+        unit=row.unit,
+        operator=row.operator,
+        value_number=None if value is None else float(value),
+        value_text=row.value_text,
+        item_code=row.item_code,
+        importance=row.importance,
+        status=RequirementStatus(row.status),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
