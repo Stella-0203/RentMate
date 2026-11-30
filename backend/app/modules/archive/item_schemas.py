@@ -1,0 +1,262 @@
+"""Public information-item representations. History rows are never edited here."""
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, field_serializer
+
+_OFFSET = timezone(timedelta(hours=8))
+
+
+class ItemCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    category: str
+    nature: str
+    value_type: str
+    item_code: str | None = None
+    value_text: str | None = None
+    value_number: Decimal | None = None
+    value_unit: str | None = None
+    condition_label: str | None = None
+
+
+class ConfirmValue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value_text: str | None = None
+    value_number: Decimal | None = None
+    value_unit: str | None = None
+
+
+class ConfirmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int
+    value: ConfirmValue | None = None
+
+
+class VersionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int
+
+
+class ItemDTO(BaseModel):
+    id: uuid.UUID
+    property_id: uuid.UUID
+    item_code: str | None = None
+    name: str
+    category: str
+    nature: str
+    value_type: str
+    value_text: str | None = None
+    value_number: float | None = None
+    value_unit: str | None = None
+    value_bool: bool | None = None
+    condition_label: str | None = None
+    group_id: uuid.UUID | None = None
+    confirm_status: str
+    has_open_difference: bool
+    source_status: str
+    baseline_value_text: str | None = None
+    baseline_value_number: float | None = None
+    baseline_value_bool: bool | None = None
+    baseline_value_unit: str | None = None
+    assertion_count: int
+    version: int
+    updated_at: datetime
+
+    @field_serializer("updated_at")
+    def _updated(self, value: datetime) -> str:
+        return _format_time(value)
+
+
+class AssertionDTO(BaseModel):
+    id: uuid.UUID
+    item_id: uuid.UUID
+    source_type: str
+    carrier_id: uuid.UUID | None = None
+    excerpt: str | None = None
+    locator: dict[str, Any] | None = None
+    source_status: str
+    is_baseline: bool
+
+
+class DifferenceAssertionDTO(AssertionDTO):
+    role: str
+
+
+class ValueSnapshot(BaseModel):
+    excerpt: str | None = None
+    value_text: str | None = None
+    value_number: float | None = None
+    value_bool: bool | None = None
+    value_unit: str | None = None
+
+
+class HistoryDTO(BaseModel):
+    id: int
+    item_id: uuid.UUID
+    event_type: str
+    before_value: ValueSnapshot | None = None
+    after_value: ValueSnapshot | None = None
+    actor: str
+    created_at: datetime
+
+    @field_serializer("created_at")
+    def _created(self, value: datetime) -> str:
+        return _format_time(value)
+
+
+class RecheckSource(BaseModel):
+    source_type: str
+    carrier_id: uuid.UUID | None = None
+
+
+class RecheckContext(BaseModel):
+    baseline: ValueSnapshot
+    source: RecheckSource
+    before: ValueSnapshot
+    after: ValueSnapshot
+
+
+class ItemDetail(ItemDTO):
+    assertions: list[AssertionDTO]
+    recheck_context: RecheckContext | None = None
+
+
+class ItemPage(BaseModel):
+    items: list[ItemDTO]
+    page: int
+    size: int
+    total: int
+
+
+class HistoryPage(BaseModel):
+    items: list[HistoryDTO]
+
+
+class DifferenceDTO(BaseModel):
+    id: uuid.UUID
+    item_id: uuid.UUID
+    status: str
+    resolution_type: str | None = None
+    resolution_note: str | None = None
+    assertions: list[DifferenceAssertionDTO]
+    opened_at: datetime
+    resolved_at: datetime | None = None
+
+    @field_serializer("opened_at", "resolved_at")
+    def _times(self, value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        return _format_time(value)
+
+
+class DifferencePage(BaseModel):
+    items: list[DifferenceDTO]
+
+
+class ResolveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: str
+    version: int
+    note: str | None = None
+    conditions: list[str] | None = None
+
+
+class ResolveResult(BaseModel):
+    difference: DifferenceDTO
+    item: ItemDTO
+    sibling_items: list[ItemDTO] | None = None
+
+
+class RecheckSide(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value_text: str | None = None
+    value_number: Decimal | None = None
+    value_bool: bool | None = None
+    value_unit: str | None = None
+    condition_label: str | None = None
+
+
+class RecheckSibling(RecheckSide):
+    name: str | None = None
+
+
+class RecheckPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value_text: str | None = None
+    value_number: Decimal | None = None
+    value_bool: bool | None = None
+    value_unit: str | None = None
+    condition_label: str | None = None
+    note: str | None = None
+    original: RecheckSide | None = None
+    sibling: RecheckSibling | None = None
+
+
+class RecheckIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: str
+    version: int
+    payload: RecheckPayload | None = None
+
+
+class RecheckResult(BaseModel):
+    items: list[ItemDTO]
+
+
+class EffectiveValueView(ItemDTO):
+    """One non-excluded item plus the flags comparison still has to interpret.
+
+    ``effective`` is true only for a confirmed item with no open difference.
+    Pending, recheck, and a confirmed item that still has an open difference
+    stay in the view and stay false.
+    """
+
+    has_available_source: bool
+    has_baseline: bool
+    effective: bool
+
+
+class CatalogEntry(BaseModel):
+    """Open catalog fields already stored on an information item."""
+
+    item_code: str | None = None
+    name: str
+    category: str
+    nature: str
+    value_type: str
+
+
+class ExtractContext(BaseModel):
+    """Read-only extract_material input. It does not carry a match result."""
+
+    material_id: uuid.UUID
+    material_type: str
+    title: str
+    mime_type: str | None = None
+    origin: str
+    property_ids: list[uuid.UUID]
+    text_present: bool
+    truncated: bool
+    total_characters: int
+    provided_characters: int
+    text: str | None = None
+    catalog: list[CatalogEntry]
+    values: list[EffectiveValueView]
+
+
+def _format_time(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(_OFFSET).isoformat(timespec="seconds")

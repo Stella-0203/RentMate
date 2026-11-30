@@ -1,6 +1,7 @@
 """Engine and session factory. Schema changes go through Alembic."""
 
-from collections.abc import Iterator
+import logging
+from collections.abc import Callable, Iterator
 
 from fastapi import Request
 from sqlalchemy import create_engine, event
@@ -8,6 +9,9 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.infinity import register_timestamptz_infinity
+
+logger = logging.getLogger("rentmate.db")
+_COMPENSATIONS = "storage_compensations"
 
 
 def database_url_or_raise(url: str) -> str:
@@ -44,15 +48,59 @@ def create_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
+def register_storage_compensation(
+    request: Request,
+    delete: Callable[[str], None],
+    key: str,
+) -> None:
+    """Remember a stored object to delete if this request does not commit."""
+
+    pending = getattr(request.state, _COMPENSATIONS, None)
+    if pending is None:
+        pending = []
+        setattr(request.state, _COMPENSATIONS, pending)
+    pending.append((delete, key))
+
+
+def commit_or_compensate(session: Session, request: Request) -> None:
+    """Commit the request. On failure, roll back and delete files armed for this request."""
+
+    try:
+        session.commit()
+    except Exception:
+        _rollback_quietly(session)
+        _compensate(request)
+        raise
+
+
 def get_db(request: Request) -> Iterator[Session]:
     """Yield a request-scoped session. Commit on success and roll back on error."""
 
     session = request.app.state.session_factory()
+    setattr(request.state, _COMPENSATIONS, [])
     try:
         yield session
-        session.commit()
+        commit_or_compensate(session, request)
     except Exception:
-        session.rollback()
+        _rollback_quietly(session)
+        _compensate(request)
         raise
     finally:
         session.close()
+
+
+def _rollback_quietly(session: Session) -> None:
+    try:
+        session.rollback()
+    except Exception:
+        logger.error("request rollback failed")
+
+
+def _compensate(request: Request) -> None:
+    pending = getattr(request.state, _COMPENSATIONS, None) or []
+    setattr(request.state, _COMPENSATIONS, [])
+    for delete, key in pending:
+        try:
+            delete(key)
+        except Exception:
+            logger.error("storage compensation failed storage_key=%s", key)

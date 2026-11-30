@@ -13,7 +13,8 @@ import_all_models()
 
 
 def test_sprint0_tables_are_registered() -> None:
-    assert set(Base.metadata.tables) == {"users", "user_sessions", "rental_plans", "agent_jobs"}
+    registered = set(Base.metadata.tables)
+    assert {"users", "user_sessions", "rental_plans", "agent_jobs"} <= registered
 
 
 def test_sessions_and_jobs_do_not_invent_updated_at() -> None:
@@ -35,7 +36,25 @@ def test_foreign_key_delete_actions_match_the_design() -> None:
 def test_alembic_reads_the_sprint0_head() -> None:
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["0001_sprint0_base"]
+    assert script.get_heads() == ["0004_history_append_only"]
+    revision = script.get_revision("0002_sprint2_core_tables")
+    assert revision is not None
+    assert revision.down_revision == "0001_sprint0_base"
+    current = script.get_revision("0003_information_items")
+    assert current is not None
+    assert current.down_revision == "0002_sprint2_core_tables"
+    latest = script.get_revision("0004_history_append_only")
+    assert latest is not None
+    assert latest.down_revision == "0003_information_items"
+
+
+def test_history_migration_protects_and_reverses() -> None:
+    source = Path("alembic/versions/0004_history_append_only.py").read_text(encoding="utf-8")
+    assert "BEFORE UPDATE OR DELETE" in source
+    assert "rentmate.history_maintenance" in source
+    assert "set_config" not in source
+    assert "DROP TRIGGER IF EXISTS trg_information_history_append_only" in source
+    assert "DROP FUNCTION IF EXISTS reject_information_history_mutation" in source
 
 
 def test_migration_does_not_call_create_all() -> None:

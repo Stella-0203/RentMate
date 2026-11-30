@@ -25,7 +25,7 @@ def test_healthz_responds_when_database_is_down(tmp_path: Path) -> None:
     assert body["checks"] == {"database": "error", "storage": "ok"}
 
 
-def test_openapi_exposes_only_the_health_route(tmp_path: Path) -> None:
+def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
     app = create_app(_settings(tmp_path))
     assert set(app.openapi()["paths"]) == {
         "/healthz",
@@ -33,4 +33,20 @@ def test_openapi_exposes_only_the_health_route(tmp_path: Path) -> None:
         "/api/v1/auth/login",
         "/api/v1/auth/logout",
         "/api/v1/auth/me",
+        "/api/v1/properties/{pid}/materials",
+        "/api/v1/materials/{mid}",
+        "/api/v1/materials/{mid}/content",
+        "/api/v1/materials/{mid}/impact",
+        "/api/v1/materials/{mid}/extract",
+        "/api/v1/materials/{mid}/links",
+        "/api/v1/materials/{mid}/links/{target_type}/{target_id}",
+        "/api/v1/properties/{pid}/items",
+        "/api/v1/items/{iid}",
+        "/api/v1/items/{iid}/confirm",
+        "/api/v1/items/{iid}/exclude",
+        "/api/v1/items/{iid}/restore",
+        "/api/v1/items/{iid}/recheck",
+        "/api/v1/items/{iid}/history",
+        "/api/v1/items/{iid}/differences",
+        "/api/v1/differences/{did}/resolve",
     }
