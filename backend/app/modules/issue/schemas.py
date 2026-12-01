@@ -105,3 +105,49 @@ class IssueDTO(BaseModel):
     status: IssueStatus
     links: list[LinkDTO] = Field(default_factory=list)
     logs: list[IssueLogDTO] = Field(default_factory=list)
+
+
+# --- ORM -> API conversion -------------------------------------------------
+# ``label`` is derived at read time (issue_links has no label column).
+
+
+def _target_label(db: object, target_type: LinkTargetType, target_id: UUID) -> str:
+    from sqlalchemy import select
+
+    if target_type is LinkTargetType.INFORMATION_ITEM:
+        from app.modules.archive.item_models import InformationItem
+
+        row = db.scalar(select(InformationItem).where(InformationItem.id == target_id))
+        if row is not None:
+            return row.name or str(target_id)
+    elif target_type is LinkTargetType.MATERIAL:
+        from app.modules.archive.models import Material
+
+        row = db.scalar(select(Material).where(Material.id == target_id))
+        if row is not None:
+            return row.title
+    return str(target_id)
+
+
+def link_dto(db: object, row: object) -> LinkDTO:
+    return LinkDTO(
+        target_type=LinkTargetType(row.target_type),
+        target_id=row.target_id,
+        label=_target_label(db, LinkTargetType(row.target_type), row.target_id),
+    )
+
+
+def issue_log_dto(row: object) -> IssueLogDTO:
+    return IssueLogDTO(id=row.id, content=row.content, created_at=row.created_at)
+
+
+def issue_dto(db: object, row: object, *, links: list, logs: list) -> IssueDTO:
+    return IssueDTO(
+        id=row.id,
+        property_id=row.property_id,
+        title=row.title,
+        description=row.description,
+        status=IssueStatus(row.status),
+        links=[link_dto(db, item) for item in links],
+        logs=[issue_log_dto(item) for item in logs],
+    )
