@@ -1,7 +1,8 @@
-"""CHECK expressions for the Sprint 0 tables.
+"""CHECK expressions shared by the ORM models.
 
-Task and status codes come from ENUM_DICTIONARY_V1 section 12.
-The task/target pairs are the full list in the phase-4 agent_jobs section.
+Sprint 0 task codes come from ENUM_DICTIONARY_V1 section 12.
+The four Sprint 2 tables use the phase-4 constraint lists. Comparisons use
+IS NULL / IS NOT NULL so a CHECK cannot pass on UNKNOWN.
 """
 
 USER_ROLE_CHECK = "role IN ('user', 'admin')"
@@ -74,3 +75,122 @@ if tuple(task_type for task_type, _target in JOB_TASK_TARGET_PAIRS) != JOB_TASK_
     raise RuntimeError("job task/target pairs must list every task type once")
 if set(JOB_TARGET_TYPES) != {target for _task, target in JOB_TASK_TARGET_PAIRS}:
     raise RuntimeError("job target types do not match the task/target pairs")
+
+REQUIREMENT_CONSTRAINT_TYPES = ("hard", "preference")
+REQUIREMENT_STATUSES = ("active", "shelved", "deleted")
+PROPERTY_STATUSES = ("to_learn", "considering", "abandoned", "signed")
+MATERIAL_TYPES = ("text", "pdf", "word", "image", "other")
+MATERIAL_ORIGINS = ("upload", "communication", "viewing", "contract", "other")
+MATERIAL_PARSE_STATUSES = ("pending", "parsed", "parse_failed", "extraction_failed")
+MATERIAL_LINK_TARGET_TYPES = (
+    "property",
+    "communication",
+    "viewing_record",
+    "viewing_observation",
+    "verification_task",
+    "issue",
+)
+
+REQUIREMENT_CONSTRAINT_TYPE_CHECK = _sql_in("constraint_type", REQUIREMENT_CONSTRAINT_TYPES)
+REQUIREMENT_STATUS_CHECK = _sql_in("status", REQUIREMENT_STATUSES)
+REQUIREMENT_IMPORTANCE_CHECK = "importance IS NULL OR (importance BETWEEN 1 AND 3)"
+REQUIREMENT_DELETED_CHECK = "(status = 'deleted') = (deleted_at IS NOT NULL)"
+
+PROPERTY_STATUS_CHECK = _sql_in("status", PROPERTY_STATUSES)
+
+MATERIAL_TYPE_CHECK = _sql_in("material_type", MATERIAL_TYPES)
+MATERIAL_ORIGIN_CHECK = _sql_in("origin", MATERIAL_ORIGINS)
+MATERIAL_PARSE_STATUS_CHECK = _sql_in("parse_status", MATERIAL_PARSE_STATUSES)
+MATERIAL_ACTIVE_CONTENT_CHECK = (
+    "deleted_at IS NOT NULL OR content_text IS NOT NULL OR storage_key IS NOT NULL"
+)
+MATERIAL_TOMBSTONE_CONTENT_CHECK = (
+    "deleted_at IS NULL OR (content_text IS NULL AND parsed_text IS NULL AND storage_key IS NULL)"
+)
+
+MATERIAL_LINK_TARGET_TYPE_CHECK = _sql_in("target_type", MATERIAL_LINK_TARGET_TYPES)
+
+COMMUNICATION_CHANNELS = ("wechat", "phone", "offline", "other")
+COMMUNICATION_CHANGE_TYPES = ("create", "append", "edit")
+COMMUNICATION_CHANNEL_CHECK = "channel IS NULL OR " + _sql_in("channel", COMMUNICATION_CHANNELS)
+COMMUNICATION_CURRENT_VERSION_NO_CHECK = "current_version_no >= 1"
+COMMUNICATION_VERSION_NO_CHECK = "version_no >= 1"
+COMMUNICATION_CHANGE_TYPE_CHECK = _sql_in("change_type", COMMUNICATION_CHANGE_TYPES)
+
+ISSUE_STATUSES = ("tracking", "resolved", "closed_unresolved")
+ISSUE_ORIGINS = ("manual", "viewing", "verification", "claim")
+ISSUE_LINK_TARGET_TYPES = (
+    "information_item",
+    "material",
+    "viewing_record",
+    "extracted_claim",
+    "verification_item",
+)
+ISSUE_STATUS_CHECK = _sql_in("status", ISSUE_STATUSES)
+ISSUE_ORIGIN_CHECK = _sql_in("origin", ISSUE_ORIGINS)
+ISSUE_RESOLVED_AT_CHECK = "((status = 'resolved') = (resolved_at IS NOT NULL))"
+ISSUE_CLOSED_AT_CHECK = "((status = 'closed_unresolved') = (closed_at IS NOT NULL))"
+ISSUE_LINK_TARGET_TYPE_CHECK = _sql_in("target_type", ISSUE_LINK_TARGET_TYPES)
+
+ITEM_CONFIRM_STATUSES = ("pending", "confirmed", "recheck", "excluded")
+ITEM_EXCLUSION_STATUSES = ("pending", "confirmed")
+ASSERTION_SOURCE_TYPES = ("material", "communication", "viewing_observation", "manual")
+ASSERTION_SOURCE_STATUSES = ("available", "deleted")
+HISTORY_EVENT_TYPES = (
+    "created",
+    "confirmed",
+    "modified",
+    "recheck_entered",
+    "recheck_resolved",
+    "excluded",
+    "restored",
+    "difference_opened",
+    "difference_resolved",
+    "condition_split",
+    "source_deleted",
+    "source_revised",
+)
+HISTORY_ACTOR_TYPES = ("user", "system", "agent")
+DIFFERENCE_STATUSES = ("open", "resolved")
+DIFFERENCE_RESOLUTIONS = ("keep_baseline", "adopt_new", "split_conditions")
+DIFFERENCE_ROLES = ("baseline", "challenger", "additional")
+
+ITEM_CONFIRM_STATUS_CHECK = _sql_in("confirm_status", ITEM_CONFIRM_STATUSES)
+ITEM_EXCLUSION_STATUS_CHECK = (
+    "status_before_exclusion IS NULL OR " + _sql_in("status_before_exclusion", ITEM_EXCLUSION_STATUSES)
+)
+ITEM_PENDING_BASELINE_CHECK = "confirm_status <> 'pending' OR baseline_assertion_id IS NULL"
+ITEM_CONFIRMED_BASELINE_CHECK = (
+    "confirm_status NOT IN ('confirmed', 'recheck') OR baseline_assertion_id IS NOT NULL"
+)
+ITEM_EXCLUDED_PRIOR_CHECK = "confirm_status <> 'excluded' OR status_before_exclusion IS NOT NULL"
+ITEM_GROUP_CHECK = "group_id IS NULL OR condition_label IS NOT NULL"
+ITEM_VALUE_CHECK = "num_nonnulls(value_text, value_num, value_bool) <= 1"
+ITEM_BASELINE_VALUE_CHECK = "num_nonnulls(baseline_value_text, baseline_value_num, baseline_value_bool) <= 1"
+
+ASSERTION_SOURCE_TYPE_CHECK = _sql_in("source_type", ASSERTION_SOURCE_TYPES)
+ASSERTION_SOURCE_STATUS_CHECK = _sql_in("source_status", ASSERTION_SOURCE_STATUSES)
+ASSERTION_CARRIER_CHECK = (
+    "(source_type = 'material' AND material_id IS NOT NULL"
+    " AND communication_version_id IS NULL AND viewing_observation_id IS NULL)"
+    " OR (source_type = 'communication' AND communication_version_id IS NOT NULL"
+    " AND material_id IS NULL AND viewing_observation_id IS NULL)"
+    " OR (source_type = 'viewing_observation' AND viewing_observation_id IS NOT NULL"
+    " AND material_id IS NULL AND communication_version_id IS NULL)"
+    " OR (source_type = 'manual' AND material_id IS NULL"
+    " AND communication_version_id IS NULL AND viewing_observation_id IS NULL)"
+)
+ASSERTION_EXCERPT_CHECK = "source_type = 'manual' OR source_status = 'deleted' OR excerpt IS NOT NULL"
+ASSERTION_CONTENT_CHECK = "num_nonnulls(content_text, content_num, content_bool) <= 1"
+ASSERTION_REVISION_CHECK = "revision_of IS DISTINCT FROM id AND superseded_by IS DISTINCT FROM id"
+
+HISTORY_EVENT_CHECK = _sql_in("event_type", HISTORY_EVENT_TYPES)
+HISTORY_ACTOR_CHECK = _sql_in("actor_type", HISTORY_ACTOR_TYPES)
+
+DIFFERENCE_STATUS_CHECK = _sql_in("status", DIFFERENCE_STATUSES)
+DIFFERENCE_RESOLUTION_CHECK = "resolution_type IS NULL OR " + _sql_in("resolution_type", DIFFERENCE_RESOLUTIONS)
+DIFFERENCE_OPEN_CHECK = (
+    "(status = 'open' AND resolved_at IS NULL AND resolution_type IS NULL)"
+    " OR (status = 'resolved' AND resolved_at IS NOT NULL AND resolution_type IS NOT NULL)"
+)
+DIFFERENCE_ROLE_CHECK = _sql_in("role", DIFFERENCE_ROLES)

@@ -1,0 +1,384 @@
+"""Material upload, links, and tombstone deletion. Callers own the transaction."""
+
+import hashlib
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timezone
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.settings import Settings
+from app.modules.agent.jobs import enqueue
+from app.modules.archive.files import UploadRejected, check_upload, storage_name
+from app.modules.archive.items_service import apply_material_deletion, assess_material_deletion
+from app.modules.archive.models import Material, MaterialLink
+from app.modules.archive.parse import parse_text
+from app.modules.archive.repo import (
+    get_active_link,
+    get_material,
+    insert_link,
+    insert_material,
+    latest_extract_job,
+    list_active_links,
+    list_materials_for_plan,
+    list_materials_for_property,
+    lock_material_key,
+    plan_owner,
+    property_name,
+    property_record,
+    save_parse_result,
+    tombstone_material,
+    unlink_active,
+    unlink_all_active,
+)
+from app.modules.archive.schemas import IMAGE_STATUS_TEXT, JobDTO, job_dto
+from app.modules.identity.schemas import CurrentUser
+from app.ports.storage import StoragePort
+from app.shared.errors import AppError
+
+_MISSING = "资源不存在"
+_LINK_TARGETS = {
+    "property",
+    "communication",
+    "viewing_record",
+    "viewing_observation",
+    "verification_task",
+    "issue",
+}
+_UNVERIFIED_TARGETS = _LINK_TARGETS - {"property"}
+
+
+def upload_file(
+    db: Session,
+    storage: StoragePort,
+    settings: Settings,
+    user: CurrentUser,
+    property_id: uuid.UUID,
+    filename: str,
+    declared_type: str | None,
+    data: bytes,
+    on_stored: Callable[[str], None],
+) -> tuple[Material, JobDTO | None]:
+    try:
+        material_type, safe_name, mime_type = check_upload(
+            filename, declared_type, data, settings.max_upload_bytes
+        )
+    except UploadRejected as exc:
+        from app.modules.archive.files import reject
+
+        raise reject(exc) from exc
+    found = _owned_property(db, user, property_id)
+    material_id = uuid.uuid4()
+    key = storage_name(str(material_id), safe_name)
+    storage.write_bytes(key, data)
+    on_stored(key)
+    material = insert_material(
+        db,
+        Material(
+            id=material_id,
+            plan_id=found[1],
+            title=safe_name,
+            material_type=material_type,
+            origin="upload",
+            storage_key=key,
+            mime_type=mime_type,
+            byte_size=len(data),
+            checksum_sha256=hashlib.sha256(data).hexdigest(),
+            parse_status="pending",
+            uploaded_by=user.id,
+        ),
+    )
+    _link_property(db, material.id, property_id, user.id)
+    if material_type == "image":
+        return material, None
+    return _finish_parse(db, user, material, material_type, data)
+
+
+def upload_text(
+    db: Session,
+    user: CurrentUser,
+    property_id: uuid.UUID,
+    content_text: str,
+) -> tuple[Material, JobDTO | None]:
+    text_value = content_text.strip()
+    if not text_value:
+        raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "content_text", "issue": "invalid"}])
+    if len(text_value) > 20000:
+        raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "content_text", "issue": "invalid"}])
+    found = _owned_property(db, user, property_id)
+    encoded = text_value.encode("utf-8")
+    material = insert_material(
+        db,
+        Material(
+            id=uuid.uuid4(),
+            plan_id=found[1],
+            title="paste.txt",
+            material_type="text",
+            origin="upload",
+            content_text=text_value,
+            parsed_text=text_value,
+            mime_type="text/plain",
+            byte_size=len(encoded),
+            checksum_sha256=hashlib.sha256(encoded).hexdigest(),
+            parse_status="parsed",
+            uploaded_by=user.id,
+        ),
+    )
+    _link_property(db, material.id, property_id, user.id)
+    job = _enqueue_extract(db, user, material.id)
+    return material, job
+
+
+def get_owned_material(db: Session, user: CurrentUser, material_id: uuid.UUID) -> Material:
+    material = get_material(db, material_id)
+    if material is None or plan_owner(db, material.plan_id) != user.id:
+        raise AppError("OVERREACH", _MISSING)
+    return material
+
+
+def list_property_materials(
+    db: Session,
+    user: CurrentUser,
+    property_id: uuid.UUID,
+    *,
+    page: int,
+    size: int,
+) -> tuple[list[Material], int]:
+    _owned_property(db, user, property_id)
+    return list_materials_for_property(db, property_id, limit=size, offset=(page - 1) * size)
+
+
+def list_plan_materials(
+    db: Session,
+    user: CurrentUser,
+    plan_id: uuid.UUID,
+    *,
+    page: int,
+    size: int,
+) -> tuple[list[Material], int]:
+    if plan_owner(db, plan_id) != user.id:
+        raise AppError("OVERREACH", _MISSING)
+    return list_materials_for_plan(db, plan_id, limit=size, offset=(page - 1) * size)
+
+
+def read_content(db: Session, storage: StoragePort, user: CurrentUser, material_id: uuid.UUID) -> tuple[bytes, str]:
+    material = get_owned_material(db, user, material_id)
+    if material.deleted_at is not None:
+        raise AppError("NOT_FOUND", _MISSING)
+    if material.storage_key:
+        return storage.read_bytes(material.storage_key), material.mime_type or "application/octet-stream"
+    if material.content_text is not None:
+        return material.content_text.encode("utf-8"), "text/plain"
+    raise AppError("NOT_FOUND", _MISSING)
+
+
+def impact_for(
+    db: Session,
+    user: CurrentUser,
+    material_id: uuid.UUID,
+) -> tuple[Material, list[MaterialLink], dict[uuid.UUID, str | None], tuple[int, int, int]]:
+    material = get_owned_material(db, user, material_id)
+    links = list_active_links(db, material.id)
+    labels: dict[uuid.UUID, str | None] = {}
+    for link in links:
+        if link.target_type == "property":
+            labels[link.target_id] = property_name(db, link.target_id)
+        else:
+            labels[link.target_id] = None
+    impact = assess_material_deletion(db, material.id)
+    return material, links, labels, (impact.will_clear, impact.will_keep, impact.will_clear_assertions)
+
+
+def create_link(
+    db: Session,
+    user: CurrentUser,
+    material_id: uuid.UUID,
+    target_type: str,
+    target_id: uuid.UUID,
+) -> MaterialLink:
+    material = get_owned_material(db, user, material_id)
+    if material.deleted_at is not None:
+        raise AppError("OVERREACH", _MISSING)
+    if target_type not in _LINK_TARGETS:
+        raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "target_type", "issue": "invalid"}])
+    if target_type in _UNVERIFIED_TARGETS:
+        raise AppError("OVERREACH", _MISSING)
+    found = property_record(db, target_id)
+    if found is None or found[1] != material.plan_id:
+        raise AppError("OVERREACH", _MISSING)
+    if get_active_link(db, material.id, target_type, target_id) is not None:
+        raise AppError("STATE_ILLEGAL", "该引用已存在")
+    try:
+        return insert_link(
+            db,
+            MaterialLink(
+                material_id=material.id,
+                target_type=target_type,
+                target_id=target_id,
+                linked_by=user.id,
+            ),
+        )
+    except IntegrityError as exc:
+        raise AppError("STATE_ILLEGAL", "该引用已存在") from exc
+
+
+def remove_link(
+    db: Session,
+    user: CurrentUser,
+    material_id: uuid.UUID,
+    target_type: str,
+    target_id: uuid.UUID,
+) -> None:
+    material = get_owned_material(db, user, material_id)
+    if target_type not in _LINK_TARGETS:
+        raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "target_type", "issue": "invalid"}])
+    removed = unlink_active(db, material.id, target_type, target_id, _now())
+    if not removed:
+        raise AppError("OVERREACH", _MISSING)
+
+
+def delete_material(db: Session, user: CurrentUser, material_id: uuid.UUID) -> str:
+    """Tombstone, unlink, and enqueue cleanup in the caller's transaction.
+
+    Returns ``first`` or ``repeat``. The physical file stays until the worker runs.
+    """
+
+    owned = get_owned_material(db, user, material_id)
+    locked = lock_material_key(db, owned.id)
+    if locked is None:
+        raise AppError("OVERREACH", _MISSING)
+    if locked["deleted_at"] is not None:
+        return "repeat"
+    storage_key = locked["storage_key"]
+    deleted_at = _now()
+    if not tombstone_material(db, owned.id, deleted_at):
+        return "repeat"
+    unlink_all_active(db, owned.id, deleted_at)
+    apply_material_deletion(db, owned.id, user.id)
+    enqueue(
+        db,
+        task_type="cleanup_material_file",
+        target_type="material",
+        target_id=owned.id,
+        user_id=user.id,
+        enqueue_key=cleanup_enqueue_key(owned.id, deleted_at),
+        payload={"material_id": str(owned.id), "storage_key": storage_key},
+    )
+    db.expire(owned)
+    return "first"
+
+
+def reextract(
+    db: Session,
+    user: CurrentUser,
+    material_id: uuid.UUID,
+    idempotency_key: str,
+) -> tuple[uuid.UUID, bool]:
+    key = idempotency_key.strip()
+    if not key or len(key) > 200:
+        raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "Idempotency-Key", "issue": "invalid"}])
+    material = get_owned_material(db, user, material_id)
+    if material.material_type == "image":
+        raise AppError("STATE_ILLEGAL", IMAGE_STATUS_TEXT)
+    if material.deleted_at is not None or material.parse_status != "parsed":
+        raise AppError("STATE_ILLEGAL", "材料尚未解析成功")
+    result = enqueue(
+        db,
+        task_type="extract_material",
+        target_type="material",
+        target_id=material.id,
+        user_id=user.id,
+        enqueue_key=key,
+        payload={"material_id": str(material.id)},
+    )
+    return result.id, result.replayed
+
+
+def latest_job(db: Session, material_id: uuid.UUID, *, replayed: bool = False) -> JobDTO | None:
+    row = latest_extract_job(db, material_id)
+    if row is None:
+        return None
+    return job_dto(row, replayed=replayed)
+
+
+def cleanup_enqueue_key(material_id: uuid.UUID, deleted_at: datetime) -> str:
+    """Stable key for one tombstone. A repeat delete does not call this again."""
+
+    stamp = deleted_at.astimezone(timezone.utc).isoformat()
+    raw = f"cleanup_material_file\0{material_id}\0{stamp}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _finish_parse(
+    db: Session,
+    user: CurrentUser,
+    material: Material,
+    material_type: str,
+    data: bytes,
+) -> tuple[Material, JobDTO | None]:
+    outcome = parse_text(material_type, data)
+    now = _now()
+    if outcome.ok:
+        save_parse_result(
+            db,
+            material,
+            parse_status="parsed",
+            parsed_text=outcome.text,
+            parse_error=None,
+            updated_at=now,
+        )
+        return material, _enqueue_extract(db, user, material.id)
+    save_parse_result(
+        db,
+        material,
+        parse_status="parse_failed",
+        parsed_text=None,
+        parse_error=outcome.error,
+        updated_at=now,
+    )
+    return material, None
+
+
+def _enqueue_extract(db: Session, user: CurrentUser, material_id: uuid.UUID) -> JobDTO:
+    result = enqueue(
+        db,
+        task_type="extract_material",
+        target_type="material",
+        target_id=material_id,
+        user_id=user.id,
+        enqueue_key=_extract_enqueue_key(material_id),
+        payload={"material_id": str(material_id)},
+    )
+    row = latest_extract_job(db, material_id)
+    if row is None:
+        raise RuntimeError("extract job was not found")
+    return job_dto(row, replayed=result.replayed)
+
+
+def _extract_enqueue_key(material_id: uuid.UUID) -> str:
+    raw = f"extract_material\0material\0{material_id}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _link_property(db: Session, material_id: uuid.UUID, property_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    insert_link(
+        db,
+        MaterialLink(
+            material_id=material_id,
+            target_type="property",
+            target_id=property_id,
+            linked_by=user_id,
+        ),
+    )
+
+
+def _owned_property(db: Session, user: CurrentUser, property_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    found = property_record(db, property_id)
+    if found is None or found[2] != user.id:
+        raise AppError("OVERREACH", _MISSING)
+    return found
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)

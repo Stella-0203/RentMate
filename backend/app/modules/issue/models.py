@@ -1,12 +1,8 @@
-"""M09 issue tables: issues, issue_links, issue_logs.
+"""Issue tracking tables: issues, issue links, and append-only issue logs.
 
-Field definitions follow the M06/M09 migration design checklist §3.1-§3.3.
-``priority`` is intentionally absent (not in the API contract). The append-only
-guard on issue_logs is installed by migration 0007, not by an ORM event.
-
-The CHECK strings are intentionally local: the developer branch may not have
-the migration owner's new app.db.checks constants yet, so this module must
-remain importable on its own. The strings match 0007_issues exactly.
+The issue_logs append-only guard is installed by migration 0007, not by an
+ORM event. This module defines only persistence metadata; it has no use cases
+and no delete cascades from Issue to IssueLog or IssueLink.
 """
 
 import uuid
@@ -28,15 +24,13 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-
-ISSUE_STATUS_CHECK = "status IN ('tracking', 'resolved', 'closed_unresolved')"
-ISSUE_ORIGIN_CHECK = "origin IN ('manual', 'viewing', 'verification', 'claim')"
-ISSUE_LINK_TARGET_TYPE_CHECK = (
-    "target_type IN ('information_item', 'material', 'viewing_record',"
-    " 'extracted_claim', 'verification_item')"
+from app.db.checks import (
+    ISSUE_CLOSED_AT_CHECK,
+    ISSUE_LINK_TARGET_TYPE_CHECK,
+    ISSUE_ORIGIN_CHECK,
+    ISSUE_RESOLVED_AT_CHECK,
+    ISSUE_STATUS_CHECK,
 )
-ISSUE_RESOLVED_AT_CHECK = "((status = 'resolved') = (resolved_at IS NOT NULL))"
-ISSUE_CLOSED_AT_CHECK = "((status = 'closed_unresolved') = (closed_at IS NOT NULL))"
 
 
 class Issue(Base):
@@ -63,8 +57,6 @@ class Issue(Base):
     status: Mapped[str] = mapped_column(
         String(24), nullable=False, server_default=text("'tracking'")
     )
-    # No DB default: origin is server-managed by the application ('manual' for
-    # user-created issues; M05/M07/M08 pass their own origin).
     origin: Mapped[str] = mapped_column(String(24), nullable=False)
     created_by: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -82,8 +74,6 @@ class Issue(Base):
 
 
 class IssueLink(Base):
-    """Polymorphic link. Target existence/ownership is checked in the app layer."""
-
     __tablename__ = "issue_links"
     __table_args__ = (
         CheckConstraint(ISSUE_LINK_TARGET_TYPE_CHECK, name="ck_issue_links_target_type"),
@@ -110,8 +100,6 @@ class IssueLink(Base):
 
 
 class IssueLog(Base):
-    """Append-only log. No UPDATE/DELETE helper is exposed in repo/service."""
-
     __tablename__ = "issue_logs"
     __table_args__ = (
         Index("ix_issue_logs_issue_id_created_at", "issue_id", "created_at"),

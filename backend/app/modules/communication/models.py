@@ -1,52 +1,28 @@
-"""M06 communication tables: records and append-only versions.
-
-Field definitions follow the M06/M09 migration design checklist §2.1/§2.2
-(phase-4 §3.6.1/§3.6.2 plus the lead's 2026-11-29 decision: a single nullable
-``counterparty`` and a nullable ``channel``). This module defines ORM models
-only: the migration and user-side registration stay with the migration owner.
-"""
+"""Communication records and immutable versions. No communication use cases."""
 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import (
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    Index,
-    Integer,
-    String,
-    Text,
-    UniqueConstraint,
-    text,
-)
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.elements import conv
 
 from app.db.base import Base
-
-COMMUNICATION_CHANNELS = ("wechat", "phone", "offline", "other")
-COMMUNICATION_CHANGE_TYPES = ("create", "append", "edit")
-
-COMMUNICATION_CHANNEL_CHECK = (
-    "channel IS NULL OR channel IN ('wechat', 'phone', 'offline', 'other')"
-)
-COMMUNICATION_CURRENT_VERSION_CHECK = "current_version_no >= 1"
-COMMUNICATION_VERSION_NO_CHECK = "version_no >= 1"
-COMMUNICATION_CHANGE_TYPE_CHECK = (
-    "change_type IN ('create', 'append', 'edit')"
+from app.db.checks import (
+    COMMUNICATION_CHANGE_TYPE_CHECK,
+    COMMUNICATION_CHANNEL_CHECK,
+    COMMUNICATION_CURRENT_VERSION_NO_CHECK,
+    COMMUNICATION_VERSION_NO_CHECK,
 )
 
 
 class CommunicationRecord(Base):
     __tablename__ = "communication_records"
     __table_args__ = (
+        CheckConstraint(COMMUNICATION_CHANNEL_CHECK, name=conv("ck_communication_records_channel")),
         CheckConstraint(
-            COMMUNICATION_CHANNEL_CHECK, name=conv("ck_communication_records_channel")
-        ),
-        CheckConstraint(
-            COMMUNICATION_CURRENT_VERSION_CHECK,
+            COMMUNICATION_CURRENT_VERSION_NO_CHECK,
             name=conv("ck_communication_records_current_version_no"),
         ),
         Index(
@@ -61,11 +37,7 @@ class CommunicationRecord(Base):
     )
     property_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey(
-            "properties.id",
-            name="fk_communication_records_property_id_properties",
-            ondelete="RESTRICT",
-        ),
+        ForeignKey("properties.id", name="fk_communication_records_property_id_properties", ondelete="RESTRICT"),
         nullable=False,
     )
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -83,21 +55,11 @@ class CommunicationRecord(Base):
 
 
 class CommunicationVersion(Base):
-    """Immutable version rows. Repo/service expose INSERT and SELECT only."""
-
     __tablename__ = "communication_versions"
     __table_args__ = (
-        UniqueConstraint(
-            "record_id",
-            "version_no",
-            name="uq_communication_versions_record_id_version_no",
-        ),
-        CheckConstraint(
-            COMMUNICATION_VERSION_NO_CHECK, name=conv("ck_communication_versions_version_no")
-        ),
-        CheckConstraint(
-            COMMUNICATION_CHANGE_TYPE_CHECK, name=conv("ck_communication_versions_change_type")
-        ),
+        UniqueConstraint("record_id", "version_no", name="uq_communication_versions_record_id_version_no"),
+        CheckConstraint(COMMUNICATION_VERSION_NO_CHECK, name=conv("ck_communication_versions_version_no")),
+        CheckConstraint(COMMUNICATION_CHANGE_TYPE_CHECK, name=conv("ck_communication_versions_change_type")),
         Index(
             "ix_communication_versions_record_id_created_at",
             "record_id",
