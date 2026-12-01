@@ -49,4 +49,8 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/items/{iid}/history",
         "/api/v1/items/{iid}/differences",
         "/api/v1/differences/{did}/resolve",
+        "/api/v1/properties/{pid}/viewings",
+        "/api/v1/viewings/{vid}",
+        "/api/v1/viewings/{vid}/observations",
+        "/api/v1/viewings/{vid}/organize",
     }
