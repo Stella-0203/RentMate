@@ -49,4 +49,22 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/items/{iid}/history",
         "/api/v1/items/{iid}/differences",
         "/api/v1/differences/{did}/resolve",
+        # M02 planning
+        "/api/v1/plans",
+        "/api/v1/plans/{plan_id}",
+        "/api/v1/plans/{plan_id}/requirements",
+        "/api/v1/requirements/{requirement_id}",
+        # M03 property
+        "/api/v1/plans/{plan_id}/properties",
+        "/api/v1/properties/{property_id}",
+        "/api/v1/properties/{property_id}/overview",
+        # M06 communication
+        "/api/v1/properties/{property_id}/communications",
+        "/api/v1/communications/{record_id}",
+        "/api/v1/communications/{record_id}/versions",
+        # M09 issue
+        "/api/v1/properties/{property_id}/issues",
+        "/api/v1/issues/{issue_id}",
+        "/api/v1/issues/{issue_id}/logs",
+        "/api/v1/issues/{issue_id}/links",
     }
