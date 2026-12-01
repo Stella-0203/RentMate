@@ -88,3 +88,41 @@ class CommunicationDTO(BaseModel):
     current_version: VersionDTO
     versions: list[VersionDTO]
     attachments: list[MaterialDTO] = Field(default_factory=list)
+
+
+# --- ORM -> API conversion -------------------------------------------------
+# The ORM keeps the phase-4 column names; DTO shape follows the contract.
+# from_attributes alone cannot bridge nested versions / attachments.
+
+
+def version_dto(row: object) -> VersionDTO:
+    return VersionDTO(
+        id=row.id,
+        version_no=row.version_no,
+        content=row.content,
+        created_at=row.created_at,
+    )
+
+
+def communication_dto(
+    record: object,
+    *,
+    versions: list,
+    attachments: list,
+) -> CommunicationDTO:
+    """Build a CommunicationDTO from a record plus its versions and materials."""
+    from app.modules.archive.schemas import material_dto
+
+    ordered = sorted(versions, key=lambda row: row.version_no)
+    if not ordered:
+        raise ValueError("a communication record must have at least one version")
+    return CommunicationDTO(
+        id=record.id,
+        property_id=record.property_id,
+        occurred_at=record.occurred_at,
+        counterparty=record.counterparty,
+        channel=Channel(record.channel) if record.channel is not None else None,
+        current_version=version_dto(ordered[-1]),
+        versions=[version_dto(row) for row in ordered],
+        attachments=[material_dto(row, None) for row in attachments],
+    )
