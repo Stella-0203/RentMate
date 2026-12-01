@@ -227,7 +227,7 @@ def test_material_prompt_still_runs_through_the_gateway() -> None:
     assert model.calls == [(None, CALL_TIMEOUT_SECONDS)]
 
     other = compose_context_text("extract_commitments", "版本全文")
-    blocked = gateway.execute(AgentContext(task_type="extract_commitments", text=other))
+    blocked = gateway.execute(AgentContext(task_type="summarize_comparison", text=other))
     assert blocked.ok is False
     assert blocked.failure == FAILURE_UNSUPPORTED
     assert model.calls == [(None, CALL_TIMEOUT_SECONDS)]

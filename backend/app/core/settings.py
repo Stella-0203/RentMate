@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     allowed_origins: str = ""
     llm_enabled: bool = False
     llm_api_key: str = ""
-    llm_base_url: str = ""
+    llm_base_url: str = "https://api.deepseek.com"
     llm_model: str = ""
 
     @field_validator("session_absolute_ttl_seconds", "session_idle_ttl_seconds")

@@ -7,7 +7,7 @@ and do not commit, roll back, or open another session.
 import uuid
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select, text
@@ -22,6 +22,11 @@ _RENEW_EVERY = timedelta(seconds=60)
 _BACKOFF_SECONDS = {1: 30, 2: 60}
 _LEASE_EXPIRED = "lease expired"
 _CLEANUP_TASK = "cleanup_material_file"
+_CANCEL_CODE = "target_invalid"
+# The owner may change a running job only while its lease is still strictly in the future.
+_OWNED_LEASE = (
+    "id = :id AND worker_id = :worker_id AND status = 'running' AND lease_expires_at > :now"
+)
 
 # Callers register handlers explicitly. Importing this module adds none.
 _HANDLERS: dict[str, Callable[..., Any]] = {}
@@ -270,6 +275,12 @@ def reap_expired(db: Session, now: datetime) -> tuple[int, int]:
     return int(failed), int(requeued)
 
 
+def utc_now() -> datetime:
+    """Current time in UTC. Callers pass this value into lease checks."""
+
+    return datetime.now(timezone.utc)
+
+
 def renewal_due(started_at: datetime, now: datetime, last_renewed_at: datetime | None) -> bool:
     """Renew once processing has passed two minutes, then every 60 seconds."""
 
@@ -281,20 +292,25 @@ def renewal_due(started_at: datetime, now: datetime, last_renewed_at: datetime |
 
 
 def renew_lease(db: Session, job_id: uuid.UUID, worker_id: str, now: datetime) -> bool:
-    """Extend the lease when this worker still owns the running job."""
+    """Extend the lease when this worker still owns an unexpired running job.
+
+    Returns False when the id, worker, running state, or lease does not match.
+    A False result changes nothing. The caller must not continue into a callback.
+    """
 
     found = db.execute(
         text(
-            """
+            f"""
             UPDATE agent_jobs
             SET lease_expires_at = :lease_expires_at
-            WHERE id = :id AND worker_id = :worker_id AND status = 'running'
+            WHERE {_OWNED_LEASE}
             RETURNING id
             """
         ),
         {
             "id": job_id,
             "worker_id": worker_id,
+            "now": now,
             "lease_expires_at": now + LEASE,
         },
     ).first()
@@ -318,18 +334,47 @@ def renew_if_due(
     return now
 
 
+def lease_is_current(db: Session, job_id: uuid.UUID, worker_id: str, now: datetime) -> bool:
+    """Return whether this worker still owns the running job under a live lease."""
+
+    found = db.execute(
+        text(f"SELECT id FROM agent_jobs WHERE {_OWNED_LEASE}"),
+        {"id": job_id, "worker_id": worker_id, "now": now},
+    ).first()
+    return found is not None
+
+
+def lock_owned_job(db: Session, job_id: uuid.UUID, worker_id: str, now: datetime) -> bool:
+    """Lock one owned, unexpired job before a business callback.
+
+    Returns False when the fence fails. The caller must roll back and must not
+    write business rows. This function does not commit.
+    """
+
+    found = db.execute(
+        text(f"SELECT id FROM agent_jobs WHERE {_OWNED_LEASE} FOR UPDATE"),
+        {"id": job_id, "worker_id": worker_id, "now": now},
+    ).first()
+    return found is not None
+
+
 def complete(db: Session, job_id: uuid.UUID, worker_id: str, now: datetime) -> bool:
-    """Mark a running job succeeded for this worker. Does not commit."""
+    """Mark a running job succeeded for this worker. Does not commit.
+
+    Returns False when the lease has expired or another worker owns the job.
+    The caller must roll back the surrounding transaction, including any
+    callback writes made on this session.
+    """
 
     found = db.execute(
         text(
-            """
+            f"""
             UPDATE agent_jobs
             SET status = 'succeeded',
                 finished_at = :now,
                 worker_id = NULL,
                 lease_expires_at = NULL
-            WHERE id = :id AND worker_id = :worker_id AND status = 'running'
+            WHERE {_OWNED_LEASE}
             RETURNING id
             """
         ),
@@ -350,20 +395,21 @@ def fail(
 
     The error code is stored as given. This function does not classify model errors.
     Exhausted ``cleanup_material_file`` jobs become ``needs_manual``. Every
-    other exhausted job becomes ``failed``.
+    other exhausted job becomes ``failed``. Returns False when the lease has
+    expired or another worker owns the job, and then changes nothing.
     """
 
     locked = (
         db.execute(
             text(
-                """
+                f"""
                 SELECT task_type, attempt, max_attempts
                 FROM agent_jobs
-                WHERE id = :id AND worker_id = :worker_id AND status = 'running'
+                WHERE {_OWNED_LEASE}
                 FOR UPDATE
                 """
             ),
-            {"id": job_id, "worker_id": worker_id},
+            {"id": job_id, "worker_id": worker_id, "now": now},
         )
         .mappings()
         .first()
@@ -375,7 +421,7 @@ def fail(
         terminal = "needs_manual" if locked["task_type"] == _CLEANUP_TASK else "failed"
         db.execute(
             text(
-                """
+                f"""
                 UPDATE agent_jobs
                 SET status = :terminal_status,
                     finished_at = :now,
@@ -384,7 +430,7 @@ def fail(
                     next_attempt_at = NULL,
                     error_code = :error_code,
                     last_error = :last_error
-                WHERE id = :id AND worker_id = :worker_id AND status = 'running'
+                WHERE {_OWNED_LEASE}
                 """
             ),
             {
@@ -399,7 +445,7 @@ def fail(
     else:
         db.execute(
             text(
-                """
+                f"""
                 UPDATE agent_jobs
                 SET status = 'queued',
                     next_attempt_at = :next_attempt_at,
@@ -407,18 +453,59 @@ def fail(
                     lease_expires_at = NULL,
                     error_code = :error_code,
                     last_error = :last_error
-                WHERE id = :id AND worker_id = :worker_id AND status = 'running'
+                WHERE {_OWNED_LEASE}
                 """
             ),
             {
                 "id": job_id,
                 "worker_id": worker_id,
+                "now": now,
                 "next_attempt_at": now + delay,
                 "error_code": error_code,
                 "last_error": last_error,
             },
         )
     return True
+
+
+def cancel(
+    db: Session,
+    job_id: uuid.UUID,
+    worker_id: str,
+    now: datetime,
+    reason: str,
+) -> bool:
+    """Cancel a running job this worker still owns under a live lease.
+
+    Does not change ``attempt`` and does not requeue. A terminal job, a queued
+    job, an expired lease, or another worker's job returns False and is left
+    unchanged. The caller owns the transaction.
+    """
+
+    found = db.execute(
+        text(
+            f"""
+            UPDATE agent_jobs
+            SET status = 'cancelled',
+                finished_at = :now,
+                worker_id = NULL,
+                lease_expires_at = NULL,
+                next_attempt_at = NULL,
+                error_code = :error_code,
+                last_error = :last_error
+            WHERE {_OWNED_LEASE}
+            RETURNING id
+            """
+        ),
+        {
+            "id": job_id,
+            "worker_id": worker_id,
+            "now": now,
+            "error_code": _CANCEL_CODE,
+            "last_error": reason,
+        },
+    ).first()
+    return found is not None
 
 
 def _backoff(attempt: int, max_attempts: int) -> timedelta | None:

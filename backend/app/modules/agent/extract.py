@@ -1,0 +1,214 @@
+"""extract_material handler. The model is injected. This module does not commit."""
+
+import uuid
+from collections.abc import Mapping
+from typing import Any
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.modules.agent.execution import HandlerResult
+from app.modules.agent.gateway import AgentGateway
+from app.modules.agent.jobs import ClaimedJob
+from app.modules.agent.llm import AgentContext
+from app.modules.agent.prompting import compose_context_text
+from app.modules.agent.schemas import MaterialCandidates
+from app.modules.archive.context import build_context
+from app.modules.archive.item_schemas import EffectiveValueView, ExtractContext
+from app.modules.archive.items_service import mark_extraction_failed, persist_material_candidates
+from app.modules.identity.models import User
+from app.modules.identity.schemas import CurrentUser
+from app.shared.errors import AppError
+
+_TARGET_INVALID = "target invalid"
+
+
+def make_extract_material_handler(
+    factory: sessionmaker[Session],
+    gateway: AgentGateway,
+):
+    """Build the handler. It reads M04 context, then calls the injected gateway."""
+
+    def handle(
+        job: ClaimedJob,
+        payload: Mapping[str, Any],
+        _source_text: str,
+        _renew: object,
+    ) -> HandlerResult:
+        material_id = _agreed_material_id(job, payload)
+        if material_id is None:
+            return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
+        context = _read_context(factory, job.user_id, material_id)
+        if context is None or not context.text_present or not context.text:
+            return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
+        if len(context.property_ids) != 1:
+            return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
+        prompted = compose_context_text("extract_material", _caller_text(context))
+        result = gateway.execute(AgentContext(task_type="extract_material", text=prompted))
+        if not result.ok or result.output is None:
+            code = result.failure or "server_error"
+            return HandlerResult(action="failure", error_code=code, last_error=code)
+        return HandlerResult(action="success", output=result.output, evidence_text=context.text)
+
+    return handle
+
+
+def _caller_text(context: ExtractContext) -> str:
+    """Assemble the caller-supplied slots after the prompt.
+
+    The material body is repeated here only as model input. The handler passes
+    the original body back as ``evidence_text`` so prompt text, catalog entries,
+    and existing values never become evidence.
+    """
+
+    lines = [
+        "材料全文",
+        context.text or "",
+        "来源定位",
+        f"material_type={context.material_type}",
+        f"title={context.title}",
+        f"mime_type={context.mime_type or ''}",
+        f"origin={context.origin}",
+        f"truncated={'true' if context.truncated else 'false'}",
+        f"total_characters={context.total_characters}",
+        f"provided_characters={context.provided_characters}",
+        "信息项目录",
+    ]
+    for entry in context.catalog:
+        lines.append(
+            " ".join(
+                (
+                    f"item_code={entry.item_code or ''}",
+                    f"name={entry.name}",
+                    f"category={entry.category}",
+                    f"nature={entry.nature}",
+                    f"value_type={entry.value_type}",
+                )
+            )
+        )
+    lines.append("房源已有值")
+    for item in context.values:
+        lines.append(_value_line(item))
+    return "\n".join(lines)
+
+
+def _value_line(item: EffectiveValueView) -> str:
+    return " ".join(
+        (
+            f"item_code={item.item_code or ''}",
+            f"name={item.name}",
+            f"category={item.category}",
+            f"nature={item.nature}",
+            f"value_type={item.value_type}",
+            f"value_text={item.value_text or ''}",
+            f"value_number={_number_text(item.value_number)}",
+            f"value_bool={_bool_text(item.value_bool)}",
+            f"value_unit={item.value_unit or ''}",
+            f"condition_label={item.condition_label or ''}",
+            f"confirm_status={item.confirm_status}",
+            f"has_open_difference={'true' if item.has_open_difference else 'false'}",
+            f"effective={'true' if item.effective else 'false'}",
+        )
+    )
+
+
+def _number_text(value: float | None) -> str:
+    return "" if value is None else str(value)
+
+
+def _bool_text(value: bool | None) -> str:
+    return "" if value is None else ("true" if value else "false")
+
+
+def persist_extracted_candidates(db: Session, job: ClaimedJob, output: object) -> None:
+    """Write the filtered candidates. The caller owns the transaction."""
+
+    if not isinstance(output, MaterialCandidates):
+        raise RuntimeError("extract callback expected material candidates")
+    user = _current_user(db, job.user_id)
+    if user is None:
+        raise AppError("OVERREACH", "资源不存在")
+    context = build_context(db, user, job.target_id)
+    if not context.text_present or len(context.property_ids) != 1:
+        raise AppError("OVERREACH", "资源不存在")
+    persist_material_candidates(
+        db,
+        user,
+        job.id,
+        job.target_id,
+        context.property_ids[0],
+        output.candidates,
+    )
+
+
+def mark_terminal_extraction_failure(db: Session, job: ClaimedJob) -> None:
+    """Mark the material only when it is still one parsed, linked source.
+
+    A missing, deleted, or unlinked material is left unchanged. The caller
+    commits this write with the terminal job update.
+    """
+
+    user = _current_user(db, job.user_id)
+    if user is None:
+        return
+    try:
+        context = build_context(db, user, job.target_id)
+    except AppError:
+        return
+    if not context.text_present or len(context.property_ids) != 1:
+        return
+    mark_extraction_failed(db, job.target_id, job.id)
+
+
+def _agreed_material_id(job: ClaimedJob, payload: Mapping[str, Any]) -> uuid.UUID | None:
+    if job.task_type != "extract_material" or job.target_type != "material":
+        return None
+    if "material_id" not in payload:
+        return job.target_id
+    raw = payload.get("material_id")
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = uuid.UUID(raw)
+    except ValueError:
+        return None
+    if parsed != job.target_id:
+        return None
+    return parsed
+
+
+def _read_context(
+    factory: sessionmaker[Session],
+    user_id: uuid.UUID,
+    material_id: uuid.UUID,
+) -> ExtractContext | None:
+    session = factory()
+    try:
+        user = _current_user(session, user_id)
+        if user is None:
+            session.rollback()
+            return None
+        try:
+            context = build_context(session, user, material_id)
+        except AppError:
+            session.rollback()
+            return None
+        session.rollback()
+        return context
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def _current_user(db: Session, user_id: uuid.UUID) -> CurrentUser | None:
+    row = db.get(User, user_id)
+    if row is None:
+        return None
+    return CurrentUser(
+        id=row.id,
+        email=row.email,
+        display_name=row.display_name,
+        role=row.role,
+        created_at=row.created_at,
+    )

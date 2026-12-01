@@ -9,7 +9,8 @@ import asyncio
 import logging
 import os
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime
+from importlib.util import find_spec
 from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -18,6 +19,31 @@ from app.core.logging import configure_logging
 from app.core.settings import Settings, get_settings
 from app.db.session import create_db_engine, create_session_factory, database_url_or_raise, public_database_target
 from app.modules.agent.cleanup import make_cleanup_handler
+from app.modules.agent.commitments import (
+    CommunicationSource,
+    make_extract_commitments_handler,
+    save_commitment_result,
+)
+from app.modules.agent.contract import (
+    ContractCallback,
+    ContractSource,
+    bind_contract_callback,
+    make_extract_contract_items_handler,
+)
+from app.modules.agent.deepseek import DeepSeekCompletion
+from app.modules.agent.execution import (
+    ExecutionStatus,
+    ResultCallback,
+    TerminalFailureCallback,
+    execute_claimed,
+)
+from app.modules.agent.extract import (
+    make_extract_material_handler,
+    mark_terminal_extraction_failure,
+    persist_extracted_candidates,
+)
+from app.modules.agent.organize import OrganizeCallback, bind_organize_callback, make_organize_observation_handler
+from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.jobs import (
     ClaimedJob,
     claim,
@@ -28,6 +54,7 @@ from app.modules.agent.jobs import (
     reap_expired,
     register_handler,
     registered_task_types,
+    utc_now,
 )
 from app.ports.storage import LocalStorage
 
@@ -57,13 +84,219 @@ def describe_worker(settings: Settings) -> str:
 
 
 def register_worker_handlers(settings: Settings) -> None:
-    """Register production handlers. Call this before the poll loop, not at import."""
+    """Register the cleanup handler. Call this before the poll loop, not at import."""
 
     storage = LocalStorage(settings.storage_path)
     register_handler("cleanup_material_file", make_cleanup_handler(storage))
 
 
-def run_iteration(factory: sessionmaker[Session], worker_id: str, now: datetime) -> None:
+def register_extract_material_handler(
+    factory: sessionmaker[Session],
+    gateway: AgentGateway,
+) -> None:
+    """Register extract_material. The gateway owns the model; this does not open one."""
+
+    register_handler("extract_material", make_extract_material_handler(factory, gateway))
+
+
+def build_model_completion(settings: Settings) -> DeepSeekCompletion | None:
+    """Build the configured model adapter, or None when extraction is disabled.
+
+    A worker started with LLM_ENABLED=true must not silently run without the
+    extraction handler. Missing key/model is a startup configuration error.
+    """
+
+    if not settings.llm_enabled:
+        return None
+    missing = []
+    if not settings.llm_api_key.strip():
+        missing.append("LLM_API_KEY")
+    if not settings.llm_model.strip():
+        missing.append("LLM_MODEL")
+    if missing:
+        raise RuntimeError(
+            "LLM_ENABLED=true but required configuration is missing: "
+            + ", ".join(missing)
+        )
+    return DeepSeekCompletion(settings)
+
+
+def register_agent_handlers(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    model: DeepSeekCompletion | None,
+) -> bool:
+    """Register extraction when a model is configured. Cleanup is registered separately."""
+
+    if model is None:
+        logger.info("extract_material handler disabled because LLM_ENABLED=false")
+        return False
+    register_extract_material_handler(factory, AgentGateway(settings, model))
+    logger.info("extract_material handler enabled model=%s", settings.llm_model)
+    return True
+
+
+def register_extract_contract_items_handler(source: ContractSource, gateway: AgentGateway) -> None:
+    """Register extract_contract_items. The source and model are injected."""
+
+    register_handler("extract_contract_items", make_extract_contract_items_handler(source, gateway))
+
+
+def register_extract_commitments_handler(source: CommunicationSource, gateway: AgentGateway) -> None:
+    """Register extract_commitments. The source and model are injected."""
+
+    register_handler("extract_commitments", make_extract_commitments_handler(source, gateway))
+
+
+def register_organize_observation_handler(
+    factory: sessionmaker[Session],
+    gateway: AgentGateway,
+) -> None:
+    """Register organize_observation. The gateway owns the model; this does not open one."""
+
+    register_handler("organize_observation", make_organize_observation_handler(factory, gateway))
+
+
+def run_agent_iteration(
+    factory: sessionmaker[Session],
+    worker_id: str,
+    now: datetime,
+    *,
+    source_text: str,
+    callback: ResultCallback,
+    clock: Callable[[], datetime] | None = None,
+    on_terminal_failure: TerminalFailureCallback | None = None,
+    task_types: tuple[str, ...] | None = None,
+) -> ExecutionStatus | None:
+    """Claim one registered agent handler, then finish it through the execution fence.
+
+    The cleanup loop stays on ``run_iteration``. This entry is for handlers that
+    return ``HandlerResult``. Renewal happens only when that handler calls the
+    supplied function, in its own short transaction.
+
+    ``now`` is only the claim and reap time. After the handler returns, the
+    fence uses ``clock`` or the current UTC time. It does not reuse ``now``.
+    """
+
+    claimed, payload, handler = _claim_work(factory, worker_id, now, task_types)
+    if claimed is None or payload is None or handler is None:
+        return None
+    return execute_claimed(
+        factory,
+        claimed,
+        payload,
+        handler,
+        callback,
+        source_text=source_text,
+        clock=clock or utc_now,
+        on_terminal_failure=on_terminal_failure,
+    )
+
+
+def run_extract_iteration(
+    factory: sessionmaker[Session],
+    worker_id: str,
+    now: datetime,
+    *,
+    clock: Callable[[], datetime] | None = None,
+) -> ExecutionStatus | None:
+    """Claim one extract_material job and finish it through the M04 callbacks."""
+
+    return run_agent_iteration(
+        factory,
+        worker_id,
+        now,
+        source_text="",
+        callback=persist_extracted_candidates,
+        clock=clock,
+        on_terminal_failure=mark_terminal_extraction_failure,
+        task_types=("extract_material",),
+    )
+
+
+def run_organize_iteration(
+    factory: sessionmaker[Session],
+    worker_id: str,
+    now: datetime,
+    *,
+    callback: OrganizeCallback,
+    clock: Callable[[], datetime] | None = None,
+) -> ExecutionStatus | None:
+    """Claim one organize_observation job and finish it through the fake callback.
+
+    This entry is not used by the cleanup poll. It does not mark a material
+    or a viewing record when the job fails.
+    """
+
+    return run_agent_iteration(
+        factory,
+        worker_id,
+        now,
+        source_text="",
+        callback=bind_organize_callback(callback),
+        clock=clock,
+        on_terminal_failure=None,
+        task_types=("organize_observation",),
+    )
+
+
+def run_contract_iteration(
+    factory: sessionmaker[Session],
+    worker_id: str,
+    now: datetime,
+    *,
+    callback: ContractCallback,
+    clock: Callable[[], datetime] | None = None,
+) -> ExecutionStatus | None:
+    """Claim one extract_contract_items job and finish it through the fake callback.
+
+    This entry is not used by the cleanup poll. A terminal failure does not
+    update a verification task.
+    """
+
+    return run_agent_iteration(
+        factory,
+        worker_id,
+        now,
+        source_text="",
+        callback=bind_contract_callback(callback),
+        clock=clock,
+        on_terminal_failure=None,
+        task_types=("extract_contract_items",),
+    )
+
+
+def run_commitments_iteration(
+    factory: sessionmaker[Session],
+    worker_id: str,
+    now: datetime,
+    *,
+    clock: Callable[[], datetime] | None = None,
+) -> ExecutionStatus | None:
+    """Claim one extract_commitments job and store the filtered claims on that job.
+
+    This entry is not used by the cleanup poll. A terminal failure does not
+    write a business table.
+    """
+
+    return run_agent_iteration(
+        factory,
+        worker_id,
+        now,
+        source_text="",
+        callback=save_commitment_result,
+        clock=clock,
+        on_terminal_failure=None,
+        task_types=("extract_commitments",),
+    )
+
+
+def run_iteration(
+    factory: sessionmaker[Session],
+    worker_id: str,
+    now: datetime,
+    task_types: tuple[str, ...] | None = None,
+) -> None:
     """Reap and claim in one transaction, run the handler, then finish in another.
 
     File deletion stays outside both transactions. This loop does not renew the
@@ -71,7 +304,7 @@ def run_iteration(factory: sessionmaker[Session], worker_id: str, now: datetime)
     minutes. A delete that outlives the lease is fenced by ``worker_id``.
     """
 
-    claimed, payload, handler = _claim_work(factory, worker_id, now)
+    claimed, payload, handler = _claim_work(factory, worker_id, now, task_types)
     if claimed is None or payload is None or handler is None:
         return
     _run_handler(factory, claimed, payload, handler, worker_id, now)
@@ -81,6 +314,7 @@ def _claim_work(
     factory: sessionmaker[Session],
     worker_id: str,
     now: datetime,
+    task_types: tuple[str, ...] | None = None,
 ) -> tuple[ClaimedJob | None, dict[str, Any] | None, Callable[..., Any] | None]:
     """Transaction A: reap, claim a registered type, read payload, commit."""
 
@@ -90,9 +324,10 @@ def _claim_work(
     handler: Callable[..., Any] | None = None
     try:
         reap_expired(session, now)
-        task_types = registered_task_types()
-        if task_types:
-            claimed = claim(session, worker_id, task_types, now)
+        registered = registered_task_types()
+        selected = registered if task_types is None else tuple(name for name in task_types if name in registered)
+        if selected:
+            claimed = claim(session, worker_id, selected, now)
         if claimed is None:
             session.commit()
             return None, None, None
@@ -177,10 +412,21 @@ def _worker_id() -> str:
     return f"worker-{os.getpid()}"[:64]
 
 
+def run_worker_round(
+    factory: sessionmaker[Session],
+    worker_id: str,
+    now: datetime,
+) -> None:
+    """Run one cleanup claim and one extraction claim with separate executors."""
+
+    run_iteration(factory, worker_id, now, ("cleanup_material_file",))
+    run_extract_iteration(factory, worker_id, now)
+
+
 async def _run_until_stopped(factory: sessionmaker[Session], worker_id: str) -> None:
     while True:
         try:
-            run_iteration(factory, worker_id, datetime.now(timezone.utc))
+            run_worker_round(factory, worker_id, utc_now())
         except Exception as exc:
             logger.error("worker iteration failed: %s", type(exc).__name__)
         await asyncio.sleep(_POLL_SECONDS)
@@ -190,12 +436,22 @@ def main() -> None:
     configure_logging()
     settings = get_settings()
     database_url = worker_database_url(settings)
+    try:
+        model = build_model_completion(settings)
+    except RuntimeError as exc:
+        logger.error("worker configuration error: %s", exc)
+        raise
+    if model is not None and find_spec("openai") is None:
+        message = "LLM_ENABLED=true but the openai package is not installed"
+        logger.error("worker configuration error: %s", message)
+        raise RuntimeError(message)
     register_worker_handlers(settings)
+    engine = create_db_engine(database_url)
+    factory = create_session_factory(engine)
+    register_agent_handlers(factory, settings, model)
     logger.info("worker database target %s", public_database_target(database_url))
     logger.info("worker storage %s", settings.storage_path)
     logger.info("worker %s", describe_worker(settings))
-    engine = create_db_engine(database_url)
-    factory = create_session_factory(engine)
     try:
         asyncio.run(_run_until_stopped(factory, _worker_id()))
     except KeyboardInterrupt:

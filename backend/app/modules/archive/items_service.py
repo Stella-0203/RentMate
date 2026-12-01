@@ -4,17 +4,23 @@ Agent output is never written as confirmed. A pending or recheck item becomes
 confirmed only through confirm(). Exclude and restore do not rewrite history.
 """
 
+import hashlib
+import json
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, NamedTuple
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.archive.item_models import InformationHistory, InformationItem, SourceAssertion
+from app.modules.agent.models import AgentJob
+from app.modules.agent.schemas import MaterialCandidate
 from app.modules.archive.item_repo import (
     add,
+    assertion_by_dedupe,
     assertion_stats,
     assertions_for,
     available_material_assertions,
@@ -43,7 +49,7 @@ from app.modules.archive.item_schemas import (
     RecheckSource,
     ValueSnapshot,
 )
-from app.modules.archive.repo import get_material, property_record
+from app.modules.archive.repo import get_material, list_active_links, plan_owner, property_record
 from app.modules.identity.schemas import CurrentUser
 from app.shared.errors import AppError
 
@@ -348,6 +354,80 @@ def add_material_assertion(
     return row
 
 
+class MaterialPersistResult(NamedTuple):
+    """How many material candidates were inserted, and how many dedupe keys already existed."""
+
+    created: int
+    skipped: int
+
+
+def persist_material_candidates(
+    db: Session,
+    user: CurrentUser,
+    job_id: uuid.UUID,
+    material_id: uuid.UUID,
+    property_id: uuid.UUID,
+    candidates: Sequence[MaterialCandidate],
+) -> MaterialPersistResult:
+    """Write pending items and material assertions for one extraction job.
+
+    The caller owns the transaction. This function flushes and does not commit.
+    A repeated evidence key skips that candidate and does not leave an item behind.
+    """
+
+    material = _owned_extract_material(db, user, material_id, property_id)
+    _owned_extract_job(db, user, job_id, material.id)
+    created = 0
+    skipped = 0
+    now = _now()
+    for candidate in candidates:
+        prepared = _prepare_candidate(candidate)
+        key = _material_dedupe_key(property_id, material.id, prepared)
+        if assertion_by_dedupe(db, key) is not None:
+            skipped += 1
+            continue
+        nested = db.begin_nested()
+        try:
+            _insert_material_candidate(db, user, property_id, material.id, job_id, prepared, key, now)
+            nested.commit()
+        except IntegrityError:
+            nested.rollback()
+            if assertion_by_dedupe(db, key) is None:
+                raise
+            skipped += 1
+            continue
+        created += 1
+    return MaterialPersistResult(created, skipped)
+
+
+def mark_extraction_failed(db: Session, material_id: uuid.UUID, job_id: uuid.UUID) -> None:
+    """Mark one parsed material as extraction_failed. The caller owns the transaction.
+
+    Parsed text and the stored file stay in place. A material that is already
+    extraction_failed is left unchanged.
+    """
+
+    material = get_material(db, material_id)
+    job = db.get(AgentJob, job_id)
+    if (
+        material is None
+        or material.deleted_at is not None
+        or job is None
+        or job.task_type != "extract_material"
+        or job.target_type != "material"
+        or job.target_id != material.id
+        or plan_owner(db, material.plan_id) != job.user_id
+    ):
+        raise AppError("OVERREACH", _MISSING)
+    if material.parse_status == "extraction_failed":
+        return
+    if material.parse_status != "parsed":
+        raise AppError("STATE_ILLEGAL", _ILLEGAL)
+    material.parse_status = "extraction_failed"
+    material.updated_at = _now()
+    db.flush()
+
+
 class MaterialDeletionImpact(NamedTuple):
     will_clear: int
     will_keep: int
@@ -463,6 +543,175 @@ def _visible(db: Session, user: CurrentUser, item_id: uuid.UUID) -> InformationI
     if item is None:
         raise AppError("OVERREACH", _MISSING)
     return item
+
+
+class _PreparedCandidate(NamedTuple):
+    item_code: str
+    name: str
+    category: str
+    nature: str
+    unit: str | None
+    condition_label: str | None
+    excerpt: str
+    content_text: str | None
+    content_num: Decimal | None
+    locator: dict[str, Any]
+    normalized: str
+
+
+def _owned_extract_material(
+    db: Session,
+    user: CurrentUser,
+    material_id: uuid.UUID,
+    property_id: uuid.UUID,
+):
+    material = get_material(db, material_id)
+    if material is None or material.deleted_at is not None or plan_owner(db, material.plan_id) != user.id:
+        raise AppError("OVERREACH", _MISSING)
+    _owned_property(db, user, property_id)
+    if property_plan(db, property_id) != material.plan_id:
+        raise AppError("OVERREACH", _MISSING)
+    linked = any(
+        link.target_type == "property" and link.target_id == property_id
+        for link in list_active_links(db, material.id)
+    )
+    if not linked:
+        raise AppError("OVERREACH", _MISSING)
+    return material
+
+
+def _owned_extract_job(db: Session, user: CurrentUser, job_id: uuid.UUID, material_id: uuid.UUID) -> None:
+    job = db.get(AgentJob, job_id)
+    if (
+        job is None
+        or job.user_id != user.id
+        or job.task_type != "extract_material"
+        or job.target_type != "material"
+        or job.target_id != material_id
+    ):
+        raise AppError("OVERREACH", _MISSING)
+
+
+def _prepare_candidate(candidate: MaterialCandidate) -> _PreparedCandidate:
+    item_code = _required(candidate.target_item_code, "target_item_code", 64)
+    name = _required(candidate.name, "name", 120)
+    category = _required(candidate.category, "category", 32)
+    nature = _required(candidate.nature, "nature", 32)
+    excerpt = _required(candidate.excerpt, "excerpt", 20000)
+    unit = _optional(candidate.value.unit, "value_unit", 16)
+    condition = _optional(candidate.condition_label, "condition_label", 200)
+    number = _candidate_number(candidate.value.number)
+    text_value = candidate.value.text.strip() if candidate.value.text else None
+    if text_value is not None and len(text_value) > 20000:
+        raise AppError("VALIDATION_FAILED", _INVALID, details=[{"field": "value_text", "issue": "invalid"}])
+    if number is None and text_value is None:
+        raise AppError("VALIDATION_FAILED", _INVALID, details=[{"field": "value", "issue": "invalid"}])
+    content_num = number
+    content_text = None if number is not None else text_value
+    locator = candidate.locator.model_dump(mode="json")
+    normalized = _normalized_content(content_text, content_num, unit)
+    return _PreparedCandidate(
+        item_code,
+        name,
+        category,
+        nature,
+        unit,
+        condition,
+        excerpt,
+        content_text,
+        content_num,
+        locator,
+        normalized,
+    )
+
+
+def _candidate_number(value: float | None) -> Decimal | None:
+    if value is None:
+        return None
+    return _quantize(Decimal(str(value)))
+
+
+def _normalized_content(text_value: str | None, number: Decimal | None, unit: str | None) -> str:
+    if number is not None:
+        body = format(number, "f")
+    else:
+        body = text_value or ""
+    return f"{body}\n{unit or ''}"
+
+
+def _material_dedupe_key(property_id: uuid.UUID, material_id: uuid.UUID, prepared: _PreparedCandidate) -> str:
+    """Phase-4 evidence key. The job id is not part of the hash."""
+
+    locator = json.dumps(prepared.locator, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    raw = "\n".join(
+        [
+            str(property_id),
+            prepared.item_code,
+            "material",
+            str(material_id),
+            prepared.normalized,
+            locator,
+        ]
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _insert_material_candidate(
+    db: Session,
+    user: CurrentUser,
+    property_id: uuid.UUID,
+    material_id: uuid.UUID,
+    job_id: uuid.UUID,
+    prepared: _PreparedCandidate,
+    dedupe_key: str,
+    now: datetime,
+) -> None:
+    item = InformationItem(
+        property_id=property_id,
+        item_code=prepared.item_code,
+        name=prepared.name,
+        category=prepared.category,
+        nature=prepared.nature,
+        unit=prepared.unit,
+        condition_label=prepared.condition_label,
+        value_text=prepared.content_text,
+        value_num=prepared.content_num,
+        confirm_status="pending",
+        version=1,
+        created_at=now,
+        updated_at=now,
+    )
+    add(db, item)
+    assertion = SourceAssertion(
+        item_id=item.id,
+        source_type="material",
+        material_id=material_id,
+        excerpt=prepared.excerpt,
+        locator=prepared.locator,
+        content_text=prepared.content_text,
+        content_num=prepared.content_num,
+        unit=prepared.unit,
+        condition_label=prepared.condition_label,
+        source_status="available",
+        asserted_at=now,
+        asserted_by=user.id,
+        agent_job_id=job_id,
+        dedupe_key=dedupe_key,
+        created_at=now,
+    )
+    add(db, assertion)
+    _history(
+        db,
+        item,
+        event_type="created",
+        user_id=user.id,
+        before=None,
+        after=_snapshot(item, assertion.excerpt),
+        before_status=None,
+        after_status="pending",
+        assertion_id=assertion.id,
+        now=now,
+    )
 
 
 def _owned_property(db: Session, user: CurrentUser, property_id: uuid.UUID) -> None:

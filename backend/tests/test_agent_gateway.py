@@ -2,6 +2,7 @@
 
 from app.core.settings import Settings
 from app.modules.agent.gateway import AgentGateway, FakeMaterialModel
+from app.modules.agent.schemas import Claims, ContractItems, MaterialCandidates
 from app.modules.agent.llm import (
     CALL_TIMEOUT_SECONDS,
     FAILURE_CONFIG,
@@ -124,9 +125,93 @@ def test_missing_config_is_not_retryable_and_does_not_call_the_model() -> None:
         assert "test-key" not in str(result)
 
 
+def _claim_body(excerpt: str = "中介说可以谈到 4200") -> dict[str, object]:
+    return {
+        "claim_type": "commitment",
+        "content": "可谈到 4200",
+        "excerpt": excerpt,
+        "locator": {"char_start": 0, "char_end": 12},
+        "relation_to_existing": "可能低于现有租金",
+        "confidence": 0.4,
+        "uncertainty_note": "",
+    }
+
+
+def _contract_body() -> dict[str, object]:
+    items: list[dict[str, object]] = []
+    for index in range(10):
+        if index == 0:
+            items.append(
+                {
+                    "item_code": "rent",
+                    "found": True,
+                    "excerpt": "月租金4500元",
+                    "locator": None,
+                    "value_hint": "4500",
+                }
+            )
+        else:
+            items.append({"item_code": f"item-{index}", "found": False})
+    return {"items": items}
+
+
+def test_three_output_schemas_are_dispatched() -> None:
+    cases = [
+        ("extract_material", {"candidates": [_candidate()]}, MaterialCandidates),
+        ("organize_observation", {"claims": [_claim_body()]}, Claims),
+        ("extract_commitments", {"claims": [_claim_body()]}, Claims),
+        ("extract_contract_items", _contract_body(), ContractItems),
+    ]
+    for task_type, payload, expected in cases:
+        gateway, model = _gateway([payload])
+        result = gateway.execute(AgentContext(task_type=task_type, text="原文"))
+        assert result.ok is True
+        assert result.failure is None
+        assert isinstance(result.output, expected)
+        assert len(model.calls) == 1
+    material, _model = _gateway([{"candidates": []}])
+    empty = material.execute(_context())
+    assert empty.ok is True
+    assert empty.candidates == ()
+    assert isinstance(empty.output, MaterialCandidates)
+    assert empty.output.candidates == []
+
+
+def test_claim_schema_repairs_once_and_then_fails() -> None:
+    broken = {"claims": [{"content": "只有内容"}]}
+    gateway, model = _gateway([broken, {"claims": [_claim_body()]}])
+    result = gateway.execute(AgentContext(task_type="organize_observation", text="原文"))
+    assert result.ok is True
+    assert isinstance(result.output, Claims)
+    assert len(model.calls) == 2
+    failed_gateway, failed_model = _gateway([broken, broken])
+    failed = failed_gateway.execute(AgentContext(task_type="extract_commitments", text="原文"))
+    assert failed.ok is False
+    assert failed.failure == FAILURE_SCHEMA
+    assert failed.retryable is True
+    assert failed.output is None
+    assert len(failed_model.calls) == 2
+
+
+def test_contract_schema_repairs_once() -> None:
+    gateway, model = _gateway([{"items": []}, _contract_body()])
+    result = gateway.execute(AgentContext(task_type="extract_contract_items", text="合同"))
+    assert result.ok is True
+    assert isinstance(result.output, ContractItems)
+    assert len(result.output.items) == 10
+    assert len(model.calls) == 2
+
+
+def test_gateway_does_not_drop_an_excerpt_missing_from_the_text() -> None:
+    gateway, _model = _gateway([{"candidates": [_candidate()]}])
+    result = gateway.execute(AgentContext(task_type="extract_material", text="这里没有那句摘录"))
+    assert result.ok is True
+    assert result.candidates[0].excerpt == "月租金4500元"
+
+
 def test_other_task_types_are_not_called() -> None:
     gateway, model = _gateway([{"candidates": [_candidate()]}])
-    result = gateway.execute(AgentContext(task_type="extract_commitments", text="不调用"))
+    result = gateway.execute(AgentContext(task_type="summarize_comparison", text="不调用"))
     assert result.ok is False
     assert result.failure == FAILURE_UNSUPPORTED
     assert result.retryable is False

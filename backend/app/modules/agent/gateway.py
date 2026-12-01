@@ -1,18 +1,18 @@
-"""AgentGateway: the LlmPort adapter for extract_material.
+"""AgentGateway: the LlmPort adapter for the four current tasks.
 
 Config errors and transport errors are classified here. This module does not
-claim jobs, write candidates, or read stored materials.
+claim jobs, write candidates, or read stored materials. Excerpt checks live in
+``evidence`` and are not applied here.
 """
 
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.core.settings import Settings
 from app.modules.agent.llm import (
     CALL_TIMEOUT_SECONDS,
-    EXTRACT_MATERIAL,
     FAILURE_CONFIG,
     FAILURE_SCHEMA,
     FAILURE_SERVER,
@@ -23,7 +23,18 @@ from app.modules.agent.llm import (
     ModelCallError,
     ModelCompletion,
 )
-from app.modules.agent.schemas import MaterialCandidates
+from app.modules.agent.schemas import Claims, ContractItems, MaterialCandidates
+
+_OUTPUT_MODELS: dict[str, type[BaseModel]] = {
+    "extract_material": MaterialCandidates,
+    "organize_observation": Claims,
+    "extract_commitments": Claims,
+    "extract_contract_items": ContractItems,
+}
+_JSON_REPAIR_NOTE = (
+    "上一次响应不是合法 JSON。请只返回一个 json 对象；"
+    "不要输出 Markdown 代码围栏、解释文字或额外字段。"
+)
 
 
 class AgentGateway:
@@ -37,38 +48,47 @@ class AgentGateway:
         blocked = self._blocked(context)
         if blocked is not None:
             return blocked
+        model = _OUTPUT_MODELS[context.task_type]
         raw = self._complete(context, None)
         if isinstance(raw, AgentResult):
-            return raw
+            if raw.failure != FAILURE_SCHEMA:
+                return raw
+            raw = self._complete(context, _JSON_REPAIR_NOTE)
+            if isinstance(raw, AgentResult):
+                return raw
+            return self._validate(context, model, raw, repaired=True)
+        return self._validate(context, model, raw, repaired=False)
+
+    def _validate(
+        self,
+        context: AgentContext,
+        model: type[BaseModel],
+        raw: Mapping[str, Any],
+        *,
+        repaired: bool,
+    ) -> AgentResult:
         try:
-            parsed = MaterialCandidates.model_validate(raw)
+            parsed = model.model_validate(raw)
         except ValidationError as exc:
+            if repaired:
+                return _schema_failure()
             raw = self._complete(context, _schema_note(exc))
             if isinstance(raw, AgentResult):
                 return raw
             try:
-                parsed = MaterialCandidates.model_validate(raw)
+                parsed = model.model_validate(raw)
             except ValidationError:
-                return AgentResult(
-                    ok=False,
-                    retryable=RETRYABLE[FAILURE_SCHEMA],
-                    failure=FAILURE_SCHEMA,
-                    candidates=(),
-                )
-        return AgentResult(
-            ok=True,
-            retryable=False,
-            failure=None,
-            candidates=tuple(parsed.candidates),
-        )
+                return _schema_failure()
+        return _accepted(parsed)
 
     def _blocked(self, context: AgentContext) -> AgentResult | None:
-        if context.task_type != EXTRACT_MATERIAL:
+        if context.task_type not in _OUTPUT_MODELS:
             return AgentResult(
                 ok=False,
                 retryable=RETRYABLE[FAILURE_UNSUPPORTED],
                 failure=FAILURE_UNSUPPORTED,
                 candidates=(),
+                output=None,
             )
         if not self._settings.llm_enabled:
             return _config_failure()
@@ -90,6 +110,7 @@ class AgentGateway:
                 retryable=RETRYABLE[code],
                 failure=code,
                 candidates=(),
+                output=None,
             )
         except Exception:
             return AgentResult(
@@ -97,6 +118,7 @@ class AgentGateway:
                 retryable=RETRYABLE[FAILURE_SERVER],
                 failure=FAILURE_SERVER,
                 candidates=(),
+                output=None,
             )
 
 
@@ -126,12 +148,43 @@ class FakeMaterialModel:
         return step
 
 
+def _accepted(parsed: BaseModel) -> AgentResult:
+    if isinstance(parsed, MaterialCandidates):
+        return AgentResult(
+            ok=True,
+            retryable=False,
+            failure=None,
+            candidates=tuple(parsed.candidates),
+            output=parsed,
+        )
+    if isinstance(parsed, (Claims, ContractItems)):
+        return AgentResult(
+            ok=True,
+            retryable=False,
+            failure=None,
+            candidates=(),
+            output=parsed,
+        )
+    return _schema_failure()
+
+
+def _schema_failure() -> AgentResult:
+    return AgentResult(
+        ok=False,
+        retryable=RETRYABLE[FAILURE_SCHEMA],
+        failure=FAILURE_SCHEMA,
+        candidates=(),
+        output=None,
+    )
+
+
 def _config_failure() -> AgentResult:
     return AgentResult(
         ok=False,
         retryable=RETRYABLE[FAILURE_CONFIG],
         failure=FAILURE_CONFIG,
         candidates=(),
+        output=None,
     )
 
 

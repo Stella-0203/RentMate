@@ -1,6 +1,27 @@
+from datetime import datetime, timezone
+
+import pytest
+
 from app.core.settings import Settings
+from app.modules.agent.deepseek import DeepSeekCompletion
 from app.modules.agent.jobs import get_handler, registered_task_types
-from app.worker_main import describe_worker, register_worker_handlers, worker_database_url
+from app.worker_main import (
+    build_model_completion,
+    describe_worker,
+    register_agent_handlers,
+    register_worker_handlers,
+    run_worker_round,
+    worker_database_url,
+)
+
+
+def _settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "database_url": "postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate",
+        "llm_enabled": False,
+    }
+    values.update(overrides)
+    return Settings(_env_file=None, **values)
 
 
 def test_worker_reports_idle_without_inventing_session_ttl() -> None:
@@ -37,3 +58,63 @@ def test_worker_startup_registers_cleanup_handler() -> None:
     handler = get_handler("cleanup_material_file")
     assert handler is not None
     assert handler({"material_id": "m-1", "storage_key": None}) is None
+
+
+def test_worker_disables_extraction_without_llm() -> None:
+    settings = _settings(llm_enabled=False, llm_api_key="", llm_model="")
+
+    assert build_model_completion(settings) is None
+    register_worker_handlers(settings)
+    assert register_agent_handlers(None, settings, None) is False  # type: ignore[arg-type]
+    assert registered_task_types() == ("cleanup_material_file",)
+
+
+def test_worker_rejects_enabled_llm_without_key() -> None:
+    settings = _settings(llm_enabled=True, llm_api_key="", llm_model="test-model")
+
+    with pytest.raises(RuntimeError, match="LLM_API_KEY"):
+        build_model_completion(settings)
+
+
+def test_worker_rejects_enabled_llm_without_model() -> None:
+    settings = _settings(llm_enabled=True, llm_api_key="test-key", llm_model="")
+
+    with pytest.raises(RuntimeError, match="LLM_MODEL"):
+        build_model_completion(settings)
+
+
+def test_worker_registers_extract_handler_when_model_is_configured() -> None:
+    settings = _settings(
+        llm_enabled=True,
+        llm_api_key="test-key",
+        llm_model="test-model",
+    )
+
+    model = build_model_completion(settings)
+    register_worker_handlers(settings)
+
+    assert isinstance(model, DeepSeekCompletion)
+    assert register_agent_handlers(None, settings, model) is True  # type: ignore[arg-type]
+    assert set(registered_task_types()) == {"cleanup_material_file", "extract_material"}
+
+
+def test_worker_round_runs_cleanup_and_extract_separately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, object]] = []
+
+    def fake_cleanup(*args: object, **kwargs: object) -> None:
+        calls.append(("cleanup", args[3] if len(args) > 3 else kwargs.get("task_types")))
+
+    def fake_extract(*args: object, **kwargs: object) -> None:
+        calls.append(("extract", None))
+
+    monkeypatch.setattr("app.worker_main.run_iteration", fake_cleanup)
+    monkeypatch.setattr("app.worker_main.run_extract_iteration", fake_extract)
+
+    run_worker_round(None, "worker-test", datetime.now(timezone.utc))  # type: ignore[arg-type]
+
+    assert calls == [
+        ("cleanup", ("cleanup_material_file",)),
+        ("extract", None),
+    ]

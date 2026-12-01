@@ -1,4 +1,4 @@
-"""Model-call port for material extraction.
+"""Model-call port for the four current agent tasks.
 
 The context carries only the task type and text supplied by the caller.
 This module does not read the database, material tables, or file storage.
@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from app.modules.agent.schemas import MaterialCandidate
+from app.modules.agent.schemas import Claims, ContractItems, MaterialCandidate, MaterialCandidates
 
 # Stage 6: one model call stays under the five-minute lease. Stage 2 uses 120 seconds.
 CALL_TIMEOUT_SECONDS = 120
@@ -46,14 +46,22 @@ class AgentContext:
     text: str
 
 
+ValidatedOutput = MaterialCandidates | Claims | ContractItems
+
+
 @dataclass(frozen=True)
 class AgentResult:
-    """Outcome of one gateway call. ``failure`` is a stable code, not a payload."""
+    """Outcome of one gateway call. ``failure`` is a stable code, not a payload.
+
+    ``candidates`` remains the material list so existing callers keep working.
+    ``output`` is the schema object for every supported task, including materials.
+    """
 
     ok: bool
     retryable: bool
     failure: str | None
     candidates: tuple[MaterialCandidate, ...]
+    output: ValidatedOutput | None = None
 
 
 class ModelCallError(Exception):
@@ -83,4 +91,4 @@ class ModelCompletion(Protocol):
 
 
 def failed(code: str) -> AgentResult:
-    return AgentResult(ok=False, retryable=RETRYABLE[code], failure=code, candidates=())
+    return AgentResult(ok=False, retryable=RETRYABLE[code], failure=code, candidates=(), output=None)
