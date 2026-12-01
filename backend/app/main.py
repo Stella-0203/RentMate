@@ -11,6 +11,8 @@ from app.health import router as health_router
 from app.modules.archive.api import router as archive_router
 from app.modules.archive.items_api import router as items_router
 from app.modules.identity.api import router as auth_router
+from app.modules.planning.api import router as planning_router
+from app.modules.property.api import router as property_router
 from app.modules.viewing.api import router as viewing_router
 from app.shared.errors import register_exception_handlers
 from app.shared.request_context import RequestContextMiddleware
@@ -41,6 +43,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(auth_router, prefix="/api/v1")
+    app.include_router(planning_router, prefix="/api/v1")
+    app.include_router(property_router, prefix="/api/v1")
     app.include_router(archive_router, prefix="/api/v1")
     app.include_router(items_router, prefix="/api/v1")
     app.include_router(viewing_router, prefix="/api/v1")
