@@ -105,11 +105,13 @@ def update_property(db: Session, row: Property, payload: PropertyUpdate) -> Prop
 def derived_counts(db: Session, row: Property) -> tuple[int, int, int]:
     """(material_count, pending_item_count, open_issue_count).
 
-    TODO(M09): open_issue_count is hard-coded 0 until the issues table lands.
+    All three are real COUNTs: issues landed with migration 0007, so
+    ``open_issue_count`` follows M09 spec §9 (``status == 'tracking'``).
     """
     material_count = repo.count_materials(db, row.id)
     pending_item_count = repo.count_pending_items(db, row.id)
-    return material_count, pending_item_count, 0
+    open_issue_count = repo.count_open_issues(db, row.id)
+    return material_count, pending_item_count, open_issue_count
 
 
 def overview_counts(db: Session, row: Property) -> tuple[dict[str, int], dict[str, int]]:

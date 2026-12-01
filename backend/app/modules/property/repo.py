@@ -102,6 +102,26 @@ def count_pending_items(db: Session, property_id: uuid.UUID) -> int:
     ) or 0
 
 
+def count_open_issues(db: Session, property_id: uuid.UUID) -> int:
+    """Unresolved issues on this property.
+
+    "未处理" is defined by M09 spec §9 as ``status == 'tracking'`` only;
+    M03's overview and M10's comparison must read the same definition.
+    The issues table arrives with migration 0007, so this is queried
+    directly instead of being a placeholder.
+    """
+    from app.modules.issue.models import Issue
+
+    return db.scalar(
+        select(func.count())
+        .select_from(Issue)
+        .where(
+            Issue.property_id == property_id,
+            Issue.status == "tracking",
+        )
+    ) or 0
+
+
 def pending_count(db: Session, property_id: uuid.UUID) -> int:
     """Alias kept for readability at call sites."""
     return count_pending_items(db, property_id)
