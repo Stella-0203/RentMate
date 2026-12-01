@@ -95,36 +95,36 @@ async def create_property(
     return _dto(db, row)
 
 
-@router.get("/properties/{property_id}", response_model=PropertyDTO)
+@router.get("/properties/{pid}", response_model=PropertyDTO)
 async def get_property(
-    property_id: uuid.UUID,
+    pid: uuid.UUID,
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ) -> PropertyDTO:
-    row = service.get_owned_property(db, property_id, user.id)
+    row = service.get_owned_property(db, pid, user.id)
     return _dto(db, row)
 
 
-@router.patch("/properties/{property_id}", response_model=PropertyDTO)
+@router.patch("/properties/{pid}", response_model=PropertyDTO)
 async def update_property(
-    property_id: uuid.UUID,
+    pid: uuid.UUID,
     payload: PropertyUpdate,
     request: Request,
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ) -> PropertyDTO:
     _require_csrf(request)
-    row = service.get_owned_property(db, property_id, user.id)
+    row = service.get_owned_property(db, pid, user.id)
     updated = service.update_property(db, row, payload)
     return _dto(db, updated)
 
 
-@router.get("/properties/{property_id}/overview", response_model=PropertyOverviewDTO)
+@router.get("/properties/{pid}/overview", response_model=PropertyOverviewDTO)
 async def property_overview(
-    property_id: uuid.UUID,
+    pid: uuid.UUID,
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ) -> PropertyOverviewDTO:
-    row = service.get_owned_property(db, property_id, user.id)
+    row = service.get_owned_property(db, pid, user.id)
     sections, badges = service.overview_counts(db, row)
     return overview_dto(row.id, sections=sections, badges=badges)

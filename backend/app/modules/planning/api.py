@@ -142,29 +142,29 @@ async def create_requirement(
     return requirement_dto(row)
 
 
-@router.patch("/requirements/{requirement_id}", response_model=RequirementDTO)
+@router.patch("/requirements/{rid}", response_model=RequirementDTO)
 async def patch_requirement(
-    requirement_id: uuid.UUID,
+    rid: uuid.UUID,
     payload: RequirementUpdate,
     request: Request,
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ) -> RequirementDTO:
     _require_csrf(request)
-    row = _owned_requirement(db, requirement_id, user.id)
+    row = _owned_requirement(db, rid, user.id)
     updated = service.patch_requirement(db, row, payload)
     return requirement_dto(updated)
 
 
-@router.delete("/requirements/{requirement_id}", status_code=204)
+@router.delete("/requirements/{rid}", status_code=204)
 async def delete_requirement(
-    requirement_id: uuid.UUID,
+    rid: uuid.UUID,
     request: Request,
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ):
     _require_csrf(request)
-    row = _owned_requirement(db, requirement_id, user.id)
+    row = _owned_requirement(db, rid, user.id)
     service.delete_requirement(db, row)
 
 
