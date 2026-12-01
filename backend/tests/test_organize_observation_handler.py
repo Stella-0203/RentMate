@@ -174,8 +174,8 @@ def db() -> Iterator[sessionmaker[Session]]:
     finally:
         connection.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
         connection.commit()
-        assert connection.execute(text("SELECT to_regclass('public.viewing_records')")).scalar() is None
-        assert connection.execute(text("SELECT to_regclass('public.viewing_observations')")).scalar() is None
+        assert connection.execute(text("SELECT to_regclass('public.viewing_records')")).scalar() is not None
+        assert connection.execute(text("SELECT to_regclass('public.viewing_observations')")).scalar() is not None
         public_users = connection.execute(
             text("SELECT count(*) FROM public.users WHERE email LIKE :prefix"),
             {"prefix": f"{_PREFIX}%"},

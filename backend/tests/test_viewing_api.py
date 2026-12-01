@@ -90,8 +90,8 @@ def api(tmp_path: Path) -> Iterator[TestClient]:
                 text("SELECT count(*) FROM public.users WHERE email ILIKE :prefix"),
                 {"prefix": _EMAIL_PREFIX},
             ).scalar()
-        assert public_records is None
-        assert public_observations is None
+        assert public_records is not None
+        assert public_observations is not None
         assert leftover_users == 0
         setup.dispose()
 

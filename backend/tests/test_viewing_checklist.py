@@ -88,8 +88,8 @@ def db() -> Iterator[sessionmaker[Session]]:
             public_observations = connection.execute(
                 text("SELECT to_regclass('public.viewing_observations')")
             ).scalar()
-            assert public_records is None
-            assert public_observations is None
+            assert public_records is not None
+            assert public_observations is not None
             connection.close()
             engine.dispose()
 

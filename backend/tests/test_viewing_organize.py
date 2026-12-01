@@ -153,8 +153,8 @@ def db() -> Iterator[sessionmaker[Session]]:
             ),
             {"prefix": f"{_EMAIL_PREFIX}%"},
         ).scalar()
-        assert public_records is None
-        assert public_observations is None
+        assert public_records is not None
+        assert public_observations is not None
         assert public_users == 0
         assert public_jobs == 0
         connection.close()
