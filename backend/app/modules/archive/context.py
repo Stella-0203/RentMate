@@ -4,6 +4,7 @@ import uuid
 
 from sqlalchemy.orm import Session
 
+from app.domain.constants import FORMAL_ITEM_CATALOG
 from app.modules.archive.item_schemas import CatalogEntry, EffectiveValueView, ExtractContext
 from app.modules.archive.items_service import effective_values
 from app.modules.archive.models import Material
@@ -61,13 +62,37 @@ def _body(material: Material) -> tuple[str | None, bool, bool, int, int]:
 
 
 def _catalog(values: list[EffectiveValueView]) -> list[CatalogEntry]:
-    entries: list[CatalogEntry] = []
-    seen: set[tuple[str | None, str, str, str, str]] = set()
+    """Merge the formal catalog with the property's existing items.
+
+    Formal metadata wins for a shared item_code. Existing custom codes are
+    retained, and existing items without a code are retained as codeless
+    entries. The values list is kept separate for the existing-value summary.
+    """
+
+    entries: list[CatalogEntry] = [
+        CatalogEntry(
+            item_code=item.item_code,
+            name=item.name,
+            category=item.category,
+            nature=item.nature,
+            value_type=item.value_type,
+        )
+        for item in FORMAL_ITEM_CATALOG
+    ]
+    seen_codes = {item.item_code for item in FORMAL_ITEM_CATALOG}
+    seen_codeless: set[tuple[str, str, str, str]] = set()
+
     for view in values:
-        key = (view.item_code, view.name, view.category, view.nature, view.value_type)
-        if key in seen:
-            continue
-        seen.add(key)
+        if view.item_code is not None:
+            if view.item_code in seen_codes:
+                continue
+            seen_codes.add(view.item_code)
+        else:
+            key = (view.name, view.category, view.nature, view.value_type)
+            if key in seen_codeless:
+                continue
+            seen_codeless.add(key)
+
         entries.append(
             CatalogEntry(
                 item_code=view.item_code,

@@ -193,12 +193,26 @@ def test_build_context_reads_parsed_text_and_reuses_effective_values(tmp_path: P
         assert [row.effective for row in ready.values] == [row.effective for row in same]
         assert ready.catalog == [
             CatalogEntry(
+                item_code="rent_monthly",
+                name="月租金",
+                category="cost",
+                nature="fact",
+                value_type="number",
+            ),
+            CatalogEntry(
+                item_code="payment_terms",
+                name="付款方式",
+                category="cost",
+                nature="fact",
+                value_type="text",
+            ),
+            CatalogEntry(
                 item_code="rent_amount",
                 name="租金",
                 category="费用",
                 nature="费用信息",
                 value_type="text",
-            )
+            ),
         ]
         assert excluded.name not in {row.name for row in ready.values}
         assert exact_view.truncated is False
@@ -224,6 +238,69 @@ def test_build_context_reads_parsed_text_and_reuses_effective_values(tmp_path: P
             with pytest.raises(AppError) as caught:
                 build_context(session, _actor(other_id), short.id)
             assert caught.value.code == "OVERREACH"
+
+
+def test_formal_catalog_is_available_for_empty_property(tmp_path: Path) -> None:
+    with _api(tmp_path) as client:
+        user_id, plan_id, property_id = _seed(client)
+        with _open(client.app) as session:
+            material = _material(
+                session,
+                plan_id,
+                user_id,
+                property_id,
+                "empty.txt",
+                "text",
+                "parsed",
+                "房源位于徐汇区，月租金4500元，押一付三。",
+            )
+            session.commit()
+            context = build_context(session, _actor(user_id), material.id)
+
+    assert context.values == []
+    assert [entry.item_code for entry in context.catalog] == [
+        "rent_monthly",
+        "payment_terms",
+    ]
+    assert [entry.name for entry in context.catalog] == ["月租金", "付款方式"]
+
+
+def test_formal_catalog_deduplicates_existing_code_and_keeps_custom_items(tmp_path: Path) -> None:
+    with _api(tmp_path) as client:
+        user_id, plan_id, property_id = _seed(client)
+        with _open(client.app) as session:
+            same_code = _stored_item(
+                session,
+                property_id,
+                name="自定义月租",
+                value_text="5000",
+            )
+            same_code.item_code = "rent_monthly"
+            custom = _stored_item(session, property_id, name="楼层", value_text="8")
+            custom.item_code = "custom_floor"
+            codeless = _stored_item(session, property_id, name="备注", value_text="南向")
+            material = _material(
+                session,
+                plan_id,
+                user_id,
+                property_id,
+                "items.txt",
+                "text",
+                "parsed",
+                "月租金5000元，楼层8层，南向。",
+            )
+            session.commit()
+            context = build_context(session, _actor(user_id), material.id)
+
+    codes = [entry.item_code for entry in context.catalog]
+    assert codes.count("rent_monthly") == 1
+    assert codes.count("payment_terms") == 1
+    assert codes.count("custom_floor") == 1
+    assert None in codes
+    rent = next(entry for entry in context.catalog if entry.item_code == "rent_monthly")
+    assert rent.name == "月租金"
+    assert rent.value_type == "number"
+    assert len(context.values) == 3
 
 
 def _source(session: Session, user_id: uuid.UUID, item: InformationItem, excerpt: str) -> None:
