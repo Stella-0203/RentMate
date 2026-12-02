@@ -53,10 +53,11 @@ from app.db.checks import (
     ITEM_VALUE_CHECK,
 )
 from app.modules.agent import models as _agent_models
+from app.modules.communication import models as _communication_models
 from app.modules.identity import models as _identity_models
 from app.modules.property import models as _property_models
 
-_ = (_agent_models, _identity_models, _property_models)
+_ = (_agent_models, _communication_models, _identity_models, _property_models)
 
 
 class InformationItem(Base):
@@ -156,7 +157,15 @@ class SourceAssertion(Base):
         ForeignKey("materials.id", name="fk_source_assertions_material_id_materials", ondelete="RESTRICT"),
         nullable=True,
     )
-    communication_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    communication_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "communication_versions.id",
+            name="fk_source_assertions_comm_version_id",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
+    )
     viewing_observation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
     locator: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)

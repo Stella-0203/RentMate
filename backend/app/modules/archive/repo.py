@@ -108,6 +108,111 @@ def property_record(db: Session, property_id: uuid.UUID) -> tuple[uuid.UUID, uui
     return row["id"], row["plan_id"], row["user_id"]
 
 
+def communication_record(
+    db: Session, communication_id: uuid.UUID
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID] | None:
+    """Return communication id, plan id, and plan owner. No row when absent."""
+
+    row = (
+        db.execute(
+            text(
+                """
+                SELECT communication_records.id, properties.plan_id, rental_plans.user_id
+                FROM communication_records
+                JOIN properties ON properties.id = communication_records.property_id
+                JOIN rental_plans ON rental_plans.id = properties.plan_id
+                WHERE communication_records.id = :id
+                """
+            ),
+            {"id": communication_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        return None
+    return row["id"], row["plan_id"], row["user_id"]
+
+
+def viewing_record_target(
+    db: Session, viewing_record_id: uuid.UUID
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID] | None:
+    """Return viewing-record id, plan id, and plan owner. No row when absent."""
+
+    row = (
+        db.execute(
+            text(
+                """
+                SELECT viewing_records.id, properties.plan_id, rental_plans.user_id
+                FROM viewing_records
+                JOIN properties ON properties.id = viewing_records.property_id
+                JOIN rental_plans ON rental_plans.id = properties.plan_id
+                WHERE viewing_records.id = :id
+                """
+            ),
+            {"id": viewing_record_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        return None
+    return row["id"], row["plan_id"], row["user_id"]
+
+
+def viewing_observation_target(
+    db: Session, observation_id: uuid.UUID
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID] | None:
+    """Return observation id, plan id, and plan owner. No row when absent."""
+
+    row = (
+        db.execute(
+            text(
+                """
+                SELECT viewing_observations.id, properties.plan_id, rental_plans.user_id
+                FROM viewing_observations
+                JOIN viewing_records ON viewing_records.id = viewing_observations.viewing_record_id
+                JOIN properties ON properties.id = viewing_records.property_id
+                JOIN rental_plans ON rental_plans.id = properties.plan_id
+                WHERE viewing_observations.id = :id
+                """
+            ),
+            {"id": observation_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        return None
+    return row["id"], row["plan_id"], row["user_id"]
+
+
+def issue_target(
+    db: Session, issue_id: uuid.UUID
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID] | None:
+    """Return issue id, plan id, and plan owner. No row when absent."""
+
+    row = (
+        db.execute(
+            text(
+                """
+                SELECT issues.id, properties.plan_id, rental_plans.user_id
+                FROM issues
+                JOIN properties ON properties.id = issues.property_id
+                JOIN rental_plans ON rental_plans.id = properties.plan_id
+                WHERE issues.id = :id
+                """
+            ),
+            {"id": issue_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        return None
+    return row["id"], row["plan_id"], row["user_id"]
+
+
 def plan_owner(db: Session, plan_id: uuid.UUID) -> uuid.UUID | None:
     return db.execute(
         text("SELECT user_id FROM rental_plans WHERE id = :id"),

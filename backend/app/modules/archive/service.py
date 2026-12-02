@@ -15,10 +15,12 @@ from app.modules.archive.items_service import apply_material_deletion, assess_ma
 from app.modules.archive.models import Material, MaterialLink
 from app.modules.archive.parse import parse_text
 from app.modules.archive.repo import (
+    communication_record,
     get_active_link,
     get_material,
     insert_link,
     insert_material,
+    issue_target,
     latest_extract_job,
     list_active_links,
     list_materials_for_plan,
@@ -31,6 +33,8 @@ from app.modules.archive.repo import (
     tombstone_material,
     unlink_active,
     unlink_all_active,
+    viewing_observation_target,
+    viewing_record_target,
 )
 from app.modules.archive.schemas import IMAGE_STATUS_TEXT, JobDTO, job_dto
 from app.modules.identity.schemas import CurrentUser
@@ -46,7 +50,7 @@ _LINK_TARGETS = {
     "verification_task",
     "issue",
 }
-_UNVERIFIED_TARGETS = _LINK_TARGETS - {"property"}
+_UNVERIFIED_TARGETS = {"verification_task"}
 
 
 def upload_file(
@@ -130,11 +134,17 @@ def upload_text(
     return material, job
 
 
-def get_owned_material(db: Session, user: CurrentUser, material_id: uuid.UUID) -> Material:
+def _owned_material_for_user(
+    db: Session, user_id: uuid.UUID, material_id: uuid.UUID
+) -> Material:
     material = get_material(db, material_id)
-    if material is None or plan_owner(db, material.plan_id) != user.id:
+    if material is None or plan_owner(db, material.plan_id) != user_id:
         raise AppError("OVERREACH", _MISSING)
     return material
+
+
+def get_owned_material(db: Session, user: CurrentUser, material_id: uuid.UUID) -> Material:
+    return _owned_material_for_user(db, user.id, material_id)
 
 
 def list_property_materials(
@@ -190,23 +200,67 @@ def impact_for(
     return material, links, labels, (impact.will_clear, impact.will_keep, impact.will_clear_assertions)
 
 
-def create_link(
+def _validate_link_target(
     db: Session,
-    user: CurrentUser,
+    material: Material,
+    user_id: uuid.UUID,
+    target_type: str,
+    target_id: uuid.UUID,
+) -> None:
+    if target_type == "property":
+        found = property_record(db, target_id)
+        if found is None or found[1] != material.plan_id:
+            raise AppError("OVERREACH", _MISSING)
+        return
+    if target_type == "communication":
+        found = communication_record(db, target_id)
+        if found is None or found[1] != material.plan_id or found[2] != user_id:
+            raise AppError("OVERREACH", _MISSING)
+        return
+    if target_type == "viewing_record":
+        found = viewing_record_target(db, target_id)
+        if found is None or found[1] != material.plan_id or found[2] != user_id:
+            raise AppError("OVERREACH", _MISSING)
+        return
+    if target_type == "viewing_observation":
+        found = viewing_observation_target(db, target_id)
+        if found is None or found[1] != material.plan_id or found[2] != user_id:
+            raise AppError("OVERREACH", _MISSING)
+        return
+    if target_type == "issue":
+        found = issue_target(db, target_id)
+        if found is None or found[1] != material.plan_id or found[2] != user_id:
+            raise AppError("OVERREACH", _MISSING)
+        return
+    raise AppError("OVERREACH", _MISSING)
+
+
+def link_owned_material(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
     material_id: uuid.UUID,
     target_type: str,
     target_id: uuid.UUID,
 ) -> MaterialLink:
-    material = get_owned_material(db, user, material_id)
+    """Link an owned material to a supported target in the caller's transaction.
+
+    M06 calls this with its user id; the public M04 API uses ``create_link``.
+    Communication targets resolve through the communication record's property
+    and the material's plan.
+    """
+    material = _owned_material_for_user(db, user_id, material_id)
     if material.deleted_at is not None:
         raise AppError("OVERREACH", _MISSING)
     if target_type not in _LINK_TARGETS:
-        raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "target_type", "issue": "invalid"}])
+        raise AppError(
+            "VALIDATION_FAILED",
+            "请求参数不正确",
+            details=[{"field": "target_type", "issue": "invalid"}],
+        )
     if target_type in _UNVERIFIED_TARGETS:
         raise AppError("OVERREACH", _MISSING)
-    found = property_record(db, target_id)
-    if found is None or found[1] != material.plan_id:
-        raise AppError("OVERREACH", _MISSING)
+    _validate_link_target(db, material, user_id, target_type, target_id)
     if get_active_link(db, material.id, target_type, target_id) is not None:
         raise AppError("STATE_ILLEGAL", "该引用已存在")
     try:
@@ -216,11 +270,27 @@ def create_link(
                 material_id=material.id,
                 target_type=target_type,
                 target_id=target_id,
-                linked_by=user.id,
+                linked_by=user_id,
             ),
         )
     except IntegrityError as exc:
         raise AppError("STATE_ILLEGAL", "该引用已存在") from exc
+
+
+def create_link(
+    db: Session,
+    user: CurrentUser,
+    material_id: uuid.UUID,
+    target_type: str,
+    target_id: uuid.UUID,
+) -> MaterialLink:
+    return link_owned_material(
+        db,
+        user_id=user.id,
+        material_id=material_id,
+        target_type=target_type,
+        target_id=target_id,
+    )
 
 
 def remove_link(

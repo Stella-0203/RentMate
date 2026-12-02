@@ -1,18 +1,148 @@
-"""Test defaults. Schema is never created with metadata.create_all()."""
+"""Test defaults. Schema is never created with metadata.create_all().
+
+Defaults point at the dedicated test database (rentmate_test), never at the
+development database. Database-backed tests declare the minimum Alembic
+revision they need; M06/M04 communication tests need 0007, M09/default needs
+0008. Rebuild the test DB to the current head before running DB tests.
+"""
 
 import os
 from collections.abc import Iterator
 
 import pytest
+from sqlalchemy import create_engine, text
 
 os.environ.setdefault(
     "DATABASE_URL",
-    "postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate",
+    "postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate_test",
 )
 os.environ.setdefault(
     "DATABASE_URL_MIGRATOR",
-    "postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate",
+    "postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate_test",
 )
+
+_REVISION_ORDER = (
+    "0001_sprint0_base",
+    "0002_sprint2_core_tables",
+    "0003_information_items",
+    "0004_history_append_only",
+    "0005_parse_status_length",
+    "0006_viewing_records",
+    "0007_communication_records",
+    "0008_issues",
+    "0009_material_stored_status",
+)
+_DEFAULT_DB_REVISION = "0009_material_stored_status"
+_DB_TEST_MODULES = frozenset(
+    {
+        "test_agent_execution.py",
+        "test_agent_jobs.py",
+        "test_archive_files.py",
+        "test_auth.py",
+        "test_communication_api.py",
+        "test_communication_material_links.py",
+        "test_communication_transactions.py",
+        "test_differences.py",
+        "test_extract_commitments_handler.py",
+        "test_extract_contract_items_handler.py",
+        "test_extract_material_handler.py",
+        "test_history_append_only.py",
+        "test_information_items.py",
+        "test_material_candidates.py",
+        "test_material_link_targets.py",
+        "test_materials.py",
+        "test_organize_observation_handler.py",
+        "test_planning_api.py",
+        "test_planning_property_auth.py",
+        "test_planning_queries.py",
+        "test_planning_transactions.py",
+        "test_property_api.py",
+        "test_property_transactions.py",
+        "test_read_context.py",
+        "test_recheck.py",
+        "test_viewing_api.py",
+        "test_viewing_checklist.py",
+        "test_viewing_migration.py",
+        "test_viewing_observations.py",
+        "test_viewing_organize.py",
+        "test_viewing_service.py",
+        # M09 DB tests require 0008 (default minimum below).
+        "test_issue_api.py",
+        "test_issue_integration.py",
+        "test_issue_migration.py",
+        "test_issue_transactions.py",
+    }
+)
+# Minimum schema revision each module actually needs. M06/M04 communication
+# tests can run at 0007; the default (and M09/M04 image tests) requires 0008/0009.
+_DB_TEST_MIN_REVISION = {
+    "test_communication_api.py": "0007_communication_records",
+    "test_communication_material_links.py": "0007_communication_records",
+    "test_communication_transactions.py": "0007_communication_records",
+    "test_materials.py": "0009_material_stored_status",
+}
+_DB_TEST_NODE_NAMES = frozenset(
+    {("test_sprint2_models.py", "test_material_content_checks_reject_unknown_in_postgresql")}
+)
+_revision_cache: str | None = None
+_revision_error: str | None = None
+
+
+def _database_revision() -> str | None:
+    global _revision_cache, _revision_error
+    if _revision_cache is not None or _revision_error is not None:
+        return _revision_cache
+    engine = create_engine(
+        os.environ["DATABASE_URL"],
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 3},
+    )
+    try:
+        with engine.connect() as connection:
+            _revision_cache = connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one()
+    except Exception as exc:  # pragma: no cover - exercised only on DB failure
+        _revision_error = f"{type(exc).__name__}: {exc}"
+    finally:
+        engine.dispose()
+    return _revision_cache
+
+
+def _needs_database(item: pytest.Item) -> bool:
+    return item.path.name in _DB_TEST_MODULES or (
+        item.path.name,
+        item.name,
+    ) in _DB_TEST_NODE_NAMES
+
+
+def _required_revision(item: pytest.Item) -> str:
+    return _DB_TEST_MIN_REVISION.get(item.path.name, _DEFAULT_DB_REVISION)
+
+
+def _revision_is_sufficient(current: str | None, required: str) -> bool:
+    if current not in _REVISION_ORDER or required not in _REVISION_ORDER:
+        return False
+    return _REVISION_ORDER.index(current) >= _REVISION_ORDER.index(required)
+
+
+def _skip_message(current: str | None, required: str) -> str:
+    state = current if current is not None else f"unavailable ({_revision_error})"
+    return (
+        f"database-backed test skipped: current alembic revision={state!r}, "
+        f"required>={required!r}. Rebuild rentmate_test with "
+        "`alembic upgrade head` from a fresh database, or point DATABASE_URL "
+        f"at a database at {required} or newer."
+    )
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    if not _needs_database(item):
+        return
+    required = _required_revision(item)
+    current = _database_revision()
+    if not _revision_is_sufficient(current, required):
+        pytest.skip(_skip_message(current, required))
 
 
 @pytest.fixture(autouse=True)

@@ -110,6 +110,28 @@ MATERIAL_TOMBSTONE_CONTENT_CHECK = (
 
 MATERIAL_LINK_TARGET_TYPE_CHECK = _sql_in("target_type", MATERIAL_LINK_TARGET_TYPES)
 
+COMMUNICATION_CHANNELS = ("wechat", "phone", "offline", "other")
+COMMUNICATION_CHANGE_TYPES = ("create", "append", "edit")
+COMMUNICATION_CHANNEL_CHECK = "channel IS NULL OR " + _sql_in("channel", COMMUNICATION_CHANNELS)
+COMMUNICATION_CURRENT_VERSION_NO_CHECK = "current_version_no >= 1"
+COMMUNICATION_VERSION_NO_CHECK = "version_no >= 1"
+COMMUNICATION_CHANGE_TYPE_CHECK = _sql_in("change_type", COMMUNICATION_CHANGE_TYPES)
+
+ISSUE_STATUSES = ("tracking", "resolved", "closed_unresolved")
+ISSUE_ORIGINS = ("manual", "viewing", "verification", "claim")
+ISSUE_LINK_TARGET_TYPES = (
+    "information_item",
+    "material",
+    "viewing_record",
+    "extracted_claim",
+    "verification_item",
+)
+ISSUE_STATUS_CHECK = _sql_in("status", ISSUE_STATUSES)
+ISSUE_ORIGIN_CHECK = _sql_in("origin", ISSUE_ORIGINS)
+ISSUE_RESOLVED_AT_CHECK = "((status = 'resolved') = (resolved_at IS NOT NULL))"
+ISSUE_CLOSED_AT_CHECK = "((status = 'closed_unresolved') = (closed_at IS NOT NULL))"
+ISSUE_LINK_TARGET_TYPE_CHECK = _sql_in("target_type", ISSUE_LINK_TARGET_TYPES)
+
 ITEM_CONFIRM_STATUSES = ("pending", "confirmed", "recheck", "excluded")
 ITEM_EXCLUSION_STATUSES = ("pending", "confirmed")
 ASSERTION_SOURCE_TYPES = ("material", "communication", "viewing_observation", "manual")

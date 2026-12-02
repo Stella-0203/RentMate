@@ -247,7 +247,13 @@ router.add_api_route(
     methods=["POST"],
     response_model=ExtractAccepted,
 )
-router.add_api_route("/materials/{mid}/links", add_link, methods=["POST"], response_model=LinkOut)
+router.add_api_route(
+    "/materials/{mid}/links",
+    add_link,
+    methods=["POST"],
+    response_model=LinkOut,
+    status_code=201,
+)
 router.add_api_route(
     "/materials/{mid}/links/{target_type}/{target_id}",
     drop_link,
