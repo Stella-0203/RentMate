@@ -89,7 +89,7 @@ def upload_file(
             mime_type=mime_type,
             byte_size=len(data),
             checksum_sha256=hashlib.sha256(data).hexdigest(),
-            parse_status="pending",
+            parse_status="stored" if material_type == "image" else "pending",
             uploaded_by=user.id,
         ),
     )

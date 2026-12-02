@@ -2,11 +2,13 @@ from pathlib import Path
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from sqlalchemy import CheckConstraint
 
 from app.db.base import Base
 from app.db.models import import_all_models
 from app.modules.agent.models import AgentJob
 from app.modules.identity.models import User, UserSession
+from app.modules.issue.models import Issue, IssueLink
 from app.modules.planning.models import RentalPlan
 
 import_all_models()
@@ -33,10 +35,10 @@ def test_foreign_key_delete_actions_match_the_design() -> None:
     assert job_fks == {"user_id": "RESTRICT", "plan_id": "SET NULL"}
 
 
-def test_alembic_reads_the_sprint0_head() -> None:
+def test_alembic_reads_the_current_head() -> None:
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["0006_viewing_records"]
+    assert script.get_heads() == ["0009_material_stored_status"]
     revision = script.get_revision("0002_sprint2_core_tables")
     assert revision is not None
     assert revision.down_revision == "0001_sprint0_base"
@@ -46,9 +48,38 @@ def test_alembic_reads_the_sprint0_head() -> None:
     history = script.get_revision("0004_history_append_only")
     assert history is not None
     assert history.down_revision == "0003_information_items"
-    latest = script.get_revision("0006_viewing_records")
-    assert latest is not None
-    assert latest.down_revision == "0005_parse_status_length"
+    viewing = script.get_revision("0006_viewing_records")
+    assert viewing is not None
+    assert viewing.down_revision == "0005_parse_status_length"
+    communication = script.get_revision("0007_communication_records")
+    assert communication is not None
+    assert communication.down_revision == "0006_viewing_records"
+    issues = script.get_revision("0008_issues")
+    assert issues is not None
+    assert issues.down_revision == "0007_communication_records"
+    stored = script.get_revision("0009_material_stored_status")
+    assert stored is not None
+    assert stored.down_revision == "0008_issues"
+
+
+def test_issue_check_constraint_names_match_the_migration() -> None:
+    issue_checks = {
+        constraint.name
+        for constraint in Issue.__table__.constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    link_checks = {
+        constraint.name
+        for constraint in IssueLink.__table__.constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    assert issue_checks == {
+        "ck_issues_status",
+        "ck_issues_origin",
+        "ck_issues_resolved_at",
+        "ck_issues_closed_at",
+    }
+    assert link_checks == {"ck_issue_links_target_type"}
 
 
 def test_history_migration_protects_and_reverses() -> None:
@@ -69,6 +100,16 @@ def test_parse_status_migration_widens_without_rewriting_0002() -> None:
     assert "sa.String(length=32)" in widened
     assert "char_length(parse_status) > 16" in widened
     assert "CheckConstraint" not in widened
+
+
+def test_stored_status_migration_adds_value_and_backfills_images() -> None:
+    source = Path("alembic/versions/0009_material_stored_status.py").read_text(encoding="utf-8")
+    assert 'down_revision: str | None = "0008_issues"' in source
+    assert "'stored'" in source
+    assert "material_type = 'image'" in source
+    assert "parse_status = 'pending'" in source
+    assert "ck_materials_parse_status" in source
+    assert "IF EXISTS (SELECT 1 FROM materials WHERE parse_status = 'stored')" in source
 
 
 def test_migration_does_not_call_create_all() -> None:

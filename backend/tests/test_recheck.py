@@ -547,17 +547,24 @@ def test_recheck_guards_version_state_owner_csrf_and_exclusion(tmp_path: Path) -
         assert other is not None
 
 
-def test_confirm_from_recheck_still_uses_the_existing_confirm_path(tmp_path: Path) -> None:
+def test_confirm_from_recheck_is_rejected(tmp_path: Path) -> None:
+    """D-104: recheck is closed only by keep/adopt/split/uncertain."""
     with _api(tmp_path) as client:
         user_id, _plan_id, property_id = _seed(client)
         created = _confirmed_revision(client, user_id, property_id, "4500", "4800")
-        confirmed = _confirm(client, created["id"], created["version"], value_text="4700")
-        assert confirmed["confirm_status"] == "confirmed"
-        assert confirmed["value_text"] == "4700"
-        assert confirmed["baseline_value_text"] == "4700"
+        response = client.post(
+            f"/api/v1/items/{created['id']}/confirm",
+            json={"version": created["version"], "value": {"value_text": "4700"}},
+            headers=_csrf(client),
+        )
+        assert response.status_code == 409, response.text
+        assert response.json()["code"] == "STATE_ILLEGAL"
+        detail = client.get(f"/api/v1/items/{created['id']}").json()
+        assert detail["confirm_status"] == "recheck"
+        assert detail["baseline_value_text"] == "4500"
+        assert detail["version"] == created["version"]
         events = [row["event_type"] for row in _history(client, created["id"])]
         assert "recheck_resolved" not in events
-        assert events[-1] == "modified"
 
 
 def test_openapi_recheck_matches_the_contract(tmp_path: Path) -> None:

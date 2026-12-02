@@ -1,4 +1,4 @@
-"""Metadata for the four Sprint 2 tables. No migration and no table creation."""
+"""Metadata for the shared Sprint 2 and module tables. No migration/table creation."""
 
 import os
 
@@ -37,10 +37,14 @@ _ITEMS = {
     "difference_record_assertions",
 }
 _VIEWING = {"viewing_records", "viewing_observations"}
+_COMMUNICATION = {"communication_records", "communication_versions"}
+_ISSUES = {"issues", "issue_links", "issue_logs"}
 
 
 def test_sprint2_tables_join_the_existing_registry() -> None:
-    assert set(Base.metadata.tables) == _SPRINT0 | _SPRINT2 | _ITEMS | _VIEWING
+    assert set(Base.metadata.tables) == (
+        _SPRINT0 | _SPRINT2 | _ITEMS | _VIEWING | _COMMUNICATION | _ISSUES
+    )
 
 
 def test_requirement_columns_match_the_design() -> None:
@@ -107,6 +111,7 @@ def test_material_constraints_and_indexes() -> None:
     assert f"material_type IN ({_quoted(MATERIAL_TYPES)})" in checks
     assert f"origin IN ({_quoted(MATERIAL_ORIGINS)})" in checks
     assert f"parse_status IN ({_quoted(MATERIAL_PARSE_STATUSES)})" in checks
+    assert "stored" in MATERIAL_PARSE_STATUSES
     assert MATERIAL_ACTIVE_CONTENT_CHECK in checks
     assert MATERIAL_TOMBSTONE_CONTENT_CHECK in checks
     assert "byte_size" not in checks

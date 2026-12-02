@@ -441,8 +441,8 @@ def test_material_api_and_openapi(tmp_path: Path) -> None:
         )
         assert image.status_code == 202
         assert image.json()["job"] is None
-        assert image.json()["material"]["parse_status"] == "pending"
-        assert image.json()["material"]["parse_error"] == "仅保存，暂不解析"
+        assert image.json()["material"]["parse_status"] == "stored"
+        assert image.json()["material"]["parse_error"] is None
         assert "storage_key" not in image.text
 
         missing_target = client.post(
@@ -476,7 +476,7 @@ def test_material_api_and_openapi(tmp_path: Path) -> None:
             json={"target_type": "property", "target_id": str(extra_property)},
             headers=headers,
         )
-        assert linked.status_code == 200
+        assert linked.status_code == 201
         duplicate = client.post(
             f"/api/v1/materials/{file_id}/links",
             json={"target_type": "property", "target_id": str(extra_property)},
@@ -548,8 +548,8 @@ def test_image_upload_saves_without_parsing_or_extracting(tmp_path: Path, monkey
             assert response.status_code == 202
             payload = response.json()
             assert payload["job"] is None
-            assert payload["material"]["parse_status"] == "pending"
-            assert payload["material"]["parse_error"] == "仅保存，暂不解析"
+            assert payload["material"]["parse_status"] == "stored"
+            assert payload["material"]["parse_error"] is None
             uploaded[name] = (payload["material"]["id"], body)
         unsupported = client.post(
             f"/api/v1/properties/{property_id}/materials",
@@ -562,8 +562,8 @@ def test_image_upload_saves_without_parsing_or_extracting(tmp_path: Path, monkey
         png_id, png_body = uploaded["room.png"]
         detail = client.get(f"/api/v1/materials/{png_id}", headers=headers)
         assert detail.status_code == 200
-        assert detail.json()["parse_status"] == "pending"
-        assert detail.json()["parse_error"] == "仅保存，暂不解析"
+        assert detail.json()["parse_status"] == "stored"
+        assert detail.json()["parse_error"] is None
         assert detail.json()["latest_job"] is None
         content = client.get(f"/api/v1/materials/{png_id}/content", headers=headers)
         assert content.status_code == 200
@@ -572,7 +572,7 @@ def test_image_upload_saves_without_parsing_or_extracting(tmp_path: Path, monkey
             stored = get_material(session, uuid.UUID(png_id))
             assert stored is not None
             assert stored.material_type == "image"
-            assert stored.parse_status == "pending"
+            assert stored.parse_status == "stored"
             assert stored.parse_error is None
             assert stored.parsed_text is None
             assert stored.storage_key is not None
@@ -592,7 +592,7 @@ def test_image_upload_saves_without_parsing_or_extracting(tmp_path: Path, monkey
             json={"target_type": "property", "target_id": str(extra)},
             headers=headers,
         )
-        assert linked.status_code == 200
+        assert linked.status_code == 201
         removed = client.delete(f"/api/v1/materials/{png_id}", headers=headers)
         assert removed.status_code == 204
         gone = client.get(f"/api/v1/materials/{png_id}/content", headers=headers)
@@ -857,6 +857,78 @@ def _purge(session: Session) -> None:
             """
             DELETE FROM materials
             WHERE uploaded_by IN (SELECT id FROM users WHERE email ILIKE 'm04-%@example.com')
+            """
+        )
+    )
+    session.execute(text("SET LOCAL rentmate.history_maintenance = 'on'"))
+    session.execute(
+        text(
+            """
+            DELETE FROM issue_links
+            WHERE issue_id IN (
+                SELECT id FROM issues WHERE property_id IN (
+                    SELECT id FROM properties WHERE plan_id IN (
+                        SELECT id FROM rental_plans
+                        WHERE user_id IN (SELECT id FROM users WHERE email ILIKE 'm04-%@example.com')
+                    )
+                )
+            )
+            """
+        )
+    )
+    session.execute(
+        text(
+            """
+            DELETE FROM issue_logs
+            WHERE issue_id IN (
+                SELECT id FROM issues WHERE property_id IN (
+                    SELECT id FROM properties WHERE plan_id IN (
+                        SELECT id FROM rental_plans
+                        WHERE user_id IN (SELECT id FROM users WHERE email ILIKE 'm04-%@example.com')
+                    )
+                )
+            )
+            """
+        )
+    )
+    session.execute(
+        text(
+            """
+            DELETE FROM issues
+            WHERE property_id IN (
+                SELECT id FROM properties WHERE plan_id IN (
+                    SELECT id FROM rental_plans
+                    WHERE user_id IN (SELECT id FROM users WHERE email ILIKE 'm04-%@example.com')
+                )
+            )
+            """
+        )
+    )
+    session.execute(
+        text(
+            """
+            DELETE FROM viewing_observations
+            WHERE viewing_record_id IN (
+                SELECT id FROM viewing_records WHERE property_id IN (
+                    SELECT id FROM properties WHERE plan_id IN (
+                        SELECT id FROM rental_plans
+                        WHERE user_id IN (SELECT id FROM users WHERE email ILIKE 'm04-%@example.com')
+                    )
+                )
+            )
+            """
+        )
+    )
+    session.execute(
+        text(
+            """
+            DELETE FROM viewing_records
+            WHERE property_id IN (
+                SELECT id FROM properties WHERE plan_id IN (
+                    SELECT id FROM rental_plans
+                    WHERE user_id IN (SELECT id FROM users WHERE email ILIKE 'm04-%@example.com')
+                )
+            )
             """
         )
     )

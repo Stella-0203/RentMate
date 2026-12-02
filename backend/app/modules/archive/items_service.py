@@ -57,7 +57,7 @@ _MISSING = "资源不存在"
 _INVALID = "请求参数不正确"
 _CONFLICT = "内容已被修改"
 _ILLEGAL = "当前状态不允许该操作"
-_CONFIRMABLE = frozenset({"pending", "recheck"})
+_CONFIRMABLE = frozenset({"pending"})
 _EXCLUDABLE = frozenset({"pending", "confirmed"})
 _FOUR = Decimal("0.0001")
 

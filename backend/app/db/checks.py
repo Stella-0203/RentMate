@@ -81,7 +81,7 @@ REQUIREMENT_STATUSES = ("active", "shelved", "deleted")
 PROPERTY_STATUSES = ("to_learn", "considering", "abandoned", "signed")
 MATERIAL_TYPES = ("text", "pdf", "word", "image", "other")
 MATERIAL_ORIGINS = ("upload", "communication", "viewing", "contract", "other")
-MATERIAL_PARSE_STATUSES = ("pending", "parsed", "parse_failed", "extraction_failed")
+MATERIAL_PARSE_STATUSES = ("pending", "parsed", "parse_failed", "extraction_failed", "stored")
 MATERIAL_LINK_TARGET_TYPES = (
     "property",
     "communication",

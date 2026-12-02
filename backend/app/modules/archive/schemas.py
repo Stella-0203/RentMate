@@ -39,6 +39,7 @@ class MaterialDTO(BaseModel):
     id: uuid.UUID
     plan_id: uuid.UUID
     origin: str
+    material_type: str
     original_filename: str
     mime_type: str
     byte_size: int
@@ -114,11 +115,12 @@ def material_dto(material: Material, job: JobDTO | None) -> MaterialDTO:
         id=material.id,
         plan_id=material.plan_id,
         origin=material.origin,
+        material_type=material.material_type,
         original_filename=material.title,
         mime_type=material.mime_type or "",
         byte_size=int(material.byte_size or 0),
         parse_status=material.parse_status,
-        parse_error=IMAGE_STATUS_TEXT if material.material_type == "image" else material.parse_error,
+        parse_error=material.parse_error,
         is_deleted=material.deleted_at is not None,
         latest_job=job,
         created_at=material.created_at,
