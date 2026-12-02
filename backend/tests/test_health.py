@@ -27,7 +27,8 @@ def test_healthz_responds_when_database_is_down(tmp_path: Path) -> None:
 
 def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
     app = create_app(_settings(tmp_path))
-    assert set(app.openapi()["paths"]) == {
+    paths = app.openapi()["paths"]
+    assert set(paths) == {
         "/healthz",
         "/api/v1/auth/register",
         "/api/v1/auth/login",
@@ -47,6 +48,13 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/materials/{mid}/extract",
         "/api/v1/materials/{mid}/links",
         "/api/v1/materials/{mid}/links/{target_type}/{target_id}",
+        "/api/v1/properties/{pid}/communications",
+        "/api/v1/communications/{cid}",
+        "/api/v1/communications/{cid}/versions",
+        "/api/v1/properties/{pid}/issues",
+        "/api/v1/issues/{iid}",
+        "/api/v1/issues/{iid}/logs",
+        "/api/v1/issues/{iid}/links",
         "/api/v1/properties/{pid}/items",
         "/api/v1/items/{iid}",
         "/api/v1/items/{iid}/confirm",
@@ -61,3 +69,10 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/viewings/{vid}/observations",
         "/api/v1/viewings/{vid}/organize",
     }
+    assert {"get", "post"} <= set(paths["/api/v1/properties/{pid}/communications"])
+    assert "get" in paths["/api/v1/communications/{cid}"]
+    assert "post" in paths["/api/v1/communications/{cid}/versions"]
+    assert {"get", "post"} <= set(paths["/api/v1/properties/{pid}/issues"])
+    assert {"get", "patch"} <= set(paths["/api/v1/issues/{iid}"])
+    assert "post" in paths["/api/v1/issues/{iid}/logs"]
+    assert "post" in paths["/api/v1/issues/{iid}/links"]

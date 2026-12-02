@@ -102,6 +102,17 @@ def count_pending_items(db: Session, property_id: uuid.UUID) -> int:
     ) or 0
 
 
+def count_open_issues(db: Session, property_id: uuid.UUID) -> int:
+    """Open issues on this property.
+
+    Delegates to M09's tracking-only aggregate so M03 and M09 cannot drift
+    into two different definitions of "未处理".
+    """
+    from app.modules.issue.repo import count_open
+
+    return count_open(db, property_id)
+
+
 def pending_count(db: Session, property_id: uuid.UUID) -> int:
     """Alias kept for readability at call sites."""
     return count_pending_items(db, property_id)

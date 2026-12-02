@@ -5,6 +5,7 @@ at /api/v1 together with the other modules in app/main.py.
 """
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
@@ -112,12 +113,13 @@ async def update_plan(
 async def list_requirements(
     plan_id: uuid.UUID,
     request: Request,
+    status: Literal["active", "shelved"] | None = None,
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ) -> dict:
     plan = service.get_owned_plan(db, plan_id, user.id)
     page, size = _page(request)
-    rows, total = service.list_requirements(db, plan, page, size)
+    rows, total = service.list_requirements(db, plan, page, size, status=status)
     return {
         "items": [requirement_dto(row) for row in rows],
         "page": page,

@@ -8,13 +8,13 @@ requirements and the archive effective-value view, then the existing
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.archive.item_schemas import EffectiveValueView
 from app.modules.archive.items_service import effective_values
 from app.modules.identity.schemas import CurrentUser
-from app.modules.planning.models import Requirement
+from app.modules.planning.queries import RequirementQuery
+from app.modules.planning.schemas import RequirementDTO
 from app.modules.viewing.schemas import ChecklistItem, ChecklistSourceType, ViewingDTO
 from app.modules.viewing.service import ChecklistSnapshot, _require_property, create_viewing
 
@@ -31,14 +31,7 @@ def generate_checklist(
     """Build one snapshot for this property. Do not write a viewing record."""
 
     prop = _require_property(db, user, property_id)
-    requirements = list(
-        db.scalars(
-            select(Requirement).where(
-                Requirement.plan_id == prop.plan_id,
-                Requirement.status == "active",
-            )
-        ).all()
-    )
+    requirements = list(RequirementQuery.for_plan(db, prop.plan_id, user.id))
     requirements.sort(key=lambda row: (row.name, row.id))
     values = effective_values(db, user, [property_id])
     confirmed: list[EffectiveValueView] = []
@@ -88,7 +81,7 @@ def _kind(item: EffectiveValueView) -> ChecklistSourceType | None:
     return None
 
 
-def _requirement_item(row: Requirement, order: int) -> ChecklistItem:
+def _requirement_item(row: RequirementDTO, order: int) -> ChecklistItem:
     return ChecklistItem(
         id=uuid.uuid4(),
         text=_requirement_text(row),
@@ -112,9 +105,9 @@ def _archive_item(item: EffectiveValueView, source_type: ChecklistSourceType, or
     )
 
 
-def _requirement_text(row: Requirement) -> str:
+def _requirement_text(row: RequirementDTO) -> str:
     parts = [_line(row.name)]
-    description = _line(row.description)
+    description = _line(row.content)
     if description:
         parts.append(description)
     return "\n".join(part for part in parts if part)

@@ -97,13 +97,12 @@ def property_dto(
     *,
     material_count: int,
     pending_item_count: int,
-    open_issue_count: int = 0,
+    open_issue_count: int,
 ) -> PropertyDTO:
     """Build a PropertyDTO from a Property row plus derived counts.
 
-    ``open_issue_count`` defaults to 0: the issues table does not exist yet
-    (M09 migration pending). TODO(M09): replace with a real COUNT once the
-    issues table lands; keep the four-state 'tracking' definition in sync.
+    All counts are live queries; ``open_issue_count`` follows M09's
+    tracking-only definition and is not a stored counter.
     """
     return PropertyDTO(
         id=row.id,

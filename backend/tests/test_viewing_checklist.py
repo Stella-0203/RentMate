@@ -5,6 +5,7 @@ drop it afterwards. Requirements and archive rows are written to the existing
 tables and removed with the fixture user.
 """
 
+import inspect
 import os
 import uuid
 from collections.abc import Iterator
@@ -12,7 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.session import create_db_engine
@@ -22,6 +23,7 @@ from app.modules.identity.passwords import hash_password
 from app.modules.identity.schemas import CurrentUser
 from app.modules.planning.models import RentalPlan, Requirement
 from app.modules.property.models import Property
+import app.modules.viewing.checklist as checklist_module
 from app.modules.viewing.checklist import create_viewing_with_checklist, generate_checklist
 from app.modules.viewing.models import ViewingRecord
 from app.modules.viewing.schemas import ChecklistItem
@@ -261,6 +263,66 @@ def test_another_user_cannot_generate_a_checklist(db: sessionmaker[Session]) -> 
             generate_checklist(session, _actor(stranger_id), property_id, generated_at=_moment(1))
         assert caught.value.code == "OVERREACH"
         assert user_id
+
+
+def test_checklist_does_not_import_requirement_orm() -> None:
+    source = inspect.getsource(checklist_module)
+    assert "from app.modules.planning.models import Requirement" not in source
+    assert "select(Requirement)" not in source
+    assert "RequirementQuery.for_plan" in source
+
+
+def test_checklist_calls_requirement_query_with_plan_and_user(
+    db: sessionmaker[Session], monkeypatch
+) -> None:
+    user_id, plan_id, property_id, _other = _seed(db)
+    with _tx(db) as session:
+        _requirement(session, plan_id, "查询需求", "hard", "active")
+
+    calls: list[tuple[uuid.UUID, uuid.UUID]] = []
+    original = checklist_module.RequirementQuery.for_plan
+
+    def spy(session: Session, query_plan_id: uuid.UUID, query_user_id: uuid.UUID):
+        calls.append((query_plan_id, query_user_id))
+        return original(session, query_plan_id, query_user_id)
+
+    monkeypatch.setattr(
+        checklist_module.RequirementQuery, "for_plan", staticmethod(spy)
+    )
+    actor = _actor(user_id)
+    with _tx(db) as session:
+        snapshot = generate_checklist(
+            session, actor, property_id, generated_at=_moment(2)
+        )
+
+    assert calls == [(plan_id, user_id)]
+    assert [item.text for item in snapshot.items] == ["查询需求"]
+
+
+def test_query_overreach_does_not_create_snapshot(
+    db: sessionmaker[Session], monkeypatch
+) -> None:
+    user_id, _plan_id, property_id, _other = _seed(db)
+    actor = _actor(user_id)
+
+    def deny(_session: Session, _plan_id: uuid.UUID, _user_id: uuid.UUID):
+        raise AppError("OVERREACH", "资源不存在")
+
+    monkeypatch.setattr(
+        checklist_module.RequirementQuery, "for_plan", staticmethod(deny)
+    )
+    session = db()
+    try:
+        with pytest.raises(AppError) as caught:
+            create_viewing_with_checklist(
+                session, actor, property_id, _moment(1), None
+            )
+        assert caught.value.code == "OVERREACH"
+        assert session.scalar(select(func.count()).select_from(ViewingRecord)) == 0
+        assert not session.new
+    finally:
+        session.rollback()
+        session.close()
 
 
 def _identity(items: tuple[ChecklistItem, ...]) -> list[tuple[str, uuid.UUID | None, str]]:

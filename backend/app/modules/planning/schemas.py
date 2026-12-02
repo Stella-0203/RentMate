@@ -12,7 +12,7 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class RequirementKind(StrEnum):
@@ -46,6 +46,15 @@ class PlanUpdate(BaseModel):
     city: str | None = Field(default=None, max_length=80)
     area: str | None = Field(default=None, max_length=120)
     note: str | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name_is_not_nullable(cls, value: object) -> object:
+        """Absent name keeps the column; explicit null is a 422, never a 500."""
+
+        if value is None:
+            raise ValueError("name cannot be null")
+        return value
 
 
 class PlanDTO(BaseModel):
@@ -106,6 +115,24 @@ class RequirementUpdate(BaseModel):
     item_code: str | None = Field(default=None, max_length=64)
     importance: int | None = Field(default=None, ge=1, le=3)
     status: RequirementStatus | None = None
+
+    @field_validator("name", "dimension", mode="before")
+    @classmethod
+    def _required_text_is_not_nullable(cls, value: object) -> object:
+        """Absent keeps the column; explicit null is a 422, never a 500."""
+
+        if value is None:
+            raise ValueError("field cannot be null")
+        return value
+
+    @field_validator("kind", "status", mode="before")
+    @classmethod
+    def _required_choice_is_not_nullable(cls, value: object) -> object:
+        """kind/status are NOT NULL; explicit null must not be silently ignored."""
+
+        if value is None:
+            raise ValueError("field cannot be null")
+        return value
 
 
 class RequirementDTO(BaseModel):

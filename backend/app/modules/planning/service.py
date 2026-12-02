@@ -8,6 +8,8 @@ Error mapping: RequirementRuleError -> HTTP 409 STATE_ILLEGAL
 (ERROR_CODE_V1 §2); field validation lives in schemas.py and maps to 422.
 """
 
+from datetime import datetime, timezone
+
 from app.modules.planning.schemas import RequirementStatus
 
 
@@ -81,6 +83,8 @@ from app.shared.errors import AppError
 
 _MISSING = "资源不存在"
 _INVALID = "请求参数不正确"
+# deleted is a soft-delete lifecycle state, not a normal list filter.
+_LIST_STATUSES = frozenset({"active", "shelved"})
 
 
 def _overreach() -> AppError:
@@ -88,10 +92,18 @@ def _overreach() -> AppError:
     return AppError("OVERREACH", _MISSING)
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _quantize_or_422(value: object) -> object:
-    """Convert value_number to Numeric(14,4), mapping bad input to 422."""
+    """Convert value_number to Numeric(14,4), mapping bad input to 422.
+
+    ``None`` is an explicit clear for nullable value_number; callers still use
+    ``repo.UNSET`` when the field is absent from the PATCH body.
+    """
     if value is None:
-        return repo.UNSET
+        return None
     try:
         return repo.quantize_value_number(value)
     except repo.ValueNumberError as exc:
@@ -136,6 +148,7 @@ def update_plan(db: Session, row: RentalPlan, payload: PlanUpdate) -> RentalPlan
         city=payload.city if "city" in sent else repo.UNSET,
         area=payload.area if "area" in sent else repo.UNSET,
         note=payload.note if "note" in sent else repo.UNSET,
+        updated_at=_now(),
     )
 
 
@@ -147,8 +160,21 @@ def plan_counts(db: Session, plan_id: uuid.UUID) -> tuple[int, int]:
     )
 
 
-def list_requirements(db: Session, plan: RentalPlan, page: int, size: int):
-    return repo.list_requirements(db, plan.id, page, size)
+def list_requirements(
+    db: Session,
+    plan: RentalPlan,
+    page: int,
+    size: int,
+    *,
+    status: str | None = None,
+):
+    if status is not None and status not in _LIST_STATUSES:
+        raise AppError(
+            "VALIDATION_FAILED",
+            _INVALID,
+            details=[{"field": "status", "issue": "invalid"}],
+        )
+    return repo.list_requirements(db, plan.id, page, size, status=status)
 
 
 def create_requirement(
@@ -192,7 +218,7 @@ def patch_requirement(
         db,
         row,
         name=payload.name if "name" in sent else repo.UNSET,
-        kind=payload.kind.value if payload.kind is not None and "kind" in sent else repo.UNSET,
+        kind=payload.kind.value if "kind" in sent else repo.UNSET,
         dimension=payload.dimension if "dimension" in sent else repo.UNSET,
         content=payload.content if "content" in sent else repo.UNSET,
         unit=payload.unit if "unit" in sent else repo.UNSET,
@@ -201,13 +227,14 @@ def patch_requirement(
         value_text=payload.value_text if "value_text" in sent else repo.UNSET,
         item_code=payload.item_code if "item_code" in sent else repo.UNSET,
         importance=payload.importance if "importance" in sent else repo.UNSET,
-        status=payload.status.value if payload.status is not None and "status" in sent else repo.UNSET,
+        status=payload.status.value if "status" in sent else repo.UNSET,
+        updated_at=_now(),
     )
 
 
 def delete_requirement(db: Session, row: Requirement) -> None:
-    """DELETE is the only deletion entry. Repeat deletes answer 404."""
+    """DELETE is the only deletion entry. Repeat deletes answer 409."""
     current = RequirementStatus(row.status)
     if current is RequirementStatus.DELETED:
-        raise AppError("NOT_FOUND", _MISSING)
-    repo.soft_delete_requirement(db, row)
+        raise AppError("STATE_ILLEGAL", "需求已删除")
+    repo.soft_delete_requirement(db, row, _now())

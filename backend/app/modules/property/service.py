@@ -105,11 +105,13 @@ def update_property(db: Session, row: Property, payload: PropertyUpdate) -> Prop
 def derived_counts(db: Session, row: Property) -> tuple[int, int, int]:
     """(material_count, pending_item_count, open_issue_count).
 
-    TODO(M09): open_issue_count is hard-coded 0 until the issues table lands.
+    ``open_issue_count`` is a live aggregate of M09 tracking issues; there is
+    no stored counter to synchronize or repair.
     """
     material_count = repo.count_materials(db, row.id)
     pending_item_count = repo.count_pending_items(db, row.id)
-    return material_count, pending_item_count, 0
+    open_issue_count = repo.count_open_issues(db, row.id)
+    return material_count, pending_item_count, open_issue_count
 
 
 def overview_counts(db: Session, row: Property) -> tuple[dict[str, int], dict[str, int]]:

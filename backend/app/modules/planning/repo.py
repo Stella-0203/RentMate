@@ -5,6 +5,7 @@ columns. Ownership is enforced by filtering rental_plans.user_id.
 """
 
 import uuid
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from enum import Enum
 
@@ -43,7 +44,13 @@ def quantize_value_number(value: object) -> Decimal | None:
         raise ValueNumberError("value_number is not a number") from exc
     if not raw.is_finite():
         raise ValueNumberError("value_number must be finite")
-    rounded = raw.quantize(FOUR_PLACES, rounding=ROUND_HALF_UP)
+    try:
+        rounded = raw.quantize(FOUR_PLACES, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError) as exc:
+        # A finite value with too many integer digits (e.g. 1e100) cannot be
+        # quantized to Numeric(14,4); reject it instead of letting Decimal
+        # raise through the API as a 500.
+        raise ValueNumberError("value_number exceeds Numeric(14,4) range") from exc
     if abs(rounded) >= MAX_ABS:
         raise ValueNumberError("value_number exceeds Numeric(14,4) range")
     return rounded
@@ -102,15 +109,20 @@ def update_plan(
     city: str | None | object,
     area: str | None | object,
     note: str | None | object,
+    updated_at: datetime,
 ) -> RentalPlan:
+    changed = False
     for column, value in (
         ("name", name),
         ("target_city", city),
         ("target_area", area),
         ("note", note),
     ):
-        if value is not UNSET:
+        if value is not UNSET and getattr(row, column) != value:
             setattr(row, column, value)
+            changed = True
+    if changed:
+        row.updated_at = updated_at
     db.flush()
     return row
 
@@ -133,13 +145,19 @@ def count_properties(db: Session, plan_id: uuid.UUID) -> int:
 # --- requirements ----------------------------------------------------------
 
 def list_requirements(
-    db: Session, plan_id: uuid.UUID, page: int, size: int
+    db: Session,
+    plan_id: uuid.UUID,
+    page: int,
+    size: int,
+    *,
+    status: str | None = None,
 ) -> tuple[list[Requirement], int]:
-    base = (
-        select(Requirement)
-        .where(Requirement.plan_id == plan_id, Requirement.status != "deleted")
-        .order_by(Requirement.created_at.asc(), Requirement.id)
+    statement = select(Requirement).where(
+        Requirement.plan_id == plan_id, Requirement.status != "deleted"
     )
+    if status is not None:
+        statement = statement.where(Requirement.status == status)
+    base = statement.order_by(Requirement.created_at.asc(), Requirement.id)
     total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
     rows = list(db.scalars(base.offset((page - 1) * size).limit(size)))
     return rows, total
@@ -229,6 +247,7 @@ def update_requirement_fields(
     item_code: str | None | object,
     importance: int | None | object,
     status: str | None | object,
+    updated_at: datetime,
 ) -> Requirement:
     """Apply only fields the caller explicitly provided (UNSET = absent)."""
     changes = {
@@ -244,15 +263,22 @@ def update_requirement_fields(
         "importance": importance,
         "status": status,
     }
+    changed = False
     for column, value in changes.items():
-        if value is not UNSET:
+        if value is not UNSET and getattr(row, column) != value:
             setattr(row, column, value)
+            changed = True
+    if changed:
+        row.updated_at = updated_at
     db.flush()
     return row
 
 
-def soft_delete_requirement(db: Session, row: Requirement) -> None:
-    """Soft delete: status and deleted_at flip in one flush (DB CHECK)."""
+def soft_delete_requirement(
+    db: Session, row: Requirement, updated_at: datetime
+) -> None:
+    """Soft delete: status, deleted_at, and updated_at flip in one flush."""
     row.status = "deleted"
-    row.deleted_at = func.now()
+    row.deleted_at = updated_at
+    row.updated_at = updated_at
     db.flush()

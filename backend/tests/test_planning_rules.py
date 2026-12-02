@@ -9,9 +9,11 @@ from pydantic import ValidationError
 
 from app.modules.planning.schemas import (
     PlanCreate,
+    PlanUpdate,
     RequirementCreate,
     RequirementKind,
     RequirementStatus,
+    RequirementUpdate,
 )
 from app.modules.planning.service import (
     RequirementRuleError,
@@ -108,3 +110,48 @@ def test_requirement_create_defaults_to_minimal_fields() -> None:
     assert req.importance is None
     assert req.value_number is None
     assert req.item_code is None
+
+
+# --- PATCH explicit null versus absent -------------------------------------
+
+
+def test_patch_defaults_are_absent_not_null() -> None:
+    assert PlanUpdate().model_fields_set == set()
+    assert RequirementUpdate().model_fields_set == set()
+
+
+def test_plan_update_rejects_explicit_null_name() -> None:
+    with pytest.raises(ValidationError):
+        PlanUpdate(name=None)
+
+
+def test_plan_update_allows_nullable_fields_to_clear() -> None:
+    update = PlanUpdate(city=None, area=None, note=None)
+    assert update.model_fields_set == {"city", "area", "note"}
+
+
+def test_requirement_update_rejects_null_required_fields() -> None:
+    for kwargs in ({"name": None}, {"dimension": None}, {"kind": None}, {"status": None}):
+        with pytest.raises(ValidationError):
+            RequirementUpdate(**kwargs)
+
+
+def test_requirement_update_allows_nullable_fields_to_clear() -> None:
+    update = RequirementUpdate(
+        content=None,
+        unit=None,
+        operator=None,
+        value_number=None,
+        value_text=None,
+        item_code=None,
+        importance=None,
+    )
+    assert update.model_fields_set == {
+        "content",
+        "unit",
+        "operator",
+        "value_number",
+        "value_text",
+        "item_code",
+        "importance",
+    }
