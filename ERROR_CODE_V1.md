@@ -58,7 +58,7 @@
 | 模块 | 常见 code | 场景 |
 |---|---|---|
 | auth | `AUTH_REQUIRED`、`AUTH_EXPIRED`、`REGISTRATION_DISABLED`、`VALIDATION_FAILED` | 账号重复返回 422 |
-| plans/requirements | `OVERREACH`、`VALIDATION_FAILED`、`STATE_ILLEGAL` | 已删除需求再修改 → `STATE_ILLEGAL` |
+| plans/requirements | `OVERREACH`、`VALIDATION_FAILED`、`STATE_ILLEGAL` | 已删除需求再修改或重复删除 → `STATE_ILLEGAL` |
 | properties | `OVERREACH`、`VALIDATION_FAILED` | 非法四态值 → 422 |
 | materials | `PAYLOAD_TOO_LARGE`、`UNSUPPORTED_FORMAT`、`NOT_FOUND`（原文已删）、`STATE_ILLEGAL`（重复删除） | 删除幂等：重复 DELETE 返回 204 或 `STATE_ILLEGAL`，见 Contract |
 | items | `VERSION_CONFLICT`、`STATE_ILLEGAL`、`OVERREACH` | 重复确认、已排除项再确认 |

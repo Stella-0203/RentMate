@@ -101,16 +101,16 @@ POST /auth/logout → 204；服务端置 revoked_at
 | API-PLAN-02 | POST `/plans` | 创建计划 | 登录 | F04 弹窗／F05 | 同上 | 已有 |
 | API-PLAN-03 | GET `/plans/{plan_id}` | 计划详情 | 归属 | F06 | 同上 | 已有 |
 | API-PLAN-04 | PATCH `/plans/{plan_id}` | 更新计划 | 归属 | F06 | 同上 | 已有 |
-| API-REQ-01 | GET `/plans/{plan_id}/requirements` | 需求列表 | 归属 | F06/F08 | 同上 | 已有 |
+| API-REQ-01 | GET `/plans/{plan_id}/requirements` | 需求列表（仅支持 `status=active` 或 `status=shelved`；`deleted` 为软删终态，不通过列表查询） | 归属 | F06/F08 | 同上 | 已有 |
 | API-REQ-02 | POST `/plans/{plan_id}/requirements` | 新增需求 | 归属 | F08 | 同上 | 已有 |
-| API-REQ-03 | PATCH `/requirements/{rid}` | 修改／暂搁。暂搁改回生效 → 409 | 归属 | F08 | 同上 | 已有 |
-| API-REQ-04 | DELETE `/requirements/{rid}` | 软删除 | 归属 | F08 | 同上 | 已有 |
+| API-REQ-03 | PATCH `/requirements/{rid}` | 修改／暂搁。结构化字段见 §4.12；暂搁改回生效 → 409 | 归属 | F08 | 同上 | 已有 |
+| API-REQ-04 | DELETE `/requirements/{rid}` | 软删除。重复删除或已删除需求再修改 → 409 `STATE_ILLEGAL`；不存在/越权 → 404 | 归属 | F08 | 同上 | 已有 |
 
 ### 2.3 房源（PROP）
 
 | ID | 方法 路径 | 说明 | 权限 | 页面 | 来源 | 状态 |
 |---|---|---|---|---|---|---|
-| API-PROP-01 | GET `/plans/{plan_id}/properties` | 房源列表（含计数） | 归属 | F06 | 阶段五 §4.4 | 已有 |
+| API-PROP-01 | GET `/plans/{plan_id}/properties` | 房源列表（含计数；分页 page/size） | 归属 | F06 | 阶段五 §4.4 | 已有 |
 | API-PROP-02 | POST `/plans/{plan_id}/properties` | 添加房源 | 归属 | F07 | 同上 | 已有 |
 | API-PROP-03 | GET `/properties/{pid}` | 房源详情 | 归属 | F11 | 同上 | 已有 |
 | API-PROP-04 | PATCH `/properties/{pid}` | 更新（含四态） | 归属 | F11 页头 | 同上 | 已有 |
@@ -120,7 +120,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 
 | ID | 方法 路径 | 说明 | 权限 | 页面 | 来源 | 状态 |
 |---|---|---|---|---|---|---|
-| API-MAT-01 | GET `/properties/{pid}/materials` | 当前房源的引用材料 | 归属 | F17 | 阶段五 §4.4 | 已有 |
+| API-MAT-01 | GET `/properties/{pid}/materials` | 当前房源的引用材料（分页 page/size） | 归属 | F17 | 阶段五 §4.4 | 已有 |
 | API-MAT-02 | POST `/properties/{pid}/materials` | 上传／粘贴材料（自动入队提取） | 归属 | F17 | 同上 | 已有 |
 | API-MAT-03 | GET `/materials/{mid}` | 材料详情（解析/任务状态） | 归属 | F17 | 同上 | 已有 |
 | API-MAT-04 | GET `/materials/{mid}/content` | 鉴权下载原文/文件 | 归属 | F18 | 同上 | 已有 |
@@ -162,7 +162,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 
 | ID | 方法 路径 | 说明 | 权限 | 页面 | 来源 | 状态 |
 |---|---|---|---|---|---|---|
-| API-COMM-01 | GET `/properties/{pid}/communications` | 沟通列表 | 归属 | F22/F23 | 阶段五 §4.7 | 已有 |
+| API-COMM-01 | GET `/properties/{pid}/communications` | 沟通列表（分页 page/size） | 归属 | F22/F23 | 阶段五 §4.7 | 已有 |
 | API-COMM-02 | POST `/properties/{pid}/communications` | 新建沟通（自动入队提取） | 归属 | F22 | 同上 | 已有 |
 | API-COMM-03 | GET `/communications/{cid}` | 详情（当前版本＋历史＋附件＋条目） | 归属 | F23 | 同上 | 已有 |
 | API-COMM-04 | POST `/communications/{cid}/versions` | 修改/追加（生成新版本） | 归属 | F23 | 同上 | 已有 |
@@ -173,7 +173,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 
 | ID | 方法 路径 | 说明 | 权限 | 页面 | 来源 | 状态 |
 |---|---|---|---|---|---|---|
-| API-ISSUE-01 | GET `/properties/{pid}/issues` | 问题列表（按状态） | 归属 | F26 | 阶段五 §4.8 | 已有 |
+| API-ISSUE-01 | GET `/properties/{pid}/issues` | 问题列表（按状态；分页 page/size） | 归属 | F26 | 阶段五 §4.8 | 已有 |
 | API-ISSUE-02 | POST `/properties/{pid}/issues` | 创建问题 | 归属 | F26 | 同上 | 已有 |
 | API-ISSUE-03 | GET `/issues/{iid}` | 问题详情＋依据＋日志 | 归属 | F27 | 同上 | 已有 |
 | API-ISSUE-04 | PATCH `/issues/{iid}` | 更新状态。迁移见本节下段 | 归属 | F26/F27 | 同上 | 已有 |
@@ -213,7 +213,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 |---|---|---|---|---|---|---|
 | API-JOB-01 | GET `/jobs/{job_id}` | 任务状态 | 归属 | 各宿主页 | 阶段五 §4.11 | 已有 |
 | API-JOB-02 | GET `/jobs?target_type=&target_id=` | 目标相关任务 | 归属 | 各宿主页 | 同上 | 已有 |
-| API-ADM-01 | GET `/admin/overview` | 聚合计数。材料分 `pending` 与 `failed`（解析失败+提取失败），无正文 | admin | A01 | 阶段五 §4.11 + D-103 | 已有 |
+| API-ADM-01 | GET `/admin/overview` | 聚合计数。材料分 `pending` 与 `failed`（解析失败+提取失败），无正文；`pending` 只计 `parse_status='pending'`，不含 `stored` 图片 | admin | A01 | 阶段五 §4.11 + D-103 | 已有 |
 | API-ADM-02 | POST `/admin/demo/reset` | 重置演示数据 | admin | A03/A04 | 同上 | 已有 |
 | API-ADM-03 | GET `/admin/jobs` | 任务监控列表 | admin | A05 | 同上 | 已有 |
 | API-ADM-04 | GET `/admin/users` | 用户管理 | admin | A02 | D-103 | **不实现** |
@@ -307,13 +307,14 @@ POST /auth/logout → 204；服务端置 revoked_at
 |---|---|---|---|---|
 | `id` / `plan_id` | uuid | 是 | 否 | 材料属**计划** |
 | `origin` | enum | 是 | 否 | `upload`/`communication`/`viewing`/`contract`/`other` |
+| `material_type` | enum | 否 | 否 | `text`/`pdf`/`word`/`image`/`other`；后端始终返回，旧客户端可不依赖 |
 | `original_filename` | string | 是 | 否 | 仅展示，不落盘 |
 | `mime_type` | string | 是 | 否 | |
 | `byte_size` | int | 是 | 否 | ≤ 20MB |
-| `parse_status` | enum | 是 | 否 | `pending`/`parsed`/`parse_failed`/`extraction_failed` |
-| `parse_error` | string | 否 | 是 | |
+| `parse_status` | enum | 是 | 否 | `pending`/`parsed`/`parse_failed`/`extraction_failed`/`stored`；`stored` 表示图片等仅保存材料，不解析、不提取、无 AgentJob |
+| `parse_error` | string | 否 | 是 | `stored` 时为 `null`；图片不把“无需解析”写成错误 |
 | `is_deleted` | bool | 是 | 否 | 墓碑标记 |
-| `latest_job` | `JobDTO` | 否 | 是 | 最近一次提取任务 |
+| `latest_job` | `JobDTO` | 否 | 是 | 最近一次提取任务；`stored` 时为 `null` |
 | `created_at` | datetime | 是 | 否 | |
 
 ### 3.6 `ItemDTO`（三维状态分别暴露）
@@ -376,6 +377,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | `resulting_item_id` / `resulting_issue_id` | uuid | 处置后回指 |
 | `available_for_verification` | bool | 派生：`archived` 或以 `kept`+`commitment` |
 | `Viewing.id` / `property_id` / `viewed_at` | uuid/datetime | |
+| `Viewing.remark` | string/null | 看房记录备注；自由文本，不拆分为地点、参与人员、总体说明 |
 | `checklist` | `ChecklistItem[]` | `{id,text,source_type,source_ref,checked,note,order}`。`source_type`：`requirement` / `confirmed_item` / `pending_item` / `difference_item`。后两者同属第三类。不为此新增接口 |
 | `observations` | `{id,content,created_at}[]` | 只增不改 |
 | `Communication.id` / `property_id` | uuid | 单个房源 |
@@ -455,7 +457,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 ### 4.3 API-ITEM-04 `POST /items/{iid}/confirm`
 - Body：`{value?:{value_text?,value_number?,value_unit?}, version:int(必填)}`
 - 200：`ItemDTO`（`confirm_status=confirmed`，写基线＋`InformationHistory(confirmed)`）
-- 错误：`409 VERSION_CONFLICT`、`409 STATE_ILLEGAL`（非 `pending`/`recheck`）、`404 OVERREACH`
+- 错误：`409 VERSION_CONFLICT`、`409 STATE_ILLEGAL`（非 `pending`；`recheck` 只能走 API-ITEM-07 四出口）、`404 OVERREACH`
 - 校验：`value` 省略＝按候选原值确认；提供 `value`＝修改后确认（保留原始摘录）
 
 ### 4.4 API-ITEM-07 `POST /items/{iid}/recheck`（D-104）
@@ -477,11 +479,15 @@ POST /auth/logout → 204；服务端置 revoked_at
 - Content-Type：`multipart/form-data`（`file`）或 `application/json`（`content_text`）
 - 202：`{material: MaterialDTO, job: JobDTO|null}`；不可解析类型 `job=null`
 - 错误：`413 PAYLOAD_TOO_LARGE`、`415 UNSUPPORTED_FORMAT`，正文均为统一错误结构；`404 OVERREACH`
-- 校验：材料写入**计划**；可解析文本材料自动入队 `extract_material`；图片只存不解析
+- 校验：材料写入**计划**；可解析文本材料自动入队 `extract_material`；图片只存不解析，返回 `parse_status=stored`、`job=null`、`parse_error=null`，不产生 AgentJob；对图片调用 API-MAT-07 返回 `409 STATE_ILLEGAL`
 
 ### 4.7 API-MAT-05 `GET /materials/{mid}/impact`
 - 200：`{material_id, links:[{target_type,target_id,label}], affected_items:{will_clear:int, will_keep:int}, will_clear_assertions:int}`
-- 用途：F19 删除前告知“未确认候选值将被清除”
+- required：`material_id`、`links`、`affected_items`、`will_clear_assertions`；`links` 无数据返回空数组，计数无数据返回 0。
+- `label` 可空：property 目标可返回名称；其他目标可为 `null`，前端按 `target_type + target_id` 降级展示。不得由前端推断删除影响。
+- 404：材料不存在或不属于当前用户返回 404（不暴露存在性）。
+- 用途：F19 删除前告知“未确认候选值将被清除”；墓碑材料仍可查询，但 links/计数可能为空/0。
+- 不在本接口返回逐项信息项/断言明细；F-08 若要求逐项明细，另行扩展，不与本契约最小字段捆绑。
 
 ### 4.8 API-VER-02 `POST /properties/{pid}/verifications`
 - Header：`Idempotency-Key` **必填**
@@ -525,6 +531,23 @@ POST /auth/logout → 204；服务端置 revoked_at
 - 语义：手动录入与 Agent 候选共用同一信息项对象，同样必须经用户确认才具正式效力（D-93）；本接口不改变该规则。
 
 ---
+
+### 4.12 API-REQ-03 `PATCH /requirements/{rid}`（结构化字段，D-108）
+
+- Body 可写字段：`name`、`content`、`kind`、`importance`、`status`，以及 `dimension`、`unit`、`operator`、`value_number`、`value_text`、`item_code`。
+- `dimension` 传入时不可为 `null`，长度 1–32；`unit` ≤16；`operator` ≤8；`value_text` ≤2000；`value_number` 为数值（按 4 位小数量化）；`item_code` ≤64。
+- `unit`/`operator`/`value_text`/`value_number`/`item_code`/`content`/`importance` 可显式传 `null` 清空；`name`/`dimension`/`kind`/`status` 不可显式传 `null`。
+- 需求模型没有 `value_bool` 列，本接口不引入该字段。
+- 空 PATCH `{}` 不覆盖已存值；`status=shelved→active` 仍返回 409；已删除需求 PATCH 返回 409。
+- 错误：`404 OVERREACH`、`422 VALIDATION_FAILED`、`409 STATE_ILLEGAL`。
+
+### 4.13 API-VIEW-04 `PATCH /viewings/{vid}`（清单整份替换，D-109）
+
+- Body：`{remark?: string|null, checklist?: ChecklistItem[]}`；`checklist` 为完整数组，服务端整体替换。
+- 数组内省略的旧项视为删除；省略 `checklist` 字段表示清单不变；空数组清空清单。
+- `ChecklistItem`：`id`（已有项保留原 ID；新项由客户端生成 UUID）、`text`、`source_type`（`requirement`/`confirmed_item`/`pending_item`/`difference_item`）、`source_ref?`、`checked`、`note?`、`order`。
+- 服务端不按数组重排 `order`，不做局部合并；前端应提交完整、已归一化的数组。
+- 错误：`404 OVERREACH`、`422 VALIDATION_FAILED`（清单结构非法/`checklist:null`）。
 
 ## 5. 完整示例
 
@@ -643,7 +666,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | 表/字段来源 | 全部 DTO 字段均可映射到阶段四 29 表；派生存（`*_count`、`has_open_difference`、`source_status` 聚合、`stale`）不落库 |
 | 三维状态 | `confirm_status`、`has_open_difference`、`source_status` **分别返回**，未合并为单枚举（符合 D-94） |
 | 十项固定 | `verification_items` 恒 10 行，`item_code` 用固定十值，接口不提供增删项 |
-| 材料归属 | 上传路径挂 `properties/{pid}` 仅为鉴权便捷，落库 `plan_id`，符合 D-98 |
+| 材料归属 | 上传路径挂 `properties/{pid}`，服务端自动建立指向该房源的 property 引用并落库 `plan_id`，符合 D-98 与 D-107；前端不得对同一房源重复 MAT-09 |
 | 墓碑 | `is_deleted=true` 后 `content` 返回 404；`impact` 仍可查（保留元数据） |
 | 快照不可变 | `ResultDTO.rows` 只读；`PATCH` 不存在 |
 | 未落库字段 | 无 |

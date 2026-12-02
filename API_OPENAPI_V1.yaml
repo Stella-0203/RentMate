@@ -193,11 +193,12 @@ components:
         id: { type: string, format: uuid }
         plan_id: { type: string, format: uuid }
         origin: { type: string, enum: [upload, communication, viewing, contract, other] }
+        material_type: { type: string, enum: [text, pdf, word, image, other], description: "后端始终返回；旧客户端可不依赖" }
         original_filename: { type: string }
         mime_type: { type: string }
         byte_size: { type: integer }
-        parse_status: { type: string, enum: [pending, parsed, parse_failed, extraction_failed] }
-        parse_error: { type: [string, "null"] }
+        parse_status: { type: string, enum: [pending, parsed, parse_failed, extraction_failed, stored], description: "stored=图片等仅保存材料，不解析、不提取、无 AgentJob" }
+        parse_error: { type: [string, "null"], description: "stored 时为 null" }
         is_deleted: { type: boolean }
         latest_job: { oneOf: [{ $ref: '#/components/schemas/Job' }, { type: "null" }] }
         created_at: { type: string, format: date-time }
@@ -387,7 +388,7 @@ components:
 
     Issue:
       type: object
-      required: [id, property_id, title, status, created_at]
+      required: [id, property_id, title, status]
       properties:
         id: { type: string, format: uuid }
         property_id: { type: string, format: uuid }
@@ -407,7 +408,7 @@ components:
           items:
             type: object
             properties:
-              id: { type: string, format: uuid }
+              id: { type: integer, format: int64 }
               content: { type: string }
               created_at: { type: string, format: date-time }
 
@@ -556,7 +557,7 @@ components:
         properties: { type: integer }
         materials:
           type: object
-          description: "D-103：待处理数与失败数，不含正文。failed = parse_failed + extraction_failed"
+          description: "D-103：待处理数与失败数，不含正文。pending 仅计 parse_status='pending'，不含 stored 图片；failed = parse_failed + extraction_failed"
           required: [pending, failed]
           properties:
             pending: { type: integer }
@@ -696,6 +697,14 @@ paths:
     get:
       tags: [requirements]
       summary: 需求列表
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+        - name: status
+          in: query
+          required: false
+          description: 仅 active/shelved；不传返回所有未删除需求；deleted 不可见
+          schema: { type: string, enum: [active, shelved] }
       responses:
         '200':
           description: OK
@@ -749,15 +758,23 @@ paths:
                 kind: { type: string, enum: [hard, preference] }
                 importance: { type: [integer, "null"] }
                 status: { type: string, enum: [active, shelved], description: "shelved→active 返回 409 STATE_ILLEGAL" }
+                dimension: { type: string, minLength: 1, maxLength: 32, description: "传入时不可为 null" }
+                unit: { type: [string, "null"], maxLength: 16 }
+                operator: { type: [string, "null"], maxLength: 8 }
+                value_number: { type: [number, "null"], description: "按 4 位小数量化；与 value_text 独立字段" }
+                value_text: { type: [string, "null"], maxLength: 2000 }
+                item_code: { type: [string, "null"], maxLength: 64 }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Requirement' } } } }
         '409': { $ref: '#/components/responses/Conflict' }
     delete:
       tags: [requirements]
       summary: 软删除
+      description: 首次删除 204；重复删除返回 409 STATE_ILLEGAL；已删除需求再 PATCH 也返回 409 STATE_ILLEGAL；不存在或越权返回 404。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '204': { description: 已删除 }
+        '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
 
   /plans/{plan_id}/properties:
@@ -766,6 +783,9 @@ paths:
     get:
       tags: [properties]
       summary: 房源列表
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
       responses:
         '200':
           description: OK
@@ -835,6 +855,9 @@ paths:
     get:
       tags: [materials]
       summary: 引用到该房源的材料
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
       responses:
         '200':
           description: OK
@@ -846,7 +869,8 @@ paths:
                   - { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Material' } } } }
     post:
       tags: [materials]
-      summary: 上传／粘贴材料（自动入队提取）
+      summary: 上传／粘贴材料（自动入队提取；自动建立 property 引用）
+      description: 上传路径的 pid 同时作为 property 引用目标；服务端在同一事务中建立 property link，材料仍归属计划。前端不得对同一房源重复调用 MAT-09。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
@@ -917,22 +941,26 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [material_id, links, affected_items, will_clear_assertions]
                 properties:
                   material_id: { type: string, format: uuid }
                   links:
                     type: array
                     items:
                       type: object
+                      required: [target_type, target_id]
                       properties:
                         target_type: { type: string }
                         target_id: { type: string, format: uuid }
-                        label: { type: [string, "null"] }
+                        label: { type: [string, "null"], description: "property 可返回名称；其他目标可为 null" }
                   affected_items:
                     type: object
+                    required: [will_clear, will_keep]
                     properties:
                       will_clear: { type: integer }
                       will_keep: { type: integer }
                   will_clear_assertions: { type: integer }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /materials/{mid}/extract:
     parameters:
@@ -940,6 +968,7 @@ paths:
     post:
       tags: [materials]
       summary: 手动重新提取
+      description: 仅对已解析的非图片材料有效；图片（parse_status=stored）返回 409 STATE_ILLEGAL，不创建 AgentJob。
       parameters:
         - { $ref: '#/components/parameters/CsrfToken' }
         - { $ref: '#/components/parameters/IdempotencyKey' }
@@ -965,6 +994,7 @@ paths:
                   job_id: { type: string, format: uuid }
                   replayed: { type: boolean }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
 
   /materials/{mid}/claims:
     parameters:
@@ -1119,6 +1149,7 @@ paths:
     post:
       tags: [items]
       summary: 确认／修改后确认
+      description: 仅 pending 可确认；recheck 必须使用 /items/{iid}/recheck 的四出口（D-104），普通 confirm 返回 409 STATE_ILLEGAL。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
@@ -1350,7 +1381,8 @@ paths:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Viewing' } } } }
     patch:
       tags: [viewings]
-      summary: 更新备注与清单
+      summary: 更新备注与清单（整份替换）
+      description: checklist 为完整数组，服务端整体替换；数组内省略的旧项视为删除；省略 checklist 字段表示不改；空数组清空。每项需 id/text/source_type/checked/order，新项 id 由客户端生成；服务端不按数组重排 order，不做局部合并。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         content:
@@ -1437,15 +1469,18 @@ paths:
     get:
       tags: [communications]
       summary: 沟通列表
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  items: { type: array, items: { $ref: '#/components/schemas/Communication' } }
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Communication' } } } }
     post:
       tags: [communications]
       summary: 新建沟通（自动入队提取）
@@ -1547,15 +1582,17 @@ paths:
       summary: 问题列表（按状态）
       parameters:
         - { name: status, in: query, schema: { type: string, enum: [tracking, resolved, closed_unresolved] } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  items: { type: array, items: { $ref: '#/components/schemas/Issue' } }
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Issue' } } } }
     post:
       tags: [issues]
       summary: 创建问题

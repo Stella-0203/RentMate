@@ -69,7 +69,7 @@
 | 接口 | 签名 | 事务 | 说明 |
 |---|---|---|---|
 | PlanService.create/update/get/list | 标准用例 | tx | `list(user_id)`；演示标记过滤 |
-| RequirementService.add/update/shelve/delete | (plan_id, …) | tx | delete=软删除；shelve 不参与新比较/清单 |
+| RequirementService.add/update/shelve/delete | (plan_id, …) | tx | delete=软删除；shelve 不参与新比较/清单；PATCH 可写结构化字段见 API 契约 §4.12（D-108） |
 | RequirementQuery.forChecklist / forComparison | (property_id / plan_id) → 需求视图 | 只读 | 供 viewing/comparison 读取 |
 
 ### 3.3 property
@@ -81,7 +81,7 @@
 ### 3.4 archive（核心）
 | 接口 | 签名 | 事务 | 说明 |
 |---|---|---|---|
-| MaterialService.upload | (property_id, file/text, meta) → MaterialDTO | tx | 存 StoragePort；文本材料自动入队 extract_material（enqueue_key=hash(task,target,target_id)） |
+| MaterialService.upload | (property_id, file/text, meta) → MaterialDTO | tx | 存 StoragePort；自动建立指向该 property_id 的 property 引用（D-107）；文本材料自动入队 extract_material（enqueue_key=hash(task,target,target_id)） |
 | MaterialService.get / list / content | → MaterialDTO（含 parse_status） | 只读 | content 走鉴权下载 |
 | MaterialService.delete | (material_id) | tx | **墓碑＋解链＋断言 deleted＋入队 cleanup_material_file**（§阶段四 §3.4.1）；幂等 |
 | MaterialLinkService.link / unlink | (material_id, target_type, target_id) | tx | 校验目标存在且同计划 |
@@ -99,7 +99,7 @@
 | 接口 | 签名 | 事务 | 说明 |
 |---|---|---|---|
 | ViewingService.create | (property_id, viewed_at, …, checklist?) → ViewingDTO | tx | 清单缺省由服务生成（待确认项＋差异项＋硬性需求），可编辑 |
-| ViewingService.updateChecklist / addObservation | (viewing_id, …) | tx | 记录不可覆盖；观察只增 |
+| ViewingService.updateChecklist / addObservation | (viewing_id, …) | tx | 清单整份替换（D-109）；记录不可覆盖；观察只增 |
 | ViewingService.requestOrganize | (viewing_id) → job_id | tx＋入队 | 手动触发；enqueue_key=Idempotency-Key 或 hash(task,record_id,updated_at) |
 
 ### 3.6 communication
@@ -360,6 +360,8 @@ POST /issues {title,links?} → PATCH status → POST /issues/{id}/logs
 ```
 
 Worker 与业务边界：Worker 只调度＋调用应用服务回调；不直写业务表。AgentGateway 只实现 `LlmPort`，不依赖 DB。
+
+**Sprint 1 约束（2026-11-28）**：上面的方法名即为内部接口冻结文本，不另建第二套签名。核对只调用 `ItemQuery.effectiveValues` 与资格派生，不调用 `ArchiveCommand` 写入。材料上传的同步解析、`parse_failed` 与 `extraction_failed` 的区分见开发任务说明 §10.5。`ComparisonService.markStale` 不再作为实现入口；过期仍按本节上文 A3 在读取时派生。
 
 ---
 

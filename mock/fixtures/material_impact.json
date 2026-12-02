@@ -1,5 +1,5 @@
 {
-  "_scenario": "删除前影响预览。引用目标使用阶段四的六种类型",
+  "_scenario": "删除前影响预览。property 有名称；其他目标 label 可为 null；will_clear/will_keep 为信息项数，will_clear_assertions 为断言数",
   "material_id": "40000000-0000-4000-8000-000000000001",
   "links": [
     {
@@ -10,9 +10,9 @@
     {
       "target_type": "communication",
       "target_id": "80000000-0000-4000-8000-000000000001",
-      "label": "2026-11-25 与中介沟通"
+      "label": null
     }
   ],
   "affected_items": { "will_clear": 2, "will_keep": 3 },
-  "will_clear_assertions": 2
+  "will_clear_assertions": 5
 }

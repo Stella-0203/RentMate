@@ -32,6 +32,7 @@
           "id": "40000000-0000-4000-8000-000000000001",
           "plan_id": "9f8e7d6c-0000-4000-8000-000000000001",
           "origin": "communication",
+          "material_type": "text",
           "original_filename": "中介聊天截图.txt",
           "mime_type": "text/plain",
           "byte_size": 2048,
@@ -43,5 +44,8 @@
         }
       ]
     }
-  ]
+  ],
+  "page": 1,
+  "size": 20,
+  "total": 1
 }

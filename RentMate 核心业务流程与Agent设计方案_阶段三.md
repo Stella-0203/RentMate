@@ -91,6 +91,7 @@ flowchart TB
 - **确认点**：无（上传即保存；解析失败提示手动录入）。
 - **正常结束**：材料可用，提取任务排队。
 - **异常**：格式不支持→仅保存不建任务；文件超限→拒绝并提示上限；存储失败→整体回滚并提示重试。
+- **Sprint 1 执行注记（2026-11-28，不删除上一条历史表述）**：不支持的格式以契约 §1.5 与 TC-MAT-02 为准，返回 `415`，不保存原件，不创建 Material。PDF/Word 解析由材料模块同步完成，不新增 Worker 解析任务；只有解析成功才入队 `extract_material`。解析失败或超时保留原件和 Material，并标 `parse_failed`。细则见 `docs/development/01_模块开发与团队分工.md` §10.5。
 - **材料删除补充流程**：用户删除材料→DB 事务内：置墓碑（`deleted_at/content_deleted_at`）、清空 `content_text/parsed_text/storage_key`（先将 `storage_key` 固化进清理任务 payload）、解除全部活跃 MaterialLink、来源断言置 deleted/摘录清空、**入队 `cleanup_material_file` 清理任务**→提交后由 Worker 删除物理文件（文件不存在视为成功；失败按任务重试，最终 needs_manual＋告警）。目标存在性检查按任务类型分支：清理任务允许目标已墓碑（阶段二 §6.5.8）。
 
 ### S3 候选信息提取与确认入档
@@ -299,7 +300,7 @@ P0 所有任务**不调用工具**（单轮结构化抽取），因此模型验�
 | 证据要求 | excerpt 必须在材料文本规范化后可定位；无定位的候选拒收 |
 | 校验 | L1 Schema→L2 定位→L3 目录/归属/数值关系核实（程序覆盖模型建议）→去重键 |
 | 确认 | 待确认信息项，用户逐条处置 |
-| 失败 | 重试 3 次→failed；不可解析→needs_manual＋手动录入 |
+| 失败 | 重试 3 次→failed；不可解析→needs_manual＋手动录入。2026-11-28 起，模型重试耗尽以 `03` TC-EXT-02 为准：任务为 `failed`，材料为 `extraction_failed`，不写成需人工，且不删除已解析文本。`needs_manual` 只留给清理连续失败。解析失败仍是材料的 `parse_failed`，不建提取任务 |
 | 交接 | 候选由 `archive` 持久化；对齐/冲突进入 S4 |
 
 ### 5.2 extract_commitments（沟通承诺提取）

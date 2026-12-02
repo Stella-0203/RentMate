@@ -249,7 +249,7 @@
 | mime_type | varchar(120) | Y | — | — |
 | byte_size | bigint | Y | — | ≥0 |
 | checksum_sha256 | char(64) | Y | — | 去重/校验 |
-| parse_status | varchar(16) | N | 'pending' | `pending`/`parsed`/`parse_failed`/`extraction_failed` |
+| parse_status | varchar(32) | N | 'pending' | `pending`/`parsed`/`parse_failed`/`extraction_failed`/`stored`；`stored`=图片等仅保存、不解析、不提取 |
 | parse_error | text | Y | — | — |
 | uploaded_by | uuid | N | — | FK users，RESTRICT |
 | deleted_at | timestamptz | Y | — | 墓碑时间 |
@@ -428,9 +428,7 @@
 | id | uuid | N | gen_random_uuid() | PK |
 | property_id | uuid | N | — | FK properties，RESTRICT |
 | viewed_at | timestamptz | N | — | — |
-| location_note | varchar(200) | Y | — | — |
-| participants | text | Y | — | — |
-| general_note | text | Y | — | — |
+| remark | text | Y | — | 看房备注；自由文本，不拆分地点/参与人员/总体说明 |
 | checklist | jsonb | N | '[]' | 清单项数组：id/text/source_type/source_ref/checked/note/order |
 | checklist_generated_at | timestamptz | Y | — | 生成时点 |
 | created_at / updated_at | timestamptz | N | now() | — |
@@ -460,13 +458,12 @@
 | id | uuid | N | gen_random_uuid() | PK |
 | property_id | uuid | N | — | FK properties，RESTRICT |
 | occurred_at | timestamptz | N | — | — |
-| counterpart_name | varchar(120) | Y | — | — |
-| counterpart_role | varchar(40) | Y | — | 房东/中介/其他 |
-| channel | varchar(16) | N | — | `wechat`/`phone`/`offline`/`other` |
+| counterparty | varchar(120) | Y | — | 沟通对象，自由文本 |
+| channel | varchar(16) | Y | — | `wechat`/`phone`/`offline`/`other` |
 | current_version_no | int | N | 1 | 当前版本号 |
 | created_at / updated_at | timestamptz | N | now() | — |
 
-约束/索引：`CHECK channel IN (...)`；`INDEX (property_id,occurred_at DESC)`。
+约束/索引：`CHECK (channel IS NULL OR channel IN (...))`；`INDEX (property_id,occurred_at DESC)`。
 
 #### 3.6.2 `communication_versions`
 用途：沟通历史版本；不可变；断言指向提取时版本。
@@ -538,7 +535,6 @@
 | title | varchar(200) | N | — | — |
 | description | text | Y | — | — |
 | status | varchar(24) | N | 'tracking' | `tracking`/`resolved`/`closed_unresolved` |
-| priority | varchar(8) | Y | — | `high`/`medium`/`low` |
 | origin | varchar(24) | N | — | `manual`/`viewing`/`verification`/`claim` |
 | created_by | uuid | N | — | FK users |
 | resolved_at | timestamptz | Y | — | — |
@@ -546,7 +542,7 @@
 | created_at / updated_at | timestamptz | N | now() | — |
 
 约束/索引：
-- `CHECK status IN (...)`、`priority IN (...)`、`origin IN (...)`。
+- `CHECK status IN (...)`、`origin IN (...)`。
 - `CHECK ((status='resolved') = (resolved_at IS NOT NULL))`；`CHECK ((status='closed_unresolved') = (closed_at IS NOT NULL))`；`tracking` 两者皆空。
 - `INDEX (property_id,status)`、`(property_id,created_at DESC)`。
 

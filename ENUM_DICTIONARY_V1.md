@@ -36,9 +36,10 @@
 | 枚举 | 码值 | 中文文案 | 说明 |
 |---|---|---|---|
 | `material.parse_status` | `pending` | 待处理 | 技术状态，与确认状态三层分离（D-3） |
-| | `parsed` | 已解析 | |
+| | `parsed` | 已解析 | 有可解析文本；可进入提取 |
 | | `parse_failed` | 解析失败 | 原件保留，可手动录入 |
 | | `extraction_failed` | 提取失败 | 阶段四 §3.4.1 的存储码 |
+| | `stored` | 已保存（无需解析） | 图片等仅保存材料：不产生 AgentJob、不进入提取、不要求 `parsed_text`；不是 `pending`，也不是 `parsed` |
 | `material.origin` | `upload` | 用户上传 | |
 | | `communication` | 沟通附件 | |
 | | `viewing` | 看房附件 | |
