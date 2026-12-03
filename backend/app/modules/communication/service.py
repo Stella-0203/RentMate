@@ -80,8 +80,8 @@ PayloadBuilder = Callable[[CommunicationVersion], Mapping[str, Any]]
 
 
 def _default_payload(version: CommunicationVersion) -> Mapping[str, Any]:
-    """TODO(M11): replace with the contract's payload once C15 is decided."""
-    return {"version_id": str(version.id), "content": version.content}
+    """The job carries the immutable version id, not a second copy of the text."""
+    return {"communication_version_id": str(version.id)}
 
 
 def _enqueue(

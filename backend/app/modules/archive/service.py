@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.settings import Settings
-from app.modules.agent.jobs import enqueue
+from app.modules.agent.jobs import enqueue, load_job_payload
 from app.modules.archive.files import UploadRejected, check_upload, storage_name
 from app.modules.archive.items_service import apply_material_deletion, assess_material_deletion
 from app.modules.archive.models import Material, MaterialLink
@@ -96,7 +96,7 @@ def upload_file(
     _link_property(db, material.id, property_id, user.id)
     if material_type == "image":
         return material, None
-    return _finish_parse(db, user, material, material_type, data)
+    return _finish_parse(db, user, material, material_type, data, property_id)
 
 
 def upload_text(
@@ -130,7 +130,7 @@ def upload_text(
         ),
     )
     _link_property(db, material.id, property_id, user.id)
-    job = _enqueue_extract(db, user, material.id)
+    job = _enqueue_extract(db, user, material.id, property_id)
     return material, job
 
 
@@ -344,6 +344,7 @@ def reextract(
     user: CurrentUser,
     material_id: uuid.UUID,
     idempotency_key: str,
+    property_id: uuid.UUID | None = None,
 ) -> tuple[uuid.UUID, bool]:
     key = idempotency_key.strip()
     if not key or len(key) > 200:
@@ -353,6 +354,12 @@ def reextract(
         raise AppError("STATE_ILLEGAL", IMAGE_STATUS_TEXT)
     if material.deleted_at is not None or material.parse_status != "parsed":
         raise AppError("STATE_ILLEGAL", "材料尚未解析成功")
+    active = [
+        link.target_id
+        for link in list_active_links(db, material.id)
+        if link.target_type == "property"
+    ]
+    selected = _selected_property(db, user, material, active, property_id)
     result = enqueue(
         db,
         task_type="extract_material",
@@ -360,9 +367,57 @@ def reextract(
         target_id=material.id,
         user_id=user.id,
         enqueue_key=key,
-        payload={"material_id": str(material.id)},
+        payload={"material_id": str(material.id), "property_id": str(selected)},
     )
+    if result.replayed:
+        previous = load_job_payload(db, result.id)
+        previous_property = previous.get("property_id")
+        if previous_property is not None and previous_property != str(selected):
+            raise AppError(
+                "VALIDATION_FAILED",
+                "请求参数不正确",
+                details=[{"field": "property_id", "issue": "mismatch"}],
+            )
+        if previous_property is None and len(active) > 1:
+            raise AppError(
+                "VALIDATION_FAILED",
+                "请求参数不正确",
+                details=[{"field": "property_id", "issue": "required"}],
+            )
     return result.id, result.replayed
+
+
+def _selected_property(
+    db: Session,
+    user: CurrentUser,
+    material: Material,
+    active: list[uuid.UUID],
+    property_id: uuid.UUID | None,
+) -> uuid.UUID:
+    if property_id is None:
+        if len(active) == 1:
+            return active[0]
+        if not active:
+            raise AppError(
+                "VALIDATION_FAILED",
+                "请求参数不正确",
+                details=[{"field": "property_id", "issue": "property_link_required"}],
+            )
+        raise AppError(
+            "VALIDATION_FAILED",
+            "请求参数不正确",
+            details=[{"field": "property_id", "issue": "required"}],
+        )
+    found = property_record(db, property_id)
+    if found is None or found[1] != material.plan_id or found[2] != user.id:
+        raise AppError("OVERREACH", _MISSING)
+    if property_id not in active:
+        raise AppError(
+            "VALIDATION_FAILED",
+            "请求参数不正确",
+            details=[{"field": "property_id", "issue": "not_linked"}],
+        )
+    return property_id
 
 
 def latest_job(db: Session, material_id: uuid.UUID, *, replayed: bool = False) -> JobDTO | None:
@@ -386,6 +441,7 @@ def _finish_parse(
     material: Material,
     material_type: str,
     data: bytes,
+    property_id: uuid.UUID,
 ) -> tuple[Material, JobDTO | None]:
     outcome = parse_text(material_type, data)
     now = _now()
@@ -398,7 +454,7 @@ def _finish_parse(
             parse_error=None,
             updated_at=now,
         )
-        return material, _enqueue_extract(db, user, material.id)
+        return material, _enqueue_extract(db, user, material.id, property_id)
     save_parse_result(
         db,
         material,
@@ -410,7 +466,12 @@ def _finish_parse(
     return material, None
 
 
-def _enqueue_extract(db: Session, user: CurrentUser, material_id: uuid.UUID) -> JobDTO:
+def _enqueue_extract(
+    db: Session,
+    user: CurrentUser,
+    material_id: uuid.UUID,
+    property_id: uuid.UUID,
+) -> JobDTO:
     result = enqueue(
         db,
         task_type="extract_material",
@@ -418,7 +479,7 @@ def _enqueue_extract(db: Session, user: CurrentUser, material_id: uuid.UUID) -> 
         target_id=material_id,
         user_id=user.id,
         enqueue_key=_extract_enqueue_key(material_id),
-        payload={"material_id": str(material_id)},
+        payload={"material_id": str(material_id), "property_id": str(property_id)},
     )
     row = latest_extract_job(db, material_id)
     if row is None:

@@ -1,7 +1,8 @@
 """extract_commitments handler. The communication source and model are injected.
 
-This module does not commit. The success callback writes only agent_jobs.result_json.
-Field names on the fake source belong to this test double, not to an M06 contract.
+This module does not commit. Production uses M06CommunicationSource; the fake
+source remains test-only. Field names on the fake source belong to that test
+double, not to an M06 contract.
 """
 
 import uuid
@@ -9,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.modules.agent.execution import HandlerResult
 from app.modules.agent.gateway import AgentGateway
@@ -18,6 +19,12 @@ from app.modules.agent.llm import AgentContext
 from app.modules.agent.models import AgentJob
 from app.modules.agent.prompting import compose_context_text
 from app.modules.agent.schemas import Claims
+from app.domain.constants import FORMAL_ITEM_CATALOG
+from app.modules.archive.items_service import effective_values
+from app.modules.communication.queries import CommunicationQuery
+from app.modules.identity.models import User
+from app.modules.identity.schemas import CurrentUser
+from app.shared.errors import AppError
 
 _TARGET_INVALID = "target invalid"
 _VERSION_KEY = "communication_version_id"
@@ -49,19 +56,83 @@ class CommunicationVersionContext:
 
 
 class CommunicationSource(Protocol):
-    """Read one communication version. Missing versions return None."""
+    """Read one communication version for a user. Missing/foreign versions return None."""
 
-    def load(self, version_id: uuid.UUID) -> CommunicationVersionContext | None: ...
+    def load(
+        self,
+        user_id: uuid.UUID,
+        version_id: uuid.UUID,
+    ) -> CommunicationVersionContext | None: ...
 
 
 class FakeCommunicationSource:
-    """In-memory communication versions. This is not an M06 service."""
+    """In-memory communication versions. Test-only; not a production source."""
 
     def __init__(self, versions: Mapping[uuid.UUID, CommunicationVersionContext]) -> None:
         self._versions = dict(versions)
 
-    def load(self, version_id: uuid.UUID) -> CommunicationVersionContext | None:
+    def load(
+        self,
+        _user_id: uuid.UUID,
+        version_id: uuid.UUID,
+    ) -> CommunicationVersionContext | None:
         return self._versions.get(version_id)
+
+
+class M06CommunicationSource:
+    """Production source backed by M06's ownership-checked version query."""
+
+    def __init__(self, factory: sessionmaker[Session]) -> None:
+        self._factory = factory
+
+    def load(
+        self,
+        user_id: uuid.UUID,
+        version_id: uuid.UUID,
+    ) -> CommunicationVersionContext | None:
+        session = self._factory()
+        try:
+            view = CommunicationQuery.get_version(session, user_id, version_id)
+            user_row = session.get(User, user_id)
+            if user_row is None:
+                session.rollback()
+                return None
+            user = CurrentUser(
+                id=user_row.id,
+                email=user_row.email,
+                display_name=user_row.display_name,
+                role=user_row.role,
+                created_at=user_row.created_at,
+            )
+            summaries = tuple(
+                CommunicationValueSummary(item.name, _value_summary(item))
+                for item in effective_values(session, user, [view.property_id])
+            )
+            session.rollback()
+            return CommunicationVersionContext(view.content, (), summaries)
+        except AppError:
+            session.rollback()
+            return None
+        finally:
+            session.close()
+
+
+def _value_summary(item: object) -> str:
+    if getattr(item, "value_text", None) is not None:
+        value = str(item.value_text)
+    elif getattr(item, "value_number", None) is not None:
+        value = str(item.value_number)
+    elif getattr(item, "value_bool", None) is not None:
+        value = "是" if item.value_bool else "否"
+    else:
+        value = "无值"
+    parts = [value]
+    if getattr(item, "value_unit", None):
+        parts.append(str(item.value_unit))
+    if getattr(item, "condition_label", None):
+        parts.append(f"（{item.condition_label}）")
+    parts.append(f"status={item.confirm_status}")
+    return " ".join(parts)
 
 
 def make_extract_commitments_handler(source: CommunicationSource, gateway: AgentGateway):
@@ -76,7 +147,7 @@ def make_extract_commitments_handler(source: CommunicationSource, gateway: Agent
         version_id = _agreed_version_id(job, payload)
         if version_id is None:
             return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
-        loaded = source.load(version_id)
+        loaded = source.load(job.user_id, version_id)
         if loaded is None:
             return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
         evidence = loaded.version_text
@@ -95,9 +166,23 @@ def make_extract_commitments_handler(source: CommunicationSource, gateway: Agent
         if not result.ok or not isinstance(result.output, Claims):
             code = result.failure or "server_error"
             return HandlerResult(action="failure", error_code=code, last_error=code)
-        return HandlerResult(action="success", output=result.output, evidence_text=evidence)
+        return HandlerResult(
+            action="success",
+            output=_without_observation_sources(result.output),
+            evidence_text=evidence,
+        )
 
     return handle
+
+
+def _without_observation_sources(claims: Claims) -> Claims:
+    """Communication claims never carry a viewing observation id."""
+    return Claims(
+        claims=[
+            claim.model_copy(update={"source_observation_id": None})
+            for claim in claims.claims
+        ]
+    )
 
 
 def save_commitment_result(db: Session, job: ClaimedJob, output: object) -> None:
@@ -137,6 +222,19 @@ def _caller_text(loaded: CommunicationVersionContext) -> str:
     lines = ["沟通版本全文", loaded.version_text, "来源定位"]
     for item in loaded.locators:
         lines.append(f"label={item.label} detail={item.detail}")
+    lines.append("正式事项目录")
+    for item in FORMAL_ITEM_CATALOG:
+        lines.append(
+            " ".join(
+                (
+                    f"item_code={item.item_code}",
+                    f"name={item.name}",
+                    f"category={item.category}",
+                    f"nature={item.nature}",
+                    f"value_type={item.value_type}",
+                )
+            )
+        )
     lines.append("物业现有值")
     for item in loaded.value_summaries:
         lines.append(f"name={item.name} summary={item.summary}")

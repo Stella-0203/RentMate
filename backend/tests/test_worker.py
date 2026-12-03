@@ -95,7 +95,12 @@ def test_worker_registers_extract_handler_when_model_is_configured() -> None:
 
     assert isinstance(model, DeepSeekCompletion)
     assert register_agent_handlers(None, settings, model) is True  # type: ignore[arg-type]
-    assert set(registered_task_types()) == {"cleanup_material_file", "extract_material"}
+    assert set(registered_task_types()) == {
+        "cleanup_material_file",
+        "extract_material",
+        "extract_commitments",
+        "organize_observation",
+    }
 
 
 def test_worker_round_runs_cleanup_and_extract_separately(
@@ -109,12 +114,23 @@ def test_worker_round_runs_cleanup_and_extract_separately(
     def fake_extract(*args: object, **kwargs: object) -> None:
         calls.append(("extract", None))
 
+    def fake_claim(*args: object, **kwargs: object) -> None:
+        calls.append(("claim", kwargs.get("callback")))
+
     monkeypatch.setattr("app.worker_main.run_iteration", fake_cleanup)
     monkeypatch.setattr("app.worker_main.run_extract_iteration", fake_extract)
+    monkeypatch.setattr("app.worker_main.run_claim_iteration", fake_claim)
 
-    run_worker_round(None, "worker-test", datetime.now(timezone.utc))  # type: ignore[arg-type]
+    callback = object()
+    run_worker_round(
+        None,  # type: ignore[arg-type]
+        "worker-test",
+        datetime.now(timezone.utc),
+        claim_callback=callback,  # type: ignore[arg-type]
+    )
 
     assert calls == [
         ("cleanup", ("cleanup_material_file",)),
         ("extract", None),
+        ("claim", callback),
     ]

@@ -6,7 +6,7 @@ model, read materials, or touch the database.
 
 from pathlib import Path
 
-PROMPT_VERSION = "agent4.1"
+PROMPT_VERSION = "agent4.2"
 
 _CALLER_HEADING = "【调用方输入】"
 

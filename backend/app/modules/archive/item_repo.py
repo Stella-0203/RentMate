@@ -156,6 +156,12 @@ def assertion_by_dedupe(db: Session, dedupe_key: str) -> SourceAssertion | None:
     return db.scalar(select(SourceAssertion).where(SourceAssertion.dedupe_key == dedupe_key))
 
 
+def assertion_by_origin_claim(db: Session, claim_id: uuid.UUID) -> SourceAssertion | None:
+    return db.scalar(
+        select(SourceAssertion).where(SourceAssertion.origin_claim_id == claim_id)
+    )
+
+
 def link_for(db: Session, difference_id: uuid.UUID, assertion_id: uuid.UUID) -> DifferenceRecordAssertion | None:
     return db.scalar(
         select(DifferenceRecordAssertion).where(

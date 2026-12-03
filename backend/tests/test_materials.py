@@ -149,6 +149,7 @@ def test_text_upload_enqueues_extract_and_failed_parse_keeps_the_file(
         assert stored is not None
         jobs = _jobs(session, material_id, "extract_material")
         assert len(jobs) == 1
+        assert jobs[0]["payload"]["property_id"] == str(property_id)
 
     def arm(key: str) -> None:
         del key
@@ -315,6 +316,15 @@ def test_material_api_and_openapi(tmp_path: Path) -> None:
         ):
             assert path in paths
         assert "/api/v1/materials/{mid}/claims" not in paths
+        extract_post = paths["/api/v1/materials/{mid}/extract"]["post"]
+        extract_body = extract_post["requestBody"]
+        assert not extract_body.get("required", False)
+        body_schema = extract_body["content"]["application/json"]["schema"]
+        if "anyOf" in body_schema:
+            ref = next(item["$ref"] for item in body_schema["anyOf"] if "$ref" in item)
+            body_schema = spec["components"]["schemas"][ref.rsplit("/", 1)[-1]]
+        assert body_schema["additionalProperties"] is False
+        assert "property_id" in body_schema["properties"]
 
         denied = client.get(f"/api/v1/properties/{uuid.uuid4()}/materials")
         assert denied.status_code == 401
@@ -1042,3 +1052,88 @@ def _seed_app(app, user_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
         session.add(prop)
         session.commit()
         return plan.id, prop.id
+
+
+def test_reextract_multi_property_selection_and_fail_closed(tmp_path: Path) -> None:
+    with _api(tmp_path) as client:
+        owner = _register(client)
+        _plan_id, property_id = _seed_app(client.app, owner)
+        extra_property = _extra_property(client.app, _plan_id)
+        headers = _csrf(client, owner)
+        uploaded = client.post(
+            f"/api/v1/properties/{property_id}/materials",
+            json={"content_text": "multi property material"},
+            headers=headers,
+        )
+        assert uploaded.status_code == 202, uploaded.text
+        material_id = uuid.UUID(uploaded.json()["material"]["id"])
+        linked = client.post(
+            f"/api/v1/materials/{material_id}/links",
+            json={"target_type": "property", "target_id": str(extra_property)},
+            headers=headers,
+        )
+        assert linked.status_code == 201, linked.text
+        with _open(client.app) as session:
+            before = len(_jobs(session, material_id, "extract_material"))
+
+        no_property = client.post(
+            f"/api/v1/materials/{material_id}/extract",
+            headers={**headers, "Idempotency-Key": "m04-d3-no-property"},
+        )
+        assert no_property.status_code == 422
+        assert no_property.json()["details"][0]["field"] == "property_id"
+        with _open(client.app) as session:
+            assert len(_jobs(session, material_id, "extract_material")) == before
+
+        wrong = client.post(
+            f"/api/v1/materials/{material_id}/extract",
+            json={"property_id": str(uuid.uuid4())},
+            headers={**headers, "Idempotency-Key": "m04-d3-wrong"},
+        )
+        assert wrong.status_code == 404
+        with _open(client.app) as session:
+            assert len(_jobs(session, material_id, "extract_material")) == before
+
+        unexpected = client.post(
+            f"/api/v1/materials/{material_id}/extract",
+            json={"property_id": str(extra_property), "unexpected": True},
+            headers={**headers, "Idempotency-Key": "m04-d3-extra-field"},
+        )
+        assert unexpected.status_code == 422
+        with _open(client.app) as session:
+            assert len(_jobs(session, material_id, "extract_material")) == before
+
+        unlinked = _extra_property(client.app, _plan_id)
+        not_linked = client.post(
+            f"/api/v1/materials/{material_id}/extract",
+            json={"property_id": str(unlinked)},
+            headers={**headers, "Idempotency-Key": "m04-d3-not-linked"},
+        )
+        assert not_linked.status_code == 422
+        with _open(client.app) as session:
+            assert len(_jobs(session, material_id, "extract_material")) == before
+
+        selected = client.post(
+            f"/api/v1/materials/{material_id}/extract",
+            json={"property_id": str(extra_property)},
+            headers={**headers, "Idempotency-Key": "m04-d3-extra"},
+        )
+        assert selected.status_code == 202, selected.text
+        with _open(client.app) as session:
+            jobs = _jobs(session, material_id, "extract_material")
+            assert len(jobs) == before + 1
+            assert jobs[-1]["payload"]["property_id"] == str(extra_property)
+
+        replay = client.post(
+            f"/api/v1/materials/{material_id}/extract",
+            json={"property_id": str(extra_property)},
+            headers={**headers, "Idempotency-Key": "m04-d3-extra"},
+        )
+        assert replay.status_code == 200
+        assert replay.json()["job_id"] == selected.json()["job_id"]
+        mismatch = client.post(
+            f"/api/v1/materials/{material_id}/extract",
+            json={"property_id": str(property_id)},
+            headers={**headers, "Idempotency-Key": "m04-d3-extra"},
+        )
+        assert mismatch.status_code == 422

@@ -21,6 +21,7 @@ from app.db.session import create_db_engine, create_session_factory, database_ur
 from app.modules.agent.cleanup import make_cleanup_handler
 from app.modules.agent.commitments import (
     CommunicationSource,
+    M06CommunicationSource,
     make_extract_commitments_handler,
     save_commitment_result,
 )
@@ -44,6 +45,7 @@ from app.modules.agent.extract import (
 )
 from app.modules.agent.organize import OrganizeCallback, bind_organize_callback, make_organize_observation_handler
 from app.modules.agent.gateway import AgentGateway
+from app.modules.extraction.service import persist_from_job
 from app.modules.agent.jobs import (
     ClaimedJob,
     claim,
@@ -129,10 +131,17 @@ def register_agent_handlers(
     """Register extraction when a model is configured. Cleanup is registered separately."""
 
     if model is None:
-        logger.info("extract_material handler disabled because LLM_ENABLED=false")
+        logger.info("agent handlers disabled because LLM_ENABLED=false")
         return False
-    register_extract_material_handler(factory, AgentGateway(settings, model))
-    logger.info("extract_material handler enabled model=%s", settings.llm_model)
+    gateway = AgentGateway(settings, model)
+    register_extract_material_handler(factory, gateway)
+    register_extract_commitments_handler(M06CommunicationSource(factory), gateway)
+    register_organize_observation_handler(factory, gateway)
+    logger.info(
+        "agent handlers enabled model=%s tasks=%s",
+        settings.llm_model,
+        ",".join(registered_task_types()),
+    )
     return True
 
 
@@ -237,6 +246,33 @@ def run_organize_iteration(
         clock=clock,
         on_terminal_failure=None,
         task_types=("organize_observation",),
+    )
+
+
+def run_claim_iteration(
+    factory: sessionmaker[Session],
+    worker_id: str,
+    now: datetime,
+    *,
+    callback: ResultCallback,
+    clock: Callable[[], datetime] | None = None,
+) -> ExecutionStatus | None:
+    """Claim one claim-extraction job and hand its raw output to the callback.
+
+    ``callback`` is the future M07 ``persistFromJob(db, job, output)`` boundary.
+    It runs in the same transaction as ``complete``. This function does not
+    write Claim rows itself and does not use ``result_json`` as persistence.
+    """
+
+    return run_agent_iteration(
+        factory,
+        worker_id,
+        now,
+        source_text="",
+        callback=callback,
+        clock=clock,
+        on_terminal_failure=None,
+        task_types=("extract_commitments", "organize_observation"),
     )
 
 
@@ -416,17 +452,31 @@ def run_worker_round(
     factory: sessionmaker[Session],
     worker_id: str,
     now: datetime,
+    *,
+    claim_callback: ResultCallback | None = None,
 ) -> None:
-    """Run one cleanup claim and one extraction claim with separate executors."""
+    """Run cleanup, material extraction, and (when wired) claim extraction.
+
+    ``claim_callback`` is the M07 persistFromJob boundary. Until M07-B supplies
+    it, claim jobs stay queued rather than being marked succeeded without
+    persistence; the daemon never substitutes a fake/result_json callback.
+    """
 
     run_iteration(factory, worker_id, now, ("cleanup_material_file",))
     run_extract_iteration(factory, worker_id, now)
+    if claim_callback is not None:
+        run_claim_iteration(factory, worker_id, now, callback=claim_callback)
 
 
 async def _run_until_stopped(factory: sessionmaker[Session], worker_id: str) -> None:
     while True:
         try:
-            run_worker_round(factory, worker_id, utc_now())
+            run_worker_round(
+                factory,
+                worker_id,
+                utc_now(),
+                claim_callback=persist_from_job,
+            )
         except Exception as exc:
             logger.error("worker iteration failed: %s", type(exc).__name__)
         await asyncio.sleep(_POLL_SECONDS)

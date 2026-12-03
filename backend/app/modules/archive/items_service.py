@@ -21,6 +21,7 @@ from app.modules.agent.schemas import MaterialCandidate
 from app.modules.archive.item_repo import (
     add,
     assertion_by_dedupe,
+    assertion_by_origin_claim,
     assertion_stats,
     assertions_for,
     available_material_assertions,
@@ -36,6 +37,8 @@ from app.modules.archive.item_repo import (
 )
 from app.modules.archive.item_repo import list_items as list_item_rows
 from app.modules.archive.item_schemas import (
+    ArchiveClaimInput,
+    ArchiveClaimResult,
     AssertionDTO,
     ConfirmValue,
     DifferenceAssertionDTO,
@@ -163,6 +166,188 @@ def confirm_item(
         now=now,
     )
     return _one(db, item)
+
+
+def archive_claim(
+    db: Session,
+    user: CurrentUser,
+    payload: ArchiveClaimInput,
+) -> ArchiveClaimResult:
+    """M04 internal write path for one archived Claim.
+
+    The whole write is one savepoint. A concurrent writer that wins the
+    ``origin_claim_id`` unique index is reconciled by reading its assertion and
+    returning the existing result. The caller still owns the outer transaction.
+    """
+
+    try:
+        with db.begin_nested():
+            return _archive_claim_once(db, user, payload)
+    except IntegrityError:
+        existing = assertion_by_origin_claim(db, payload.claim_id)
+        if existing is not None:
+            return _existing_archive_result(db, payload, existing)
+        raise
+
+
+def _archive_claim_once(
+    db: Session,
+    user: CurrentUser,
+    payload: ArchiveClaimInput,
+) -> ArchiveClaimResult:
+    """Single archive attempt; runs inside the archiveClaim savepoint."""
+
+    _validate_archive_target(payload)
+    _validate_archive_source(payload)
+    _owned_property(db, user, payload.property_id)
+    if payload.asserted_by is not None and payload.asserted_by != user.id:
+        raise AppError("OVERREACH", _MISSING)
+
+    existing = assertion_by_origin_claim(db, payload.claim_id)
+    if existing is not None:
+        return _existing_archive_result(db, payload, existing)
+
+    if payload.new_item is not None:
+        return _archive_new_item(db, user, payload)
+
+    item = lock_item(db, payload.target_item_id)
+    if item is None or item.property_id != payload.property_id:
+        raise AppError("OVERREACH", _MISSING)
+    if payload.expected_item_version is None:
+        raise AppError(
+            "VALIDATION_FAILED",
+            _INVALID,
+            details=[{"field": "expected_item_version", "issue": "required"}],
+        )
+    if payload.expected_item_version != item.version:
+        raise AppError(
+            "VERSION_CONFLICT",
+            _CONFLICT,
+            details={
+                "expected_version": payload.expected_item_version,
+                "actual_version": item.version,
+            },
+        )
+    if item.confirm_status in {"recheck", "excluded"}:
+        raise AppError("STATE_ILLEGAL", _ILLEGAL)
+    if open_difference_ids(db, [item.id]):
+        raise AppError("STATE_ILLEGAL", _ILLEGAL)
+
+    value = _archive_value(payload.final_value, item)
+    if value[3] is None:
+        value = value[0], value[1], value[2], item.unit
+    now = _now()
+    if item.confirm_status == "pending":
+        if payload.confirm_replace:
+            raise AppError(
+                "VALIDATION_FAILED",
+                _INVALID,
+                details=[{"field": "confirm_replace", "issue": "invalid"}],
+            )
+        assertion = _insert_claim_assertion(db, user, payload, item, value, now)
+        previous_assertion = _baseline_assertion(db, item)
+        before = _snapshot(
+            item,
+            previous_assertion.excerpt if previous_assertion is not None else None,
+        )
+        _activate_archive_item(item, assertion, value, "pending", "confirmed", now)
+        _history(
+            db,
+            item,
+            event_type="confirmed",
+            user_id=user.id,
+            before=before,
+            after=_snapshot(item, assertion.excerpt),
+            before_status="pending",
+            after_status="confirmed",
+            assertion_id=assertion.id,
+            now=now,
+        )
+        return ArchiveClaimResult(
+            item=_one(db, item),
+            assertion_id=assertion.id,
+            created_item=False,
+            baseline_changed=True,
+        )
+
+    if item.confirm_status != "confirmed":
+        raise AppError("STATE_ILLEGAL", _ILLEGAL)
+
+    desired_unit = value[3] if value[3] is not None else item.unit
+    same = _archive_values_equal(item, value, desired_unit)
+    if payload.confirm_replace and same:
+        raise AppError(
+            "VALIDATION_FAILED",
+            _INVALID,
+            details=[{"field": "confirm_replace", "issue": "invalid"}],
+        )
+    if same:
+        assertion = _insert_claim_assertion(db, user, payload, item, value, now)
+        previous_assertion = _baseline_assertion(db, item)
+        _history(
+            db,
+            item,
+            event_type="source_revised",
+            user_id=user.id,
+            before=_snapshot(
+                item,
+                previous_assertion.excerpt if previous_assertion is not None else None,
+            ),
+            after=_snapshot(item, assertion.excerpt),
+            before_status="confirmed",
+            after_status="confirmed",
+            assertion_id=assertion.id,
+            now=now,
+        )
+        return ArchiveClaimResult(
+            item=_one(db, item),
+            assertion_id=assertion.id,
+            created_item=False,
+            baseline_changed=False,
+        )
+
+    if not payload.confirm_replace:
+        raise AppError(
+            "STATE_ILLEGAL",
+            _ILLEGAL,
+            details={
+                "reason": "confirm_replace_required",
+                "item_id": str(item.id),
+                "item_version": item.version,
+                "current_value": _item_value(item),
+                "proposed_value": _value_snapshot(value),
+            },
+        )
+
+    previous = _baseline_assertion(db, item)
+    if previous is None:
+        raise AppError("STATE_ILLEGAL", _ILLEGAL)
+    before = _snapshot(item, previous.excerpt)
+    assertion = _insert_claim_assertion(db, user, payload, item, value, now)
+    _supersede(previous, assertion)
+    _activate_archive_item(item, assertion, value, "confirmed", "confirmed", now)
+    _history(
+        db,
+        item,
+        event_type="modified",
+        user_id=user.id,
+        before=before,
+        after=_snapshot(item, assertion.excerpt),
+        before_status="confirmed",
+        after_status="confirmed",
+        assertion_id=assertion.id,
+        now=now,
+    )
+    return ArchiveClaimResult(
+        item=_one(db, item),
+        assertion_id=assertion.id,
+        created_item=False,
+        baseline_changed=True,
+    )
+
+
+# Prepared M07 contract name; Python service code keeps the snake_case name.
+archiveClaim = archive_claim
 
 
 def exclude_item(db: Session, user: CurrentUser, item_id: uuid.UUID, version: int) -> ItemDTO:
@@ -523,6 +708,310 @@ def retire_material_sources(db: Session, material_id: uuid.UUID, actor_user_id: 
                 created_at=now,
             ),
         )
+
+
+def _validate_archive_target(payload: ArchiveClaimInput) -> None:
+    if (payload.target_item_id is None) == (payload.new_item is None):
+        raise AppError(
+            "VALIDATION_FAILED",
+            _INVALID,
+            details=[{"field": "item_id", "issue": "invalid"}],
+        )
+    if payload.new_item is None:
+        if payload.expected_item_version is None:
+            raise AppError(
+                "VALIDATION_FAILED",
+                _INVALID,
+                details=[{"field": "expected_item_version", "issue": "required"}],
+            )
+    else:
+        if payload.confirm_replace:
+            raise AppError(
+                "VALIDATION_FAILED",
+                _INVALID,
+                details=[{"field": "confirm_replace", "issue": "invalid"}],
+            )
+
+
+def _validate_archive_source(payload: ArchiveClaimInput) -> None:
+    if payload.source_type == "communication":
+        if payload.communication_version_id is None or payload.viewing_observation_id is not None:
+            raise AppError("VALIDATION_FAILED", _INVALID)
+        return
+    if payload.source_type == "viewing_observation":
+        if payload.viewing_observation_id is None or payload.communication_version_id is not None:
+            raise AppError("VALIDATION_FAILED", _INVALID)
+        return
+    raise AppError("VALIDATION_FAILED", _INVALID)
+
+
+def _archive_value(
+    value: object,
+    item: InformationItem | None = None,
+    value_type: str | None = None,
+) -> tuple[str | None, Decimal | None, bool | None, str | None]:
+    text_value = getattr(value, "value_text", None)
+    number = getattr(value, "value_number", None)
+    flag = getattr(value, "value_bool", None)
+    unit = _optional(getattr(value, "value_unit", None), "value_unit", 16)
+    filled = sum(value is not None for value in (text_value, number, flag))
+    if filled != 1:
+        raise AppError("VALIDATION_FAILED", _INVALID)
+
+    if value_type is None and item is not None:
+        existing_type = _value_type(item.value_text, item.value_num, item.value_bool)
+        has_existing = any(
+            value is not None
+            for value in (item.value_text, item.value_num, item.value_bool)
+        )
+        if has_existing:
+            value_type = existing_type
+    if value_type is None:
+        if number is not None:
+            value_type = "number"
+        elif flag is not None:
+            value_type = "boolean"
+        else:
+            value_type = "text"
+
+    if value_type in {"text", "enum"}:
+        if text_value is None:
+            raise AppError("VALIDATION_FAILED", _INVALID)
+        return text_value, None, None, unit
+    if value_type == "number":
+        if number is None:
+            raise AppError("VALIDATION_FAILED", _INVALID)
+        return None, _quantize(Decimal(str(number))), None, unit
+    if value_type == "boolean":
+        if flag is None:
+            raise AppError("VALIDATION_FAILED", _INVALID)
+        return None, None, flag, unit
+    raise AppError("VALIDATION_FAILED", _INVALID)
+
+
+def _archive_values_equal(
+    item: InformationItem,
+    value: tuple[str | None, Decimal | None, bool | None, str | None],
+    unit: str | None,
+) -> bool:
+    text_value, number, flag, _ = value
+    return (
+        item.value_text == text_value
+        and _same_number(item.value_num, number)
+        and item.value_bool is flag
+        and item.unit == unit
+    )
+
+
+def _insert_claim_assertion(
+    db: Session,
+    user: CurrentUser,
+    payload: ArchiveClaimInput,
+    item: InformationItem,
+    value: tuple[str | None, Decimal | None, bool | None, str | None],
+    now: datetime,
+) -> SourceAssertion:
+    text_value, number, flag, unit = value
+    condition = _optional(payload.condition_label, "condition_label", 200)
+    if condition is None:
+        condition = item.condition_label
+    row = SourceAssertion(
+        item_id=item.id,
+        source_type=payload.source_type,
+        communication_version_id=payload.communication_version_id,
+        viewing_observation_id=payload.viewing_observation_id,
+        excerpt=payload.excerpt.strip(),
+        locator=payload.locator,
+        content_text=text_value,
+        content_num=number,
+        content_bool=flag,
+        unit=unit,
+        condition_label=condition,
+        source_status="available",
+        asserted_at=now,
+        asserted_by=user.id,
+        origin_claim_id=payload.claim_id,
+        dedupe_key=None,
+        created_at=now,
+    )
+    add(db, row)
+    return row
+
+
+def _activate_archive_item(
+    item: InformationItem,
+    assertion: SourceAssertion,
+    value: tuple[str | None, Decimal | None, bool | None, str | None],
+    before_status: str,
+    after_status: str,
+    now: datetime,
+) -> None:
+    text_value, number, flag, unit = value
+    item.value_text = text_value
+    item.value_num = number
+    item.value_bool = flag
+    item.unit = unit
+    item.baseline_value_text = text_value
+    item.baseline_value_num = number
+    item.baseline_value_bool = flag
+    item.baseline_assertion_id = assertion.id
+    item.confirm_status = after_status
+    item.confirmed_at = now
+    item.version += 1
+    item.updated_at = now
+
+
+def _supersede(previous: SourceAssertion, adopted: SourceAssertion) -> None:
+    if previous.id == adopted.id:
+        return
+    if previous.superseded_by is not None and previous.superseded_by != adopted.id:
+        raise AppError("STATE_ILLEGAL", _ILLEGAL)
+    previous.superseded_by = adopted.id
+
+
+def _archive_new_item(
+    db: Session,
+    user: CurrentUser,
+    payload: ArchiveClaimInput,
+) -> ArchiveClaimResult:
+    new_item = payload.new_item
+    assert new_item is not None
+    name = _required(new_item.name, "name", 120)
+    category = _required(new_item.category, "category", 32)
+    nature = _required(new_item.nature, "nature", 32)
+    item_code = _optional(new_item.item_code, "item_code", 64)
+    condition = _optional(new_item.condition_label, "condition_label", 200)
+    input_condition = _optional(payload.condition_label, "condition_label", 200)
+    if condition is not None and input_condition is not None and condition != input_condition:
+        raise AppError("VALIDATION_FAILED", _INVALID)
+    if condition is None:
+        condition = input_condition
+    if new_item.group_id is not None and condition is None:
+        raise AppError("VALIDATION_FAILED", _INVALID)
+    value = _archive_value(payload.final_value, value_type=new_item.value_type)
+    value_unit = value[3]
+    metadata_unit = _optional(new_item.unit, "unit", 16)
+    if value_unit is not None and metadata_unit is not None and value_unit != metadata_unit:
+        raise AppError(
+            "VALIDATION_FAILED",
+            _INVALID,
+            details=[{"field": "unit", "issue": "invalid"}],
+        )
+    unit = value_unit if value_unit is not None else metadata_unit
+    value = value[0], value[1], value[2], unit
+    now = _now()
+    item = InformationItem(
+        property_id=payload.property_id,
+        item_code=item_code,
+        name=name,
+        category=category,
+        nature=nature,
+        unit=unit,
+        condition_label=condition,
+        group_id=new_item.group_id,
+        value_text=value[0],
+        value_num=value[1],
+        value_bool=value[2],
+        confirm_status="pending",
+        version=1,
+        created_at=now,
+        updated_at=now,
+    )
+    add(db, item)
+    assertion = _insert_claim_assertion(db, user, payload, item, value, now)
+    _history(
+        db,
+        item,
+        event_type="created",
+        user_id=user.id,
+        before=None,
+        after=_snapshot(item, assertion.excerpt),
+        before_status=None,
+        after_status="pending",
+        assertion_id=assertion.id,
+        now=now,
+    )
+    before = _snapshot(item, assertion.excerpt)
+    _activate_archive_item(item, assertion, value, "pending", "confirmed", now)
+    _history(
+        db,
+        item,
+        event_type="confirmed",
+        user_id=user.id,
+        before=before,
+        after=_snapshot(item, assertion.excerpt),
+        before_status="pending",
+        after_status="confirmed",
+        assertion_id=assertion.id,
+        now=now,
+    )
+    return ArchiveClaimResult(
+        item=_one(db, item),
+        assertion_id=assertion.id,
+        created_item=True,
+        baseline_changed=True,
+    )
+
+
+def _existing_archive_result(
+    db: Session,
+    payload: ArchiveClaimInput,
+    assertion: SourceAssertion,
+) -> ArchiveClaimResult:
+    item = db.get(InformationItem, assertion.item_id)
+    if item is None or item.property_id != payload.property_id:
+        raise AppError("STATE_ILLEGAL", _ILLEGAL)
+    if payload.target_item_id is not None and item.id != payload.target_item_id:
+        raise AppError("STATE_ILLEGAL", _ILLEGAL)
+    # Idempotency must not depend on the item's current value or unit: either
+    # can have moved on after this assertion was archived.
+    value = _archive_value(payload.final_value)
+    if value[3] is None:
+        value = value[0], value[1], value[2], assertion.unit
+    if (
+        assertion.source_type != payload.source_type
+        or assertion.communication_version_id != payload.communication_version_id
+        or assertion.viewing_observation_id != payload.viewing_observation_id
+        or assertion.excerpt != payload.excerpt.strip()
+        or assertion.content_text != value[0]
+        or not _same_number(assertion.content_num, value[1])
+        or assertion.content_bool is not value[2]
+        or assertion.unit != value[3]
+    ):
+        raise AppError("STATE_ILLEGAL", _ILLEGAL)
+    if payload.new_item is not None:
+        new_item = payload.new_item
+        if (
+            item.name != new_item.name.strip()
+            or item.category != new_item.category.strip()
+            or item.nature != new_item.nature.strip()
+            or item.item_code != _optional(new_item.item_code, "item_code", 64)
+        ):
+            raise AppError("STATE_ILLEGAL", _ILLEGAL)
+    return ArchiveClaimResult(
+        item=_one(db, item),
+        assertion_id=assertion.id,
+        created_item=False,
+        baseline_changed=False,
+    )
+
+
+def _item_value(item: InformationItem) -> dict[str, Any]:
+    return {
+        "value_text": item.value_text,
+        "value_number": _json_number(item.value_num),
+        "value_bool": item.value_bool,
+        "value_unit": item.unit,
+    }
+
+
+def _value_snapshot(value: tuple[str | None, Decimal | None, bool | None, str | None]) -> dict[str, Any]:
+    return {
+        "value_text": value[0],
+        "value_number": _json_number(value[1]),
+        "value_bool": value[2],
+        "value_unit": value[3],
+    }
 
 
 def _locked(db: Session, user: CurrentUser, item_id: uuid.UUID, version: int) -> InformationItem:

@@ -51,6 +51,8 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/properties/{pid}/communications",
         "/api/v1/communications/{cid}",
         "/api/v1/communications/{cid}/versions",
+        "/api/v1/communications/{cid}/claims",
+        "/api/v1/claims/{clid}/dispose",
         "/api/v1/properties/{pid}/issues",
         "/api/v1/issues/{iid}",
         "/api/v1/issues/{iid}/logs",
@@ -68,6 +70,7 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/viewings/{vid}",
         "/api/v1/viewings/{vid}/observations",
         "/api/v1/viewings/{vid}/organize",
+        "/api/v1/viewings/{vid}/claims",
     }
     assert {"get", "post"} <= set(paths["/api/v1/properties/{pid}/communications"])
     assert "get" in paths["/api/v1/communications/{cid}"]
@@ -76,3 +79,15 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
     assert {"get", "patch"} <= set(paths["/api/v1/issues/{iid}"])
     assert "post" in paths["/api/v1/issues/{iid}/logs"]
     assert "post" in paths["/api/v1/issues/{iid}/links"]
+    communication_claims = paths["/api/v1/communications/{cid}/claims"]["get"]
+    assert {"disposition", "job_id", "include_history", "version_id"} <= {
+        parameter["name"] for parameter in communication_claims.get("parameters", [])
+    }
+    viewing_claims = paths["/api/v1/viewings/{vid}/claims"]["get"]
+    assert {"disposition", "job_id", "include_history"} <= {
+        parameter["name"] for parameter in viewing_claims.get("parameters", [])
+    }
+    assert (
+        communication_claims["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+        == "#/components/schemas/ClaimPage"
+    )

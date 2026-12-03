@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.modules.agent.execution import HandlerResult
 from app.modules.agent.gateway import AgentGateway
-from app.modules.agent.jobs import ClaimedJob
+from app.modules.agent.jobs import ClaimedJob, load_job_payload
 from app.modules.agent.llm import AgentContext
 from app.modules.agent.prompting import compose_context_text
 from app.modules.agent.schemas import MaterialCandidates
@@ -37,7 +37,10 @@ def make_extract_material_handler(
         material_id = _agreed_material_id(job, payload)
         if material_id is None:
             return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
-        context = _read_context(factory, job.user_id, material_id)
+        property_id = _payload_property_id(payload)
+        if property_id is False:
+            return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
+        context = _read_context(factory, job.user_id, material_id, property_id)
         if context is None or not context.text_present or not context.text:
             return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
         if len(context.property_ids) != 1:
@@ -127,7 +130,11 @@ def persist_extracted_candidates(db: Session, job: ClaimedJob, output: object) -
     user = _current_user(db, job.user_id)
     if user is None:
         raise AppError("OVERREACH", "资源不存在")
-    context = build_context(db, user, job.target_id)
+    payload = load_job_payload(db, job.id)
+    property_id = _payload_property_id(payload)
+    if property_id is False:
+        raise AppError("VALIDATION_FAILED", "请求参数不正确")
+    context = build_context(db, user, job.target_id, property_id=property_id)
     if not context.text_present or len(context.property_ids) != 1:
         raise AppError("OVERREACH", "资源不存在")
     persist_material_candidates(
@@ -151,12 +158,30 @@ def mark_terminal_extraction_failure(db: Session, job: ClaimedJob) -> None:
     if user is None:
         return
     try:
-        context = build_context(db, user, job.target_id)
+        payload = load_job_payload(db, job.id)
+        property_id = _payload_property_id(payload)
+        if property_id is False:
+            return
+        context = build_context(db, user, job.target_id, property_id=property_id)
     except AppError:
         return
     if not context.text_present or len(context.property_ids) != 1:
         return
     mark_extraction_failed(db, job.target_id, job.id)
+
+
+def _payload_property_id(payload: Mapping[str, Any]) -> uuid.UUID | None | bool:
+    """None means legacy/no selection; False means a malformed payload."""
+
+    if "property_id" not in payload or payload["property_id"] is None:
+        return None
+    raw = payload["property_id"]
+    if not isinstance(raw, str):
+        return False
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        return False
 
 
 def _agreed_material_id(job: ClaimedJob, payload: Mapping[str, Any]) -> uuid.UUID | None:
@@ -180,6 +205,7 @@ def _read_context(
     factory: sessionmaker[Session],
     user_id: uuid.UUID,
     material_id: uuid.UUID,
+    property_id: uuid.UUID | None = None,
 ) -> ExtractContext | None:
     session = factory()
     try:
@@ -188,7 +214,7 @@ def _read_context(
             session.rollback()
             return None
         try:
-            context = build_context(session, user, material_id)
+            context = build_context(session, user, material_id, property_id=property_id)
         except AppError:
             session.rollback()
             return None

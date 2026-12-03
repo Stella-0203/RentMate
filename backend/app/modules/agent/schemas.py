@@ -6,6 +6,7 @@ are outside this schema.
 """
 
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -57,7 +58,12 @@ class MaterialCandidates(BaseModel):
 
 
 class Claim(BaseModel):
-    """One claim shared by extract_commitments and organize_observation."""
+    """One claim shared by extract_commitments and organize_observation.
+
+    source_observation_id is caller-supplied metadata, not a model decision.
+    It is excluded from model serialization so the LLM cannot generate or
+    override it; the organize handler injects the trusted observation id.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -68,6 +74,32 @@ class Claim(BaseModel):
     relation_to_existing: str = Field(min_length=1)
     confidence: float
     uncertainty_note: str
+    # Optional alignment hints. They are suggestions for later M07 alignment,
+    # never a confirmed association. Omit null values from result_json so old
+    # stored claims keep their existing shape.
+    target_item_code: str | None = Field(
+        default=None,
+        max_length=64,
+        exclude_if=lambda value: value is None,
+        description="Suggested catalog item code; null when not reliably known.",
+    )
+    target_item_name: str | None = Field(
+        default=None,
+        max_length=120,
+        exclude_if=lambda value: value is None,
+        description="Suggested item name when no reliable code is available.",
+    )
+    condition_label: str | None = Field(
+        default=None,
+        max_length=200,
+        exclude_if=lambda value: value is None,
+        description="Suggested applicable condition; null when not reliably known.",
+    )
+    source_observation_id: UUID | None = Field(
+        default=None,
+        exclude=True,
+        description="Caller-supplied viewing observation id; never model-generated.",
+    )
 
 
 class Claims(BaseModel):

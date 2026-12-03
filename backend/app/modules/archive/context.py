@@ -11,14 +11,26 @@ from app.modules.archive.models import Material
 from app.modules.archive.repo import list_active_links
 from app.modules.archive.service import get_owned_material
 from app.modules.identity.schemas import CurrentUser
+from app.shared.errors import AppError
 
 TEXT_LIMIT = 20_000
 TRUNCATION_MARK = "[正文已截断]"
 _PARSED = frozenset({"parsed", "extraction_failed"})
 
 
-def build_context(db: Session, user: CurrentUser, material_id: uuid.UUID) -> ExtractContext:
-    """archive.buildContext. Assemble extract input without writing or calling a model."""
+def build_context(
+    db: Session,
+    user: CurrentUser,
+    material_id: uuid.UUID,
+    *,
+    property_id: uuid.UUID | None = None,
+) -> ExtractContext:
+    """Assemble extract input without writing or calling a model.
+
+    ``property_id`` selects one active property link for a multi-property
+    material. Without it the caller retains the legacy all-active-links view;
+    handlers then fail closed unless exactly one property exists.
+    """
 
     material = get_owned_material(db, user, material_id)
     property_ids = [
@@ -26,6 +38,19 @@ def build_context(db: Session, user: CurrentUser, material_id: uuid.UUID) -> Ext
         for link in list_active_links(db, material.id)
         if link.target_type == "property"
     ]
+    if property_id is not None:
+        from app.modules.archive.service import _owned_property
+
+        owned = _owned_property(db, user, property_id)
+        if owned[1] != material.plan_id:
+            raise AppError("OVERREACH", "资源不存在")
+        if property_id not in property_ids:
+            raise AppError(
+                "VALIDATION_FAILED",
+                "请求参数不正确",
+                details=[{"field": "property_id", "issue": "not_linked"}],
+            )
+        property_ids = [property_id]
     values = effective_values(db, user, property_ids)
     text, present, truncated, total, provided = _body(material)
     return ExtractContext(

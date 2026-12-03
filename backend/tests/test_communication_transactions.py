@@ -79,6 +79,7 @@ def test_create_record_enqueues_v1_only(monkeypatch):
         assert calls[0]["target_type"] == "communication_version"
         assert calls[0]["target_id"] == versions[0].id
         assert calls[0]["enqueue_key"] == service.extract_commitments_enqueue_key(versions[0].id)
+        assert calls[0]["payload"] == {"communication_version_id": str(versions[0].id)}
         db.commit()
 
 

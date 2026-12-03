@@ -74,6 +74,22 @@ class VersionDTO(BaseModel):
     created_at: datetime
 
 
+class CommunicationVersionView(BaseModel):
+    """Read-only version view for M07 extraction.
+
+    This intentionally does not add fields to the public VersionDTO. The
+    record/property identifiers are derived from the version's record during
+    an ownership-checked query.
+    """
+
+    id: UUID
+    record_id: UUID
+    property_id: UUID
+    version_no: int = Field(ge=1)
+    content: str
+    created_at: datetime
+
+
 class CommunicationDTO(BaseModel):
     """GET /properties/{pid}/communications item and GET /communications/{cid}
     response. Contract §3.9 + communications_list.json fixture."""

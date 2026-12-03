@@ -12,6 +12,7 @@ from app.core.settings import Settings
 from app.db.session import get_db, register_storage_compensation
 from app.modules.archive.schemas import (
     ExtractAccepted,
+    ExtractIn,
     ImpactLink,
     ImpactOut,
     AffectedItems,
@@ -150,6 +151,7 @@ async def delete_one(
 async def extract_again(
     mid: uuid.UUID,
     request: Request,
+    payload: ExtractIn | None = None,
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(get_current_user),
 ) -> Response:
@@ -157,7 +159,13 @@ async def extract_again(
     header = request.headers.get("idempotency-key")
     if header is None:
         raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "Idempotency-Key", "issue": "required"}])
-    job_id, replayed = reextract(db, user, mid, header)
+    job_id, replayed = reextract(
+        db,
+        user,
+        mid,
+        header,
+        payload.property_id if payload is not None else None,
+    )
     body = ExtractAccepted(job_id=job_id, replayed=replayed)
     return Response(
         content=body.model_dump_json(),

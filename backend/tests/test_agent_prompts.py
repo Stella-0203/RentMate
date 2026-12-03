@@ -43,7 +43,7 @@ def test_each_registered_task_loads_its_own_prompt() -> None:
 
 def test_prompt_version_is_readable() -> None:
     assert isinstance(PROMPT_VERSION, str)
-    assert PROMPT_VERSION == "agent4.1"
+    assert PROMPT_VERSION == "agent4.2"
 
 
 def test_compose_places_prompt_before_caller_text() -> None:
@@ -231,3 +231,40 @@ def test_material_prompt_still_runs_through_the_gateway() -> None:
     assert blocked.ok is False
     assert blocked.failure == FAILURE_UNSUPPORTED
     assert model.calls == [(None, CALL_TIMEOUT_SECONDS)]
+
+
+def test_claim_prompts_declare_optional_alignment_hints_and_no_guessing() -> None:
+    for task_type in ("extract_commitments", "organize_observation"):
+        text = load_prompt(task_type)
+        for field in ("target_item_code", "target_item_name", "condition_label"):
+            assert field in text
+        assert "留空" in text
+        assert "不得猜测" in text or "不要猜测" in text
+        assert "不得自行决定" in text
+        assert "information_item" in text
+        assert "不是已确认事实" in text
+
+
+def test_claim_example_accepts_alignment_hints() -> None:
+    parsed = Claims.model_validate(
+        {
+            "claims": [
+                {
+                    "claim_type": "commitment",
+                    "content": "月租 4200",
+                    "excerpt": "可以谈到 4200",
+                    "locator": {},
+                    "relation_to_existing": "new",
+                    "confidence": 0.6,
+                    "uncertainty_note": "",
+                    "target_item_code": "rent_monthly",
+                    "target_item_name": "月租金",
+                    "condition_label": "整租",
+                }
+            ]
+        }
+    )
+    claim = parsed.claims[0]
+    assert claim.target_item_code == "rent_monthly"
+    assert claim.target_item_name == "月租金"
+    assert claim.condition_label == "整租"

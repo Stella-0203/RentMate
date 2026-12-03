@@ -230,6 +230,45 @@ def add_link(db: Session, issue_id: uuid.UUID, user_id: uuid.UUID, payload: Link
         raise AppError("STATE_ILLEGAL", "该引用已存在") from exc
 
 
+
+def add_claim_link(
+    db: Session,
+    issue_id: uuid.UUID,
+    user_id: uuid.UUID,
+    claim_id: uuid.UUID,
+    property_id: uuid.UUID,
+):
+    """Trusted M07 link: the caller has already validated the Claim and its round.
+
+    M09 still owns the issue/link checks: issue ownership, same property, and
+    duplicate link protection. This function is internal; the public add_link
+    path continues to fail closed for extracted_claim until M07 exposes it.
+    """
+
+    issue = _owned_issue(db, issue_id, user_id)
+    if issue.property_id != property_id:
+        raise _cross_scope()
+    existing = {
+        (LinkTargetType(row.target_type), row.target_id)
+        for row in repo.list_links(db, issue_id)
+    }
+    try:
+        check_link_not_duplicate(
+            existing, LinkTargetType.EXTRACTED_CLAIM, claim_id
+        )
+    except IssueRuleError as exc:
+        raise AppError("STATE_ILLEGAL", exc.message) from exc
+    try:
+        return repo.insert_link(
+            db,
+            issue_id,
+            target_type=LinkTargetType.EXTRACTED_CLAIM.value,
+            target_id=claim_id,
+        )
+    except IntegrityError as exc:
+        raise AppError("STATE_ILLEGAL", "该引用已存在") from exc
+
+
 def _not_found() -> AppError:
     return AppError("NOT_FOUND", "资源不存在")
 

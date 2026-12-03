@@ -27,6 +27,7 @@ from app.modules.viewing.schemas import ChecklistItem
 from app.modules.viewing.service import ChecklistSnapshot, create_viewing
 from app.worker_main import (
     register_organize_observation_handler,
+    run_claim_iteration,
     run_iteration,
     run_organize_iteration,
 )
@@ -189,6 +190,7 @@ def test_observations_reach_the_model_and_filtered_claims_reach_the_callback(
     db: sessionmaker[Session],
 ) -> None:
     viewing_id, _job_id = _world(db)
+    early_id = _observation_id(db, viewing_id, _EARLY)
     model = _model([{"claims": [_claim(_EARLY), _claim(_ITEM)]}])
     seen: dict[str, object] = {}
 
@@ -197,6 +199,7 @@ def test_observations_reach_the_model_and_filtered_claims_reach_the_callback(
         seen["target_id"] = job.target_id  # type: ignore[attr-defined]
         seen["job_id"] = job.id  # type: ignore[attr-defined]
         seen["excerpts"] = [item.excerpt for item in claims.claims]
+        seen["sources"] = [item.source_observation_id for item in claims.claims]
         assert session.execute(text("SELECT count(*) FROM source_assertions")).scalar() == 0
 
     status = _run(db, model, callback)
@@ -205,14 +208,60 @@ def test_observations_reach_the_model_and_filtered_claims_reach_the_callback(
     text_sent = model.texts[0]
     assert text_sent.index(_EARLY) < text_sent.index(_LATE)
     assert f"name={_ITEM}" in text_sent
+    assert "item_code=rent_monthly" in text_sent
     assert "confirm_status=pending" in text_sent
     assert "has_open_difference=False" in text_sent
     assert "effective=False" in text_sent
     assert seen["excerpts"] == [_EARLY]
+    assert seen["sources"] == [early_id]
     assert seen["target_id"] == viewing_id
     assert _job(db, seen["job_id"])["status"] == "succeeded"  # type: ignore[arg-type]
     assert _assertions(db) == 0
     assert _material_tables_untouched(db, viewing_id)
+
+
+def test_model_supplied_observation_id_is_replaced_by_trusted_match(
+    db: sessionmaker[Session],
+) -> None:
+    viewing_id, _job_id = _world(db)
+    early_id = _observation_id(db, viewing_id, _EARLY)
+    late_id = _observation_id(db, viewing_id, _LATE)
+    model = _model([{"claims": [_claim(_EARLY, source_observation_id=late_id)]}])
+    seen: list[object] = []
+
+    def callback(_session: Session, _user: CurrentUser, _job: object, claims: Claims) -> None:
+        seen.extend(item.source_observation_id for item in claims.claims)
+
+    status = _run(db, model, callback)
+    assert status is not None and status.outcome == "succeeded"
+    assert seen == [early_id]
+    assert early_id != late_id
+
+
+def test_claim_iteration_runs_organize_and_preserves_source(db: sessionmaker[Session]) -> None:
+    viewing_id, job_id = _world(db)
+    early_id = _observation_id(db, viewing_id, _EARLY)
+    model = _model([{"claims": [_claim(_EARLY)]}])
+    seen: dict[str, object] = {}
+
+    def callback(session: Session, job: object, claims: Claims) -> None:
+        seen["target_id"] = job.target_id  # type: ignore[attr-defined]
+        seen["sources"] = [item.source_observation_id for item in claims.claims]
+        assert session.execute(text("SELECT count(*) FROM source_assertions")).scalar() == 0
+
+    register_organize_observation_handler(db, _gateway(model))
+    now = datetime.now(timezone.utc)
+    status = run_claim_iteration(
+        db,
+        "worker-claim",
+        now,
+        callback=callback,
+        clock=lambda: now,
+    )
+    assert status is not None and status.outcome == "succeeded"
+    assert seen["target_id"] == viewing_id
+    assert seen["sources"] == [early_id]
+    assert _job(db, job_id)["status"] == "succeeded"
 
 
 def test_empty_claims_succeed(db: sessionmaker[Session]) -> None:
@@ -420,8 +469,8 @@ def _model(steps: list[object]) -> _RecordingModel:
     return _RecordingModel(steps)
 
 
-def _claim(excerpt: str) -> dict[str, object]:
-    return {
+def _claim(excerpt: str, source_observation_id: uuid.UUID | None = None) -> dict[str, object]:
+    claim: dict[str, object] = {
         "claim_type": "condition",
         "content": excerpt,
         "excerpt": excerpt,
@@ -430,6 +479,9 @@ def _claim(excerpt: str) -> dict[str, object]:
         "confidence": 0.4,
         "uncertainty_note": "",
     }
+    if source_observation_id is not None:
+        claim["source_observation_id"] = str(source_observation_id)
+    return claim
 
 
 def _world(
@@ -592,6 +644,20 @@ def _job(factory: sessionmaker[Session], job_id: uuid.UUID) -> dict:
     finally:
         session.close()
     return dict(row)
+
+
+def _observation_id(factory: sessionmaker[Session], viewing_id: uuid.UUID, content: str) -> uuid.UUID:
+    session = factory()
+    try:
+        return session.execute(
+            text(
+                "SELECT id FROM viewing_observations "
+                "WHERE viewing_record_id = :vid AND content = :content"
+            ),
+            {"vid": viewing_id, "content": content},
+        ).scalar_one()
+    finally:
+        session.close()
 
 
 def _viewing_snapshot(factory: sessionmaker[Session], viewing_id: uuid.UUID) -> tuple[object, ...]:

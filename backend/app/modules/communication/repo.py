@@ -58,6 +58,50 @@ def get_owned_record(
     )
 
 
+def get_owned_record_for_update(
+    db: Session, record_id: uuid.UUID, user_id: uuid.UUID
+) -> CommunicationRecord | None:
+    """Lock an owned record for a disposition/current-round check."""
+    return db.scalar(
+        select(CommunicationRecord)
+        .join(Property, Property.id == CommunicationRecord.property_id)
+        .join(RentalPlan, RentalPlan.id == Property.plan_id)
+        .where(CommunicationRecord.id == record_id, RentalPlan.user_id == user_id)
+        .with_for_update()
+    )
+
+
+def get_owned_version(
+    db: Session,
+    version_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    record_id: uuid.UUID | None = None,
+) -> tuple[CommunicationVersion, CommunicationRecord] | None:
+    """Read one version through record -> property -> plan -> user ownership.
+
+    The optional record_id is a caller-side consistency guard; a mismatch is
+    treated exactly like a missing/foreign version.
+    """
+
+    statement = (
+        select(CommunicationVersion, CommunicationRecord)
+        .join(CommunicationRecord, CommunicationRecord.id == CommunicationVersion.record_id)
+        .join(Property, Property.id == CommunicationRecord.property_id)
+        .join(RentalPlan, RentalPlan.id == Property.plan_id)
+        .where(
+            CommunicationVersion.id == version_id,
+            RentalPlan.user_id == user_id,
+        )
+    )
+    if record_id is not None:
+        statement = statement.where(CommunicationRecord.id == record_id)
+    row = db.execute(statement).first()
+    if row is None:
+        return None
+    return row[0], row[1]
+
+
 def get_record_for_update(
     db: Session, record_id: uuid.UUID
 ) -> CommunicationRecord | None:

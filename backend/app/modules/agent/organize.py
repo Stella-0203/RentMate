@@ -11,6 +11,7 @@ from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.jobs import ClaimedJob
 from app.modules.agent.llm import AgentContext
 from app.modules.agent.schemas import Claims
+from app.domain.constants import FORMAL_ITEM_CATALOG
 from app.modules.archive.item_schemas import EffectiveValueView
 from app.modules.archive.items_service import effective_values
 from app.modules.identity.models import User
@@ -53,12 +54,36 @@ def make_organize_observation_handler(
         result = gateway.execute(
             AgentContext(task_type="organize_observation", text=_model_text(record, values))
         )
-        if not result.ok or result.output is None:
+        if not result.ok or not isinstance(result.output, Claims):
             code = result.failure or "server_error"
             return HandlerResult(action="failure", error_code=code, last_error=code)
-        return HandlerResult(action="success", output=result.output, evidence_text=evidence)
+        return HandlerResult(
+            action="success",
+            output=_with_observation_sources(record, result.output),
+            evidence_text=evidence,
+        )
 
     return handle
+
+
+def _with_observation_sources(record: ViewingDTO, claims: Claims) -> Claims:
+    """Attach the trusted observation matching each excerpt.
+
+    The model output is never trusted for a source id. An excerpt that occurs
+    in exactly one observation gets that id; no match or an ambiguous match
+    leaves it None (M07 persistence rejects an unbound viewing claim).
+    """
+    attached = []
+    for claim in claims.claims:
+        excerpt = claim.excerpt.strip()
+        matches = [
+            observation.id
+            for observation in record.observations
+            if excerpt and excerpt in observation.content
+        ]
+        source_id = matches[0] if len(matches) == 1 else None
+        attached.append(claim.model_copy(update={"source_observation_id": source_id}))
+    return Claims(claims=attached)
 
 
 def bind_organize_callback(callback: OrganizeCallback):
@@ -133,6 +158,19 @@ def _model_text(record: ViewingDTO, values: list[EffectiveValueView]) -> str:
     for observation in record.observations:
         lines.append(f"observation_id: {observation.id}")
         lines.append(observation.content)
+    lines.append("正式事项目录")
+    for item in FORMAL_ITEM_CATALOG:
+        lines.append(
+            " ".join(
+                (
+                    f"item_code={item.item_code}",
+                    f"name={item.name}",
+                    f"category={item.category}",
+                    f"nature={item.nature}",
+                    f"value_type={item.value_type}",
+                )
+            )
+        )
     lines.append("已有信息")
     for item in values:
         lines.append(

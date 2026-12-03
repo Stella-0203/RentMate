@@ -25,7 +25,11 @@ from app.modules.agent.gateway import AgentGateway, FakeMaterialModel
 from app.modules.agent.jobs import ClaimedJob, enqueue, register_handler
 from app.modules.agent.llm import FAILURE_SERVER, AgentContext, ModelCallError
 from app.modules.identity.models import User
-from app.worker_main import register_extract_commitments_handler, run_commitments_iteration
+from app.worker_main import (
+    register_extract_commitments_handler,
+    run_claim_iteration,
+    run_commitments_iteration,
+)
 
 _PREFIX = "m11h-"
 _WORKER = "worker-commitments"
@@ -111,6 +115,34 @@ def test_valid_claims_are_stored_and_the_job_succeeds(db: sessionmaker[Session])
     assert _status(db, job_id) == "succeeded"
 
 
+def test_claim_iteration_runs_commitments_and_clears_viewing_source(
+    db: sessionmaker[Session],
+) -> None:
+    version_id, job_id = _job(db, match_version=True)
+    model = _model([{"claims": [_claim(_EXCERPT)]}])
+    seen: dict[str, object] = {}
+
+    def callback(_session: Session, job: object, output: object) -> None:
+        from app.modules.agent.schemas import Claims
+
+        assert isinstance(output, Claims)
+        seen["target_id"] = job.target_id  # type: ignore[attr-defined]
+        seen["sources"] = [item.source_observation_id for item in output.claims]
+
+    register_extract_commitments_handler(_source(version_id), _gateway(model))
+    now = datetime.now(timezone.utc)
+    status = run_claim_iteration(
+        db,
+        "worker-claim",
+        now,
+        callback=callback,
+        clock=lambda: now,
+    )
+    assert status is not None and status.outcome == "succeeded"
+    assert seen == {"target_id": version_id, "sources": [None]}
+    assert _status(db, job_id) == "succeeded"
+
+
 def test_blank_text_skips_the_model_and_stores_empty_claims(db: sessionmaker[Session]) -> None:
     version_id, job_id = _job(db)
     model = _model([{"claims": [_claim(_EXCERPT)]}])
@@ -140,11 +172,12 @@ def test_context_uses_the_prompt_and_evidence_is_only_the_version(
     assert status is not None and status.outcome == "succeeded" and status.dropped == 2
     sent = model.texts[0]
     caller = sent.split("【调用方输入】\n", maxsplit=1)[1]
-    assert sent.startswith("prompt_version: agent4.1\n")
+    assert sent.startswith("prompt_version: agent4.2\n")
     assert "沟通承诺提取" in sent
     assert _VERSION in caller
     assert f"detail={_LOCATOR}" in caller
     assert f"summary={_SUMMARY}" in caller
+    assert "item_code=rent_monthly" in caller
     stored = _result(db, job_id)
     assert stored == {"claims": [_stored_claim(_EXCERPT)]}
     assert _LOCATOR not in str(stored)
@@ -294,6 +327,31 @@ def test_commitments_iteration_claims_only_commitment_jobs(db: sessionmaker[Sess
     assert _run(db, _source(version_id), model) is None
 
 
+def test_alignment_hints_reach_result_json_when_present(db: sessionmaker[Session]) -> None:
+    version_id, job_id = _job(db)
+    model = _model(
+        [
+            {
+                "claims": [
+                    _claim(
+                        _EXCERPT,
+                        target_item_code="rent_monthly",
+                        target_item_name="月租金",
+                        condition_label="整租",
+                    )
+                ]
+            }
+        ]
+    )
+    status = _run(db, _source(version_id), model)
+    assert status is not None and status.outcome == "succeeded"
+    stored = _result(db, job_id)
+    claim = stored["claims"][0]
+    assert claim["target_item_code"] == "rent_monthly"
+    assert claim["target_item_name"] == "月租金"
+    assert claim["condition_label"] == "整租"
+
+
 def _other_handler(*_args: object) -> None:
     raise AssertionError("other handler")
 
@@ -434,8 +492,15 @@ def _source(version_id: uuid.UUID, version_text: str = _VERSION) -> FakeCommunic
     )
 
 
-def _claim(excerpt: str, content: str = "可谈到4200") -> dict[str, object]:
-    return {
+def _claim(
+    excerpt: str,
+    content: str = "可谈到4200",
+    *,
+    target_item_code: str | None = None,
+    target_item_name: str | None = None,
+    condition_label: str | None = None,
+) -> dict[str, object]:
+    claim: dict[str, object] = {
         "claim_type": "commitment",
         "content": content,
         "excerpt": excerpt,
@@ -444,6 +509,13 @@ def _claim(excerpt: str, content: str = "可谈到4200") -> dict[str, object]:
         "confidence": 0.4,
         "uncertainty_note": "",
     }
+    if target_item_code is not None:
+        claim["target_item_code"] = target_item_code
+    if target_item_name is not None:
+        claim["target_item_name"] = target_item_name
+    if condition_label is not None:
+        claim["condition_label"] = condition_label
+    return claim
 
 
 def _stored_claim(excerpt: str, content: str = "可谈到4200") -> dict[str, object]:

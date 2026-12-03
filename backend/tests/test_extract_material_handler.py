@@ -195,6 +195,25 @@ def test_invalid_target_cancels_without_calling_the_model(
         assert _material(db, material_id)["parse_status"] != "extraction_failed"
 
 
+def test_selected_property_is_used_by_handler_and_callback(db: sessionmaker[Session]) -> None:
+    material_id, prop_id, job_id = _world(db)
+    with _tx(db) as session:
+        session.execute(
+            text("UPDATE agent_jobs SET payload = :payload WHERE id = :id"),
+            {
+                "id": job_id,
+                "payload": '{"material_id": "%s", "property_id": "%s"}'
+                % (material_id, prop_id),
+            },
+        )
+    model = _model([{"candidates": [_candidate()]}])
+    status = _run(db, model)
+    assert status is not None and status.outcome == "succeeded"
+    rows = _assertions(db, material_id)
+    assert len(rows) == 1
+    assert rows[0]["property_id"] == prop_id
+
+
 def test_retryable_failure_does_not_mark_the_material(db: sessionmaker[Session]) -> None:
     material_id, _prop_id, job_id = _world(db)
     model = _model([ModelCallError(FAILURE_SERVER)])
@@ -498,7 +517,7 @@ def _world(
                     linked_by=user.id,
                 )
             )
-        body = {"material_id": str(material.id), "property_id": str(uuid.uuid4())}
+        body = {"material_id": str(material.id)}
         if payload is not None:
             body = payload
         job = enqueue(

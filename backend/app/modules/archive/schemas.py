@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from app.modules.archive.models import Material
 
@@ -69,6 +69,14 @@ class UploadAccepted(BaseModel):
 class ExtractAccepted(BaseModel):
     job_id: uuid.UUID
     replayed: bool
+
+
+class ExtractIn(BaseModel):
+    """Optional MAT-07 selection for multi-property materials."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    property_id: uuid.UUID | None = None
 
 
 class LinkIn(BaseModel):
