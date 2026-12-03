@@ -68,7 +68,7 @@ def _verify_real_tables(allowed_revisions: set[str], required_tables: set[str]) 
 
 def verify_m06_tables() -> None:
     _verify_real_tables(
-        {"0007_communication_records", "0008_issues", "0009_material_stored_status"},
+        {"0007_communication_records", "0008_issues", "0009_material_stored_status", "0010_extracted_claims"},
         {"communication_records", "communication_versions"},
     )
 

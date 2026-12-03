@@ -39,11 +39,12 @@ _ITEMS = {
 _VIEWING = {"viewing_records", "viewing_observations"}
 _COMMUNICATION = {"communication_records", "communication_versions"}
 _ISSUES = {"issues", "issue_links", "issue_logs"}
+_CLAIMS = {"extracted_claims"}
 
 
 def test_sprint2_tables_join_the_existing_registry() -> None:
     assert set(Base.metadata.tables) == (
-        _SPRINT0 | _SPRINT2 | _ITEMS | _VIEWING | _COMMUNICATION | _ISSUES
+        _SPRINT0 | _SPRINT2 | _ITEMS | _VIEWING | _COMMUNICATION | _ISSUES | _CLAIMS
     )
 
 

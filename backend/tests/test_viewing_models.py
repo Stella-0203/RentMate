@@ -95,11 +95,13 @@ def test_viewing_observation_is_append_only_metadata() -> None:
     assert ViewingRecord.observations.property.passive_deletes is True
 
 
-def test_source_assertion_observation_column_stays_without_a_foreign_key() -> None:
+def test_source_assertion_observation_column_has_a_restricted_foreign_key() -> None:
     column = SourceAssertion.__table__.c.viewing_observation_id
     assert isinstance(column.type, UUID)
     assert column.nullable is True
-    assert column.foreign_keys == set()
+    fk = next(iter(column.foreign_keys))
+    assert fk.column.table.name == "viewing_observations"
+    assert fk.ondelete == "RESTRICT"
     assert column.server_default is None
 
 

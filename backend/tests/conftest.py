@@ -31,21 +31,27 @@ _REVISION_ORDER = (
     "0007_communication_records",
     "0008_issues",
     "0009_material_stored_status",
+    "0010_extracted_claims",
 )
-_DEFAULT_DB_REVISION = "0009_material_stored_status"
+_DEFAULT_DB_REVISION = "0010_extracted_claims"
 _DB_TEST_MODULES = frozenset(
     {
         "test_agent_execution.py",
         "test_agent_jobs.py",
+        "test_archive_claim.py",
         "test_archive_files.py",
+        "test_claim_dispose.py",
+        "test_claim_dispose_auth_api.py",
         "test_auth.py",
         "test_communication_api.py",
         "test_communication_material_links.py",
+        "test_communication_queries.py",
         "test_communication_transactions.py",
         "test_differences.py",
         "test_extract_commitments_handler.py",
         "test_extract_contract_items_handler.py",
         "test_extract_material_handler.py",
+        "test_extraction_migration.py",
         "test_history_append_only.py",
         "test_information_items.py",
         "test_material_candidates.py",
@@ -74,12 +80,18 @@ _DB_TEST_MODULES = frozenset(
     }
 )
 # Minimum schema revision each module actually needs. M06/M04 communication
-# tests can run at 0007; the default (and M09/M04 image tests) requires 0008/0009.
+# tests can run at 0007; the default (and M09/M04 image tests) requires 0009 or
+# newer; M07 claim tests require 0010.
 _DB_TEST_MIN_REVISION = {
     "test_communication_api.py": "0007_communication_records",
     "test_communication_material_links.py": "0007_communication_records",
+    "test_communication_queries.py": "0007_communication_records",
     "test_communication_transactions.py": "0007_communication_records",
     "test_materials.py": "0009_material_stored_status",
+    "test_archive_claim.py": "0010_extracted_claims",
+    "test_claim_dispose.py": "0010_extracted_claims",
+    "test_claim_dispose_auth_api.py": "0010_extracted_claims",
+    "test_extraction_migration.py": "0010_extracted_claims",
 }
 _DB_TEST_NODE_NAMES = frozenset(
     {("test_sprint2_models.py", "test_material_content_checks_reject_unknown_in_postgresql")}

@@ -1,7 +1,8 @@
 """Information items, source assertions, history, and difference records.
 
-Communication versions, viewing observations, and extracted claims keep nullable
-id columns and no foreign key. Those tables are not part of this migration.
+Communication versions and viewing observations have real carrier foreign
+keys. Extracted claims also have a deferred origin_claim_id reference. The
+claim table itself is owned by the extraction module.
 """
 
 import uuid
@@ -54,10 +55,19 @@ from app.db.checks import (
 )
 from app.modules.agent import models as _agent_models
 from app.modules.communication import models as _communication_models
+from app.modules.extraction import models as _extraction_models
 from app.modules.identity import models as _identity_models
 from app.modules.property import models as _property_models
+from app.modules.viewing import models as _viewing_models
 
-_ = (_agent_models, _communication_models, _identity_models, _property_models)
+_ = (
+    _agent_models,
+    _communication_models,
+    _extraction_models,
+    _identity_models,
+    _property_models,
+    _viewing_models,
+)
 
 
 class InformationItem(Base):
@@ -166,7 +176,16 @@ class SourceAssertion(Base):
         ),
         nullable=True,
     )
-    viewing_observation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    viewing_observation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "viewing_observations.id",
+            name="fk_source_assertions_viewing_obs_id",
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
     excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
     locator: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     content_text: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -190,7 +209,17 @@ class SourceAssertion(Base):
         ForeignKey("agent_jobs.id", name="fk_source_assertions_agent_job_id_agent_jobs", ondelete="SET NULL"),
         nullable=True,
     )
-    origin_claim_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    origin_claim_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "extracted_claims.id",
+            name="fk_source_assertions_origin_claim_id",
+            deferrable=True,
+            initially="DEFERRED",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
     revision_of: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey(

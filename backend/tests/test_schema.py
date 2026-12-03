@@ -38,7 +38,7 @@ def test_foreign_key_delete_actions_match_the_design() -> None:
 def test_alembic_reads_the_current_head() -> None:
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["0009_material_stored_status"]
+    assert script.get_heads() == ["0010_extracted_claims"]
     revision = script.get_revision("0002_sprint2_core_tables")
     assert revision is not None
     assert revision.down_revision == "0001_sprint0_base"
@@ -60,6 +60,9 @@ def test_alembic_reads_the_current_head() -> None:
     stored = script.get_revision("0009_material_stored_status")
     assert stored is not None
     assert stored.down_revision == "0008_issues"
+    claims = script.get_revision("0010_extracted_claims")
+    assert claims is not None
+    assert claims.down_revision == "0009_material_stored_status"
 
 
 def test_issue_check_constraint_names_match_the_migration() -> None:

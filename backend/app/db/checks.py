@@ -132,6 +132,38 @@ ISSUE_RESOLVED_AT_CHECK = "((status = 'resolved') = (resolved_at IS NOT NULL))"
 ISSUE_CLOSED_AT_CHECK = "((status = 'closed_unresolved') = (closed_at IS NOT NULL))"
 ISSUE_LINK_TARGET_TYPE_CHECK = _sql_in("target_type", ISSUE_LINK_TARGET_TYPES)
 
+CLAIM_SOURCE_TYPES = ("communication", "viewing_observation")
+CLAIM_TYPES = ("condition", "commitment", "open_question")
+CLAIM_DISPOSITIONS = (
+    "pending",
+    "archived",
+    "issue_created",
+    "issue_linked",
+    "kept",
+    "ignored",
+)
+CLAIM_SOURCE_TYPE_CHECK = _sql_in("source_type", CLAIM_SOURCE_TYPES)
+CLAIM_CARRIER_CHECK = (
+    "(source_type = 'communication' AND communication_version_id IS NOT NULL"
+    " AND viewing_observation_id IS NULL)"
+    " OR (source_type = 'viewing_observation' AND viewing_observation_id IS NOT NULL"
+    " AND communication_version_id IS NULL)"
+)
+CLAIM_TYPE_CHECK = _sql_in("claim_type", CLAIM_TYPES)
+CLAIM_DISPOSITION_CHECK = _sql_in("disposition", CLAIM_DISPOSITIONS)
+CLAIM_DISPOSITION_REFERENCE_CHECK = (
+    "(disposition = 'archived' AND resulting_item_id IS NOT NULL"
+    " AND resulting_assertion_id IS NOT NULL AND resulting_issue_id IS NULL)"
+    " OR (disposition IN ('issue_created', 'issue_linked') AND resulting_issue_id IS NOT NULL"
+    " AND resulting_item_id IS NULL AND resulting_assertion_id IS NULL)"
+    " OR (disposition IN ('pending', 'kept', 'ignored') AND resulting_item_id IS NULL"
+    " AND resulting_assertion_id IS NULL AND resulting_issue_id IS NULL)"
+)
+CLAIM_DISPOSED_CHECK = (
+    "disposition = 'pending' OR (disposed_by IS NOT NULL AND disposed_at IS NOT NULL)"
+)
+CLAIM_CONFIDENCE_CHECK = "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)"
+
 ITEM_CONFIRM_STATUSES = ("pending", "confirmed", "recheck", "excluded")
 ITEM_EXCLUSION_STATUSES = ("pending", "confirmed")
 ASSERTION_SOURCE_TYPES = ("material", "communication", "viewing_observation", "manual")
