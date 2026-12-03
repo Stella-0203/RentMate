@@ -7,24 +7,206 @@
     "fallback": "未命中映射的接口应直接报错，不得返回空对象"
   },
   "mappings": [
-    { "endpoint": "API-AUTH-04 GET /auth/me", "fixture": "auth_me.json", "scenarios": ["normal"] },
-    { "endpoint": "API-PLAN-01 GET /plans", "fixture": "plans_list.json", "scenarios": ["normal", "demo/non-demo 分区"] },
-    { "endpoint": "API-PLAN-03 GET /plans/{id}", "fixture": "plan_detail.json", "scenarios": ["normal"] },
-    { "endpoint": "API-REQ-01 GET /plans/{id}/requirements", "fixture": "requirements_list.json", "scenarios": ["normal", "含 shelved"] },
-    { "endpoint": "API-PROP-01 GET /plans/{id}/properties", "fixture": "properties_list.json", "scenarios": ["normal", "含 abandoned"] },
-    { "endpoint": "API-PROP-05 GET /properties/{id}/overview", "fixture": "property_overview.json", "scenarios": ["normal", "四分区非空"] },
-    { "endpoint": "API-ITEM-01 GET /properties/{id}/items", "fixture": "items_mixed.json", "scenarios": ["confirmed+difference", "pending", "recheck", "excluded", "source_unavailable", "多条件兄弟项"] },
-    { "endpoint": "API-ITEM-03 GET /items/{id}（待复核详情）", "fixture": "item_recheck.json", "scenarios": ["recheck_context 含修改前/后"] },
-    { "endpoint": "API-MAT-01 GET /properties/{id}/materials", "fixture": "materials_list.json", "scenarios": ["parsed", "parse_failed", "contract", "deleted"] },
-    { "endpoint": "API-MAT-05 GET /materials/{id}/impact", "fixture": "material_impact.json", "scenarios": ["部分清除部分保留"] },
-    { "endpoint": "API-VIEW-01 GET /properties/{id}/viewings", "fixture": "viewings_list.json", "scenarios": ["多次记录", "清单已编辑", "观察已追加"] },
-    { "endpoint": "API-COMM-01 GET /properties/{id}/communications", "fixture": "communications_list.json", "scenarios": ["两版本", "含附件"] },
-    { "endpoint": "API-COMM-05 GET /communications/{id}/claims", "fixture": "claims_list.json", "scenarios": ["pending", "archived", "issue_created", "issue_linked", "kept", "ignored"] },
-    { "endpoint": "API-VER-03 GET /verifications/{id}", "fixture": "verification_task.json", "scenarios": ["match", "mismatch", "undetermined", "found=false", "manual 摘录存为 modified"] },
-    { "endpoint": "API-CMP-09 GET /results/{id}", "fixture": "comparison_result.json", "scenarios": ["stale=true", "difference", "pending", "no_info", "source_unavailable"] },
-    { "endpoint": "API-JOB-01 GET /jobs/{id}", "fixture": "jobs.json", "scenarios": ["running", "succeeded", "failed", "needs_manual"] },
-    { "endpoint": "API-ADM-01 GET /admin/overview", "fixture": "admin_overview.json", "scenarios": ["材料 pending/failed"] },
-    { "endpoint": "全部接口错误分支", "fixture": "errors.json", "scenarios": ["401", "403", "404", "409×2", "422", "413", "415"] }
+    {
+      "endpoint": "API-AUTH-04 GET /auth/me",
+      "fixture": "auth_me.json",
+      "scenarios": [
+        "normal"
+      ]
+    },
+    {
+      "endpoint": "API-PLAN-01 GET /plans",
+      "fixture": "plans_list.json",
+      "scenarios": [
+        "normal",
+        "demo/non-demo 分区"
+      ]
+    },
+    {
+      "endpoint": "API-PLAN-03 GET /plans/{id}",
+      "fixture": "plan_detail.json",
+      "scenarios": [
+        "normal"
+      ]
+    },
+    {
+      "endpoint": "API-REQ-01 GET /plans/{id}/requirements",
+      "fixture": "requirements_list.json",
+      "scenarios": [
+        "normal",
+        "含 shelved"
+      ]
+    },
+    {
+      "endpoint": "API-PROP-01 GET /plans/{id}/properties",
+      "fixture": "properties_list.json",
+      "scenarios": [
+        "normal",
+        "含 abandoned"
+      ]
+    },
+    {
+      "endpoint": "API-PROP-05 GET /properties/{id}/overview",
+      "fixture": "property_overview.json",
+      "scenarios": [
+        "normal",
+        "四分区非空"
+      ]
+    },
+    {
+      "endpoint": "API-ITEM-01 GET /properties/{id}/items",
+      "fixture": "items_mixed.json",
+      "scenarios": [
+        "confirmed+difference",
+        "pending",
+        "recheck",
+        "excluded",
+        "source_unavailable",
+        "多条件兄弟项"
+      ]
+    },
+    {
+      "endpoint": "API-ITEM-03 GET /items/{id}（待复核详情）",
+      "fixture": "item_recheck.json",
+      "scenarios": [
+        "recheck_context 含修改前/后"
+      ]
+    },
+    {
+      "endpoint": "API-MAT-01 GET /properties/{id}/materials",
+      "fixture": "materials_list.json",
+      "scenarios": [
+        "parsed",
+        "parse_failed",
+        "contract",
+        "deleted"
+      ]
+    },
+    {
+      "endpoint": "API-MAT-05 GET /materials/{id}/impact",
+      "fixture": "material_impact.json",
+      "scenarios": [
+        "部分清除部分保留"
+      ]
+    },
+    {
+      "endpoint": "API-MAT-07 POST /materials/{id}/extract",
+      "fixture": "materials_extract.json",
+      "scenarios": [
+        "单房源默认",
+        "多房源显式 property_id"
+      ]
+    },
+    {
+      "endpoint": "API-VIEW-01 GET /properties/{id}/viewings",
+      "fixture": "viewings_list.json",
+      "scenarios": [
+        "多次记录",
+        "清单已编辑",
+        "观察已追加"
+      ]
+    },
+    {
+      "endpoint": "API-COMM-01 GET /properties/{id}/communications",
+      "fixture": "communications_list.json",
+      "scenarios": [
+        "两版本",
+        "含附件"
+      ]
+    },
+    {
+      "endpoint": "API-COMM-05 GET /communications/{id}/claims",
+      "fixture": "claims_list.json",
+      "scenarios": [
+        "pending",
+        "archived",
+        "issue_created",
+        "issue_linked",
+        "kept",
+        "ignored"
+      ]
+    },
+    {
+      "endpoint": "API-VIEW-07 GET /viewings/{id}/claims",
+      "fixture": "claims_list.json",
+      "scenarios": [
+        "当前轮",
+        "include_history=true 历史轮"
+      ]
+    },
+    {
+      "endpoint": "API-VER-03 GET /verifications/{id}",
+      "fixture": "verification_task.json",
+      "scenarios": [
+        "match",
+        "mismatch",
+        "undetermined",
+        "found=false",
+        "manual 摘录存为 modified"
+      ]
+    },
+    {
+      "endpoint": "API-CMP-09 GET /results/{id}",
+      "fixture": "comparison_result.json",
+      "scenarios": [
+        "stale=true",
+        "difference",
+        "pending",
+        "no_info",
+        "source_unavailable"
+      ]
+    },
+    {
+      "endpoint": "API-JOB-01 GET /jobs/{id}",
+      "fixture": "jobs.json",
+      "scenarios": [
+        "running",
+        "succeeded",
+        "failed",
+        "needs_manual"
+      ]
+    },
+    {
+      "endpoint": "API-ADM-01 GET /admin/overview",
+      "fixture": "admin_overview.json",
+      "scenarios": [
+        "材料 pending/failed"
+      ]
+    },
+    {
+      "endpoint": "API-CLAIM-01 POST /claims/{clid}/dispose（archive 成功）",
+      "fixture": "claims_dispose_archive_success.json",
+      "scenarios": [
+        "new/existing item archive"
+      ]
+    },
+    {
+      "endpoint": "API-CLAIM-01 POST /claims/{clid}/dispose（需要确认）",
+      "fixture": "claims_dispose_archive_confirm.json",
+      "scenarios": [
+        "confirmed 值不同"
+      ]
+    },
+    {
+      "endpoint": "API-CLAIM-01 POST /claims/{clid}/dispose（版本冲突）",
+      "fixture": "claims_dispose_archive_version_conflict.json",
+      "scenarios": [
+        "expected_item_version 过期"
+      ]
+    },
+    {
+      "endpoint": "全部接口错误分支",
+      "fixture": "errors.json",
+      "scenarios": [
+        "401",
+        "403",
+        "404",
+        "409×2",
+        "422",
+        "413",
+        "415"
+      ]
+    }
   ],
   "not_covered": [
     "API-AUTH-01/02/03（注册/登录/登出：需真实 Set-Cookie）",

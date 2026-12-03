@@ -76,6 +76,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | 手动触发且同步完成（`/generate`） | 同样必填。首次与重复都是 `200`（阶段五规定同步返回结果），正文含 `replayed` |
 | 自动触发（上传材料、沟通新版本） | 服务端 `enqueue_key` 保证；客户端无需带头 |
 | 状态处置（confirm/exclude/recheck/resolve/dispose） | 同 action 重复 → `200` 幂等；改 action 或终态后改 → `409 STATE_ILLEGAL` |
+| `dispose` 的 archive 二段式确认 | 第一次 confirmed 不同值返回 `409 STATE_ILLEGAL`，不算成功、零写入；第二次必须带 `confirm_replace=true` + `expected_item_version`，成功后才 `200`。成功后同一请求重复提交仍 `200`；历史轮即使同 action 也 `409` |
 
 ---
 
@@ -126,7 +127,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | API-MAT-04 | GET `/materials/{mid}/content` | 鉴权下载原文/文件 | 归属 | F18 | 同上 | 已有 |
 | API-MAT-05 | GET `/materials/{mid}/impact` | 删除影响预览 | 归属 | F19 | 阶段五 §4.4（预查） | 已有 |
 | API-MAT-06 | DELETE `/materials/{mid}` | 墓碑删除＋入队清理 | 归属 | F17/F19 | 同上 | 已有 |
-| API-MAT-07 | POST `/materials/{mid}/extract` | 手动重新提取 | 归属 | F17 | 同上 | 已有 |
+| API-MAT-07 | POST `/materials/{mid}/extract` | 手动重新提取。可选 body `{property_id: uuid}`；多房源未指定时 422，指定须为同计划 active property link | 归属 | F17 | 同上 | 已有 |
 | API-MAT-08 | GET `/materials/{mid}/claims` | 本轮/历史提取候选 | 归属 | F13 | 同上 | 已有 |
 | **API-MAT-09** | POST `/materials/{mid}/links` | 建立引用。目标六类型见 ENUM；目标须存在且与材料同计划，否则 `404 OVERREACH` | 归属 | F21/F23 附件 | 阶段五 §3.4 | **补充** |
 | **API-MAT-10** | DELETE `/materials/{mid}/links/{target_type}/{target_id}` | 解除引用（不改材料本体）。`target_type` 与建立引用相同 | 归属 | 接口保留，本期页面无按钮 | 需求 §3.4 | **补充** |
@@ -156,7 +157,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | API-VIEW-04 | PATCH `/viewings/{vid}` | 更新备注与清单 | 归属 | F21 | 同上 | 已有 |
 | API-VIEW-05 | POST `/viewings/{vid}/observations` | 追加文字观察 | 归属 | F21 | 同上 | 已有 |
 | API-VIEW-06 | POST `/viewings/{vid}/organize` | 触发观察整理（手动） | 归属 | F21 | 同上 | 已有 |
-| API-VIEW-07 | GET `/viewings/{vid}/claims` | 整理出的候选条目 | 归属 | F21 | 同上 | 已有 |
+| API-VIEW-07 | GET `/viewings/{vid}/claims` | 整理出的候选条目。默认当前轮；`disposition`/`job_id`/`include_history` 可选，历史轮只读 | 归属 | F21 | 同上 | 已有 |
 
 ### 2.7 沟通与条目（COMM／CLAIM）
 
@@ -166,8 +167,8 @@ POST /auth/logout → 204；服务端置 revoked_at
 | API-COMM-02 | POST `/properties/{pid}/communications` | 新建沟通（自动入队提取） | 归属 | F22 | 同上 | 已有 |
 | API-COMM-03 | GET `/communications/{cid}` | 详情（当前版本＋历史＋附件＋条目） | 归属 | F23 | 同上 | 已有 |
 | API-COMM-04 | POST `/communications/{cid}/versions` | 修改/追加（生成新版本） | 归属 | F23 | 同上 | 已有 |
-| API-COMM-05 | GET `/communications/{cid}/claims` | 条目列表（可按处置过滤） | 归属 | F23 | 同上 | 已有 |
-| API-CLAIM-01 | POST `/claims/{clid}/dispose` | 五档处置。看房条目执行 `link_issue` 返回 422 | 归属 | F21/F23 | 同上 | 已有 |
+| API-COMM-05 | GET `/communications/{cid}/claims` | 条目列表。默认当前版本当前轮；`disposition`/`job_id`/`include_history`/`version_id` 可选，历史轮只读 | 归属 | F23 | 同上 | 已有 |
+| API-CLAIM-01 | POST `/claims/{clid}/dispose` | 五档处置。archive 必须明确目标 Item 或新 Item 元数据；看房条目执行 `link_issue` 返回 422 | 归属 | F21/F23 | 同上 | 已有 |
 
 ### 2.8 问题（ISSUE）
 
@@ -375,7 +376,9 @@ POST /auth/logout → 204；服务端置 revoked_at
 | `disposition` | enum | 六值（见 ENUM §8） |
 | `source_kind` + `source_id` | enum/uuid | `communication`（版本 id）或 `viewing_observation`（观察 id） |
 | `resulting_item_id` / `resulting_issue_id` | uuid | 处置后回指 |
-| `available_for_verification` | bool | 派生：`archived` 或以 `kept`+`commitment` |
+| `available_for_verification` | bool | 派生：`archived`+confirmed，或 `kept`+`commitment`；其他为 false（excluded 显示「档案信息待确认，无法对照」） |
+| `target_item_code` / `target_item_name` / `condition_label` | string/null | Agent 对齐提示，不是已关联事项 |
+| `agent_job_id` / `created_at` / `current_round` | uuid/datetime/bool | 所属提取轮次；`current_round=false` 为历史只读 |
 | `Viewing.id` / `property_id` / `viewed_at` | uuid/datetime | |
 | `Viewing.remark` | string/null | 看房记录备注；自由文本，不拆分为地点、参与人员、总体说明 |
 | `checklist` | `ChecklistItem[]` | `{id,text,source_type,source_ref,checked,note,order}`。`source_type`：`requirement` / `confirmed_item` / `pending_item` / `difference_item`。后两者同属第三类。不为此新增接口 |
@@ -549,6 +552,39 @@ POST /auth/logout → 204；服务端置 revoked_at
 - 服务端不按数组重排 `order`，不做局部合并；前端应提交完整、已归一化的数组。
 - 错误：`404 OVERREACH`、`422 VALIDATION_FAILED`（清单结构非法/`checklist:null`）。
 
+### 4.14 API-CLAIM-01 `POST /claims/{clid}/dispose`（archive 扩展）
+
+请求按 `action` 区分：
+
+- `archive`：`target_item_id` 与 `new_item` 二选一；`value` 必填且必须是 `{value_text|value_number|value_bool, value_unit?}` 三选一；`content` 可选；`confirm_replace` 默认 false；`expected_item_version` 仅在 `confirm_replace=true` 时必填。
+- 其他 action：保留 `content`、`value`（旧语义）和 `issue_id`；携带 archive 专用字段返回 422。
+
+`new_item` 字段：`item_code?`、`name`、`category`、`nature`、`value_type`（`text`/`number`/`boolean`/`enum`）、`unit?`、`condition_label?`、`group_id?`；`group_id` 非空时 `condition_label` 必填。`new_item.unit` 与 `value.value_unit` 同时存在时必须一致，否则 422。
+
+校验和错误：
+
+- `target_item_id`/`new_item` 同时或都缺失 → `422 VALIDATION_FAILED`
+- `archive` 带 `issue_id`、其他 action 带 archive 字段 → `422 VALIDATION_FAILED`
+- `confirm_replace=true` 但缺 `expected_item_version` → `422 VALIDATION_FAILED`
+- `new_item` 带 `expected_item_version`/`confirm_replace` → `422 VALIDATION_FAILED`
+- 目标不存在/跨用户/跨房源 → `404 OVERREACH`
+- recheck/excluded/open difference → `409 STATE_ILLEGAL`
+- confirmed 不同值未确认 → `409 STATE_ILLEGAL`，`details` 固定包含 `reason=confirm_replace_required`、`item_id`、`item_version`、`current_value`、`proposed_value`
+- `expected_item_version` 过期 → `409 VERSION_CONFLICT`，`details` 固定包含 `expected_version`、`actual_version`
+- 历史提取轮次只读 → `409 STATE_ILLEGAL`
+
+成功响应仍为 `Claim`；不公开 `resulting_assertion_id`。`available_for_verification` 按 D-100 派生。
+
+### 4.15 API-COMM-05 / API-VIEW-07 条目列表
+
+- 默认只返回当前轮：沟通为当前版本对应的最新成功 `extract_commitments` Job；看房为最新成功 `organize_observation` Job。当前版本/轮次没有成功 Job 时返回空列表，不回退到旧轮。
+- `disposition` 过滤六种处置状态；非法值 422。
+- `include_history=true` 返回该来源全部轮次，按轮次倒序、`created_at DESC`；每项 `current_round=false/true` 标明是否可处置。
+- 沟通额外支持 `version_id` 查看指定历史版本；`job_id` 可过滤到某一轮。
+- 返回 `ClaimPage`：`items`、`total`、`current_job_id`（无当前轮为 null）。
+- 历史轮只读；`POST /claims/{clid}/dispose` 对历史轮返回 409 `STATE_ILLEGAL`。
+- 条目列表不写库；`available_for_verification` 仍按 D-100 派生，`current_round` 与 eligibility 是两个独立字段。
+
 ## 5. 完整示例
 
 ### 5.1 冲突中的档案（F12/F14）
@@ -655,6 +691,32 @@ POST /auth/logout → 204；服务端置 revoked_at
 ### 5.6 错误响应
 ```json
 {"code":"STATE_ILLEGAL","message":"该信息项不是待复核状态","details":{"current_status":"confirmed"},"request_id":"req_7f3a"}
+```
+
+### 5.7 archive 二段式确认
+
+第一次请求（confirmed Item 值不同，`confirm_replace=false`）：
+
+```json
+{"action":"archive","target_item_id":"30000000-0000-4000-8000-000000000005","value":{"value_text":null,"value_number":4200,"value_bool":null,"value_unit":"元/月"},"confirm_replace":false}
+```
+
+返回 `409`：
+
+```json
+{"code":"STATE_ILLEGAL","message":"目标信息项已确认且值不同，确认后才能替换","details":{"reason":"confirm_replace_required","item_id":"30000000-0000-4000-8000-000000000005","item_version":3,"current_value":{"value_text":null,"value_number":4500,"value_bool":null,"value_unit":"元/月"},"proposed_value":{"value_text":null,"value_number":4200,"value_bool":null,"value_unit":"元/月"}},"request_id":"req_7f3a"}
+```
+
+用户确认后第二次请求：
+
+```json
+{"action":"archive","target_item_id":"30000000-0000-4000-8000-000000000005","value":{"value_text":null,"value_number":4200,"value_bool":null,"value_unit":"元/月"},"expected_item_version":3,"confirm_replace":true}
+```
+
+版本已变化时返回 `409 VERSION_CONFLICT`：
+
+```json
+{"code":"VERSION_CONFLICT","message":"内容已被修改，请刷新后重试","details":{"expected_version":3,"actual_version":4},"request_id":"req_7f3a"}
 ```
 
 ---

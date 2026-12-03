@@ -1,0 +1,10 @@
+{
+  "_scenario": "确认期间 Item.version 已变化；不允许覆盖",
+  "code": "VERSION_CONFLICT",
+  "message": "内容已被修改，请刷新后重试",
+  "details": {
+    "expected_version": 3,
+    "actual_version": 4
+  },
+  "request_id": "req_mock_version_conflict"
+}

@@ -301,9 +301,85 @@ components:
         opened_at: { type: string, format: date-time }
         resolved_at: { type: [string, "null"], format: date-time }
 
+    ArchiveValue:
+      type: object
+      additionalProperties: false
+      description: 明确最终档案值；text/number/bool 三选一，content 不作为兜底
+      properties:
+        value_text: { type: [string, "null"], maxLength: 20000 }
+        value_number: { type: [number, "null"] }
+        value_bool: { type: [boolean, "null"] }
+        value_unit: { type: [string, "null"], maxLength: 16 }
+
+    ArchiveNewItem:
+      type: object
+      additionalProperties: false
+      required: [name, category, nature, value_type]
+      properties:
+        item_code: { type: [string, "null"], maxLength: 64 }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        category: { type: string, minLength: 1, maxLength: 32 }
+        nature: { type: string, minLength: 1, maxLength: 32 }
+        value_type: { type: string, enum: [text, number, boolean, enum] }
+        unit: { type: [string, "null"], maxLength: 16 }
+        condition_label: { type: [string, "null"], maxLength: 200 }
+        group_id: { type: [string, "null"], format: uuid }
+
+    ArchiveDisposeRequest:
+      type: object
+      additionalProperties: false
+      required: [action, value]
+      properties:
+        action: { type: string, enum: [archive] }
+        content: { type: [string, "null"], maxLength: 20000 }
+        target_item_id: { type: [string, "null"], format: uuid }
+        new_item:
+          oneOf:
+            - $ref: '#/components/schemas/ArchiveNewItem'
+            - type: "null"
+        value: { $ref: '#/components/schemas/ArchiveValue' }
+        expected_item_version: { type: [integer, "null"], minimum: 1 }
+        confirm_replace: { type: boolean, default: false }
+
+    OtherDisposeRequest:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: { type: string, enum: [create_issue, link_issue, keep, ignore] }
+        content: { type: [string, "null"] }
+        value: {}
+        issue_id: { type: [string, "null"], format: uuid }
+
+    ClaimValueView:
+      type: object
+      required: [value_text, value_number, value_bool, value_unit]
+      properties:
+        value_text: { type: [string, "null"] }
+        value_number: { type: [number, "null"] }
+        value_bool: { type: [boolean, "null"] }
+        value_unit: { type: [string, "null"] }
+
+    ArchiveConfirmDetails:
+      type: object
+      required: [reason, item_id, item_version, current_value, proposed_value]
+      properties:
+        reason: { type: string, enum: [confirm_replace_required] }
+        item_id: { type: string, format: uuid }
+        item_version: { type: integer, minimum: 1 }
+        current_value: { $ref: '#/components/schemas/ClaimValueView' }
+        proposed_value: { $ref: '#/components/schemas/ClaimValueView' }
+
+    ArchiveVersionConflictDetails:
+      type: object
+      required: [expected_version, actual_version]
+      properties:
+        expected_version: { type: integer, minimum: 1 }
+        actual_version: { type: integer, minimum: 1 }
+
     Claim:
       type: object
-      required: [id, property_id, claim_type, disposition, available_for_verification]
+      required: [id, property_id, claim_type, disposition, available_for_verification, created_at, current_round]
       properties:
         id: { type: string, format: uuid }
         property_id: { type: string, format: uuid }
@@ -319,6 +395,22 @@ components:
         resulting_item_id: { type: [string, "null"], format: uuid }
         resulting_issue_id: { type: [string, "null"], format: uuid }
         available_for_verification: { type: boolean }
+        target_item_code: { type: [string, "null"], maxLength: 64, description: "Agent 对齐提示，不是已关联事项" }
+        target_item_name: { type: [string, "null"], maxLength: 120 }
+        condition_label: { type: [string, "null"], maxLength: 200 }
+        agent_job_id: { type: [string, "null"], format: uuid, description: "产生该 Claim 的提取轮次；历史轮只读" }
+        created_at: { type: string, format: date-time }
+        current_round: { type: boolean, description: "是否为来源当前轮；只有当前轮可处置" }
+
+    ClaimPage:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Claim' }
+        total: { type: integer, minimum: 0 }
+        current_job_id: { type: [string, "null"], format: uuid, description: "当前成功提取轮次的 Job id；无当前轮时为 null" }
 
     ChecklistItem:
       type: object
@@ -968,10 +1060,19 @@ paths:
     post:
       tags: [materials]
       summary: 手动重新提取
-      description: 仅对已解析的非图片材料有效；图片（parse_status=stored）返回 409 STATE_ILLEGAL，不创建 AgentJob。
+      description: 仅对已解析的非图片材料有效；图片（parse_status=stored）返回 409 STATE_ILLEGAL，不创建 AgentJob。多房源材料可选 property_id 明确本次提取房源。
       parameters:
         - { $ref: '#/components/parameters/CsrfToken' }
         - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                property_id: { type: [string, "null"], format: uuid }
       responses:
         '202':
           description: 首次受理，replayed=false
@@ -1452,16 +1553,18 @@ paths:
       - { name: vid, in: path, required: true, schema: { type: string, format: uuid } }
     get:
       tags: [viewings]
-      summary: 整理出的候选条目
+      summary: 整理出的候选条目；默认当前轮，历史需显式请求
+      parameters:
+        - { name: disposition, in: query, schema: { type: string, enum: [pending, archived, issue_created, issue_linked, kept, ignored] } }
+        - { name: job_id, in: query, schema: { type: string, format: uuid } }
+        - { name: include_history, in: query, schema: { type: boolean, default: false } }
       responses:
         '200':
           description: OK
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  items: { type: array, items: { $ref: '#/components/schemas/Claim' } }
+              schema: { $ref: '#/components/schemas/ClaimPage' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /properties/{pid}/communications:
     parameters:
@@ -1536,18 +1639,19 @@ paths:
       - { name: cid, in: path, required: true, schema: { type: string, format: uuid } }
     get:
       tags: [communications]
-      summary: 条目列表（可按 disposition 过滤）
+      summary: 条目列表；默认当前版本当前轮，历史需显式请求
       parameters:
         - { name: disposition, in: query, schema: { type: string, enum: [pending, archived, issue_created, issue_linked, kept, ignored] } }
+        - { name: job_id, in: query, schema: { type: string, format: uuid } }
+        - { name: include_history, in: query, schema: { type: boolean, default: false } }
+        - { name: version_id, in: query, schema: { type: string, format: uuid }, description: "仅查看指定历史版本 Claim" }
       responses:
         '200':
           description: OK
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  items: { type: array, items: { $ref: '#/components/schemas/Claim' } }
+              schema: { $ref: '#/components/schemas/ClaimPage' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /claims/{clid}/dispose:
     parameters:
@@ -1555,24 +1659,51 @@ paths:
     post:
       tags: [claims]
       summary: 五档处置
-      description: archive 建/关联信息项＋断言；create_issue / link_issue / keep / ignore。看房条目执行 link_issue 返回 422 VALIDATION_FAILED。沟通条目可以使用 link_issue。
+      description: archive 必须指定 target_item_id 或 new_item，并使用明确类型化 value；confirmed 不同值需二段式确认。create_issue / link_issue / keep / ignore 保留原语义。看房条目执行 link_issue 返回 422 VALIDATION_FAILED。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [action]
-              properties:
-                action: { type: string, enum: [archive, create_issue, link_issue, keep, ignore] }
-                content: { type: [string, "null"] }
-                value: {}
-                issue_id: { type: [string, "null"], format: uuid }
+              oneOf:
+                - $ref: '#/components/schemas/ArchiveDisposeRequest'
+                - $ref: '#/components/schemas/OtherDisposeRequest'
+              discriminator:
+                propertyName: action
+                mapping:
+                  archive: '#/components/schemas/ArchiveDisposeRequest'
+                  create_issue: '#/components/schemas/OtherDisposeRequest'
+                  link_issue: '#/components/schemas/OtherDisposeRequest'
+                  keep: '#/components/schemas/OtherDisposeRequest'
+                  ignore: '#/components/schemas/OtherDisposeRequest'
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Claim' } } } }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '422': { description: 看房条目执行 link_issue, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: 状态非法（含 confirmed 不同值需确认）、版本冲突或历史轮只读
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                confirm_replace_required:
+                  value:
+                    code: STATE_ILLEGAL
+                    message: 目标信息项已确认且值不同，确认后才能替换
+                    details:
+                      reason: confirm_replace_required
+                      item_id: 9f6c3f2a-5c3e-4f7b-9a9e-0d5e4f5b7a11
+                      item_version: 3
+                      current_value: { value_text: null, value_number: 4500, value_bool: null, value_unit: 元/月 }
+                      proposed_value: { value_text: null, value_number: 4200, value_bool: null, value_unit: 元/月 }
+                    request_id: req_example
+                version_conflict:
+                  value:
+                    code: VERSION_CONFLICT
+                    message: 内容已被修改，请刷新后重试
+                    details: { expected_version: 3, actual_version: 4 }
+                    request_id: req_example
+        '422': { description: 字段校验失败、action 不允许的字段，或看房条目执行 link_issue, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /properties/{pid}/issues:
     parameters:

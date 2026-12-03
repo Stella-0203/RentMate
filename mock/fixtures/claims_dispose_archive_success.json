@@ -1,0 +1,21 @@
+{
+  "_scenario": "archive 成功返回 Claim；resulting_assertion_id 不公开",
+  "id": "82000000-0000-4000-8000-000000000001",
+  "property_id": "20000000-0000-4000-8000-000000000001",
+  "claim_type": "commitment",
+  "content": "房东同意月租 4200 元",
+  "excerpt": "租金可以谈到 4200",
+  "content_modified": true,
+  "disposition": "archived",
+  "source_kind": "communication",
+  "source_id": "81000000-0000-4000-8000-000000000002",
+  "resulting_item_id": "30000000-0000-4000-8000-000000000005",
+  "resulting_issue_id": null,
+  "available_for_verification": true,
+  "target_item_code": null,
+  "target_item_name": null,
+  "condition_label": null,
+  "agent_job_id": "83000000-0000-4000-8000-000000000001",
+  "created_at": "2026-11-20T10:00:00+08:00",
+  "current_round": true
+}

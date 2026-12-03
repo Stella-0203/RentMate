@@ -1,0 +1,23 @@
+{
+  "_scenario": "confirmed Item 值不同，第一次 archive 返回 409；零写入",
+  "code": "STATE_ILLEGAL",
+  "message": "目标信息项已确认且值不同，确认后才能替换",
+  "details": {
+    "reason": "confirm_replace_required",
+    "item_id": "30000000-0000-4000-8000-000000000005",
+    "item_version": 3,
+    "current_value": {
+      "value_text": null,
+      "value_number": 4500,
+      "value_bool": null,
+      "value_unit": "元/月"
+    },
+    "proposed_value": {
+      "value_text": null,
+      "value_number": 4200,
+      "value_bool": null,
+      "value_unit": "元/月"
+    }
+  },
+  "request_id": "req_mock_confirm"
+}
