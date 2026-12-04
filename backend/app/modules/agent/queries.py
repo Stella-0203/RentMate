@@ -1,0 +1,118 @@
+"""Read-only AgentJob queries for API and module boundaries.
+
+Callers own the session and transaction. These queries never lock rows and
+never commit or roll back. Contract-task callers decide whether a status is
+eligible for recheck; this module only returns persisted metadata.
+"""
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.modules.agent.models import AgentJob
+
+CONTRACT_TASK_TYPE = "extract_contract_items"
+VERIFICATION_TARGET_TYPE = "verification_task"
+
+
+@dataclass(frozen=True)
+class JobView:
+    id: uuid.UUID
+    user_id: uuid.UUID
+    task_type: str
+    target_type: str
+    target_id: uuid.UUID
+    status: str
+    attempt: int
+    max_attempts: int
+    error_code: str | None
+    last_error: str | None
+    result_json: dict[str, Any] | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+def _view(row: AgentJob) -> JobView:
+    summary = row.result_json if isinstance(row.result_json, dict) else None
+    return JobView(
+        id=row.id,
+        user_id=row.user_id,
+        task_type=row.task_type,
+        target_type=row.target_type,
+        target_id=row.target_id,
+        status=row.status,
+        attempt=row.attempt,
+        max_attempts=row.max_attempts,
+        error_code=row.error_code,
+        last_error=row.last_error,
+        result_json=summary,
+        created_at=row.created_at,
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+    )
+
+
+def get_owned_job(db: Session, user_id: uuid.UUID, job_id: uuid.UUID) -> JobView | None:
+    row = db.scalar(
+        select(AgentJob).where(
+            AgentJob.id == job_id,
+            AgentJob.user_id == user_id,
+        )
+    )
+    return None if row is None else _view(row)
+
+
+def jobs_for_target(
+    db: Session,
+    user_id: uuid.UUID,
+    target_type: str,
+    target_id: uuid.UUID,
+) -> list[JobView]:
+    rows = db.scalars(
+        select(AgentJob)
+        .where(
+            AgentJob.user_id == user_id,
+            AgentJob.target_type == target_type,
+            AgentJob.target_id == target_id,
+        )
+        .order_by(AgentJob.created_at.desc(), AgentJob.id.desc())
+    )
+    return [_view(row) for row in rows]
+
+
+def contract_jobs_for_task(
+    db: Session,
+    user_id: uuid.UUID,
+    task_id: uuid.UUID,
+) -> list[JobView]:
+    rows = db.scalars(
+        select(AgentJob)
+        .where(
+            AgentJob.user_id == user_id,
+            AgentJob.task_type == CONTRACT_TASK_TYPE,
+            AgentJob.target_type == VERIFICATION_TARGET_TYPE,
+            AgentJob.target_id == task_id,
+        )
+        .order_by(AgentJob.created_at.desc(), AgentJob.id.desc())
+    )
+    return [_view(row) for row in rows]
+
+
+def contract_job_by_enqueue_key(
+    db: Session,
+    user_id: uuid.UUID,
+    enqueue_key: str,
+) -> JobView | None:
+    row = db.scalar(
+        select(AgentJob).where(
+            AgentJob.user_id == user_id,
+            AgentJob.enqueue_key == enqueue_key,
+            AgentJob.task_type == CONTRACT_TASK_TYPE,
+        )
+    )
+    return None if row is None else _view(row)

@@ -45,6 +45,13 @@ class AgentJob(Base):
         Index("ix_agent_jobs_user_id_created_at", "user_id", text("created_at DESC")),
         Index("ix_agent_jobs_target", "target_type", "target_id"),
         Index(
+            "ux_agent_jobs_contract_target",
+            "target_type",
+            "target_id",
+            unique=True,
+            postgresql_where=text("task_type = 'extract_contract_items'"),
+        ),
+        Index(
             "ix_agent_jobs_queued",
             "status",
             "next_attempt_at",
