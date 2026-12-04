@@ -1,6 +1,6 @@
 {
   "_readme": "A4：前端按 VITE_USE_MOCK 读取本目录。结构必须与 OpenAPI 响应一致。_scenario 仅供人读，客户端应忽略未知键。",
-  "_version": "v1 (2026-11-26 修订)",
+  "_version": "v1.2 (2026-12-04 重核)",
   "_usage": {
     "switch": "VITE_USE_MOCK",
     "production": "必须在生产构建中为 false（CI 校验）",
@@ -138,11 +138,38 @@
       "endpoint": "API-VER-03 GET /verifications/{id}",
       "fixture": "verification_task.json",
       "scenarios": [
+        "linked/unlinked",
         "match",
         "mismatch",
         "undetermined",
         "found=false",
-        "manual 摘录存为 modified"
+        "manual 摘录存为 modified",
+        "任务级 unlinked_claims"
+      ]
+    },
+    {
+      "endpoint": "API-VER-08 POST /verifications/{id}/recheck",
+      "fixture": "verification_recheck.json",
+      "scenarios": [
+        "failed/cancelled Job",
+        "旧 task closed",
+        "新 task 新快照"
+      ]
+    },
+    {
+      "endpoint": "API-VER-06 POST /verification-items/{id}/archive-link",
+      "fixture": "verification_archive_link.json",
+      "scenarios": [
+        "首次关联",
+        "更换后重算 text_match",
+        "linked+confirmed archive evidence"
+      ]
+    },
+    {
+      "endpoint": "API-VER-07 DELETE /verification-items/{id}/archive-link",
+      "fixture": "verification_archive_unlink.json",
+      "scenarios": [
+        "清除后 unlinked、archive_value/text_match=null"
       ]
     },
     {

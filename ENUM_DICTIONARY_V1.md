@@ -147,12 +147,15 @@
 
 | 枚举 | 码值 | 中文文案 | 说明 |
 |---|---|---|---|
-| `verification_item.item_code` | `rent` / `deposit` / `payment_cycle` / `other_fees` / `lease_term` / `handover` / `repair` / `usage_limit` / `early_exit` / `deposit_refund` | 租金／押金／付款周期／其他费用／租期／交付条件／维修责任／使用限制／退租条件／押金退还 | **固定十项，不得追加** |
+| `verification_task.status` | `processing` / `completed` / `closed` | 处理中 / 已完成 / 已关闭 | `completed` 只由十项全部非 pending 触发；`closed` 只由用户主动重核产生，不是 Job 失败态 |
+| `verification_task.closed_reason` | `user_recheck` | 用户主动重核 | 本期唯一允许值；Job 失败/取消原因由 M11 Job 状态展示 |
+| `verification_item.item_code` | `rent` / `deposit` / `payment_cycle` / `other_fees` / `lease_term` / `handover` / `repair` / `usage_limit` / `early_exit` / `deposit_refund` | 租金／押金／支付周期／其他费用／租期／交付条件／维修责任／使用限制／退租条件／押金退还 | **固定十项，不得追加** |
 | `verification_item.found` | `true` / `false` | 已检索到 / 未检索到相关条款 | `false` 为合法结果（N3） |
+| `verification_item.archive_link_status` | `linked` / `unlinked` | 已关联档案 / 未关联档案 | M08 独立关联状态，不等同于档案 `confirm_status`；`unlinked` 时 `text_match=null` |
 | `verification_item.text_match` | `match` | 字面一致 | 不得表述为事实一致/合同有效 |
 | | `mismatch` | 字面不一致 | |
-| | `undetermined` | 无法对照 | 仅档案待确认或已排除。提示「档案信息待确认，无法对照」 |
-| | `null` | — | `found=false` 时必须为空。提示「未检索到相关条款」，不得写成无法对照 |
+| | `undetermined` | 无法对照 | 仅 `found=true`、linked 且档案待确认或已排除。提示「档案信息待确认，无法对照」 |
+| | `null` | — | `found=false` 优先（即使 linked+pending/excluded），或 `archive_link_status=unlinked` 时必须为空。`found=false` 提示「未检索到相关条款」；unlinked 提示「未关联档案信息」 |
 | `verification.action`（动作，不落库） | `accept` | 接受 | 存储 `accepted` |
 | | `modify` | 修改 | 存储 `modified` |
 | | `ignore` | 忽略 | 存储 `ignored` |
@@ -161,9 +164,10 @@
 | | `accepted` | 已接受 | |
 | | `modified` | 已修改 | 含手填摘录 |
 | | `ignored` | 已忽略 | |
-| `verification_item.evidence_role` | `archive` | 档案有效信息 | D-100 第一类 |
-| | `communication_claim` | 沟通记录中的单方陈述 | D-100 第二类，**必须标注** |
-| | `excluded` | 不参与 | 问题/忽略/未处置/已排除 |
+| `verification_item.evidence_role` | `archive` | 档案有效信息 | D-100 第一类；仅 linked+confirmed/recheck 出现，`excerpt` 本期为 null |
+| | `communication_claim` | 沟通记录中的单方陈述 | D-100 第二类，**必须标注**；仅精确十项 code 的 Claim 进入 item evidence |
+
+> `excluded` 不是 M08 的 item evidence 值。D-100 中以 `communication_claim` 身份参与、但无精确十项 code 的 Claim 存放在任务级 `unlinked_claims`，不复制到十项，也不参与 `text_match`；`archive` 身份由档案项承载。
 
 ## 11. 比较
 

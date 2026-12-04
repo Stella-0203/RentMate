@@ -1,0 +1,17 @@
+{
+  "_scenario": "API-VER-06 首次关联后的单项。archive_link_status=linked；archive_value 是档案值展示字符串，不是 excerpt；linked+confirmed 才产出 archive evidence。DELETE 清除后返回同结构但 unlinked、archive_value/text_match=null",
+  "id": "a1000000-0000-4000-8000-000000000001",
+  "item_code": "rent",
+  "found": true,
+  "excerpt": "月租金人民币肆仟伍佰元整（¥4500）",
+  "locator": { "page": 2, "char_start": 410, "char_end": 442 },
+  "archive_link_status": "linked",
+  "archive_value": "4500 元/月",
+  "archive_item_id": "30000000-0000-4000-8000-000000000001",
+  "evidence": [{ "role": "archive", "claim_id": null, "excerpt": null, "label": null }],
+  "text_match": "mismatch",
+  "disposition": "pending",
+  "disposition_note": null,
+  "manual_excerpt": null,
+  "display_hint": null
+}

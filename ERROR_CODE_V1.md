@@ -66,7 +66,7 @@
 | recheck | `STATE_ILLEGAL` | 非 `recheck` 状态调用处置 |
 | viewings | `OVERREACH`、`VALIDATION_FAILED` | 清单结构非法 |
 | claims | `STATE_ILLEGAL`、`OVERREACH`、`VALIDATION_FAILED` | 终态条目改处置；看房条目执行 `link_issue` 返回 422 |
-| verification | `STATE_ILLEGAL`、`NOT_FOUND` | 十项未初始化完、非法 `item_code` |
+| verification | `INTERNAL_ERROR`、`STATE_ILLEGAL`、`OVERREACH`、`VALIDATION_FAILED` | 十项数量/code 集合异常 → 500（不是 422）；任务/核验项终态或 closed → 409；重核时 Job 非 failed/cancelled → 409；越权/不存在 → 404 `OVERREACH`；非法 action/body、材料未引用或类型不符 → 422 |
 | comparison | `VALIDATION_FAILED`、`STATE_ILLEGAL` | 参与房源 <2、跨计划房源 |
 | jobs | `NOT_FOUND` | job 不存在或不属于当前用户 |
 | admin | `AUTH_REQUIRED`、`OVERREACH` | 非 admin 访问 → 404 |

@@ -86,6 +86,11 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    InternalError:
+      description: 服务端内部错误（含 M08 十项数量/code 异常）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
 
   schemas:
     Error:
@@ -504,52 +509,110 @@ components:
               content: { type: string }
               created_at: { type: string, format: date-time }
 
+    VerificationEvidence:
+      type: object
+      required: [role, claim_id, excerpt, label]
+      properties:
+        role: { type: string, enum: [archive, communication_claim] }
+        claim_id: { type: [string, "null"], format: uuid }
+        excerpt:
+          type: [string, "null"]
+          description: "archive 证据本期无原文摘录时为 null；communication_claim 为 Claim 摘录"
+        label: { type: [string, "null"] }
+
+    UnlinkedClaim:
+      type: object
+      required: [claim_id, claim_type, content, excerpt, target_item_code, target_item_name, condition_label, source_kind, source_id, participation, label, reason]
+      properties:
+        claim_id: { type: string, format: uuid }
+        claim_type: { type: string, description: "condition/commitment/open_question" }
+        content: { type: string }
+        excerpt: { type: string }
+        target_item_code: { type: [string, "null"], description: "Agent 对齐提示；可为未知 code；不代表已关联" }
+        target_item_name: { type: [string, "null"] }
+        condition_label: { type: [string, "null"] }
+        source_kind: { type: string, enum: [communication, viewing_observation] }
+        source_id: { type: string, format: uuid }
+        participation: { type: string, enum: [communication_claim], description: "D-100 合格；excluded/none 不进入此数组" }
+        label: { type: string }
+        reason: { type: string, enum: [no_exact_verification_item_code] }
+
     VerificationItem:
       type: object
-      required: [id, item_code, found, disposition, evidence]
+      required: [id, item_code, found, excerpt, locator, archive_link_status, archive_value, archive_item_id, evidence, text_match, disposition, disposition_note, manual_excerpt, display_hint]
       properties:
         id: { type: string, format: uuid }
         item_code:
           type: string
           enum: [rent, deposit, payment_cycle, other_fees, lease_term, handover, repair, usage_limit, early_exit, deposit_refund]
-        found: { type: boolean }
-        excerpt: { type: [string, "null"] }
+        found: { type: boolean, description: "false 为合法结果；此时 excerpt 与 locator 为 null" }
+        excerpt: { type: [string, "null"], description: "合同摘录；found=true 时非空，found=false 时为 null" }
         locator:
           type: [object, "null"]
           properties:
             page: { type: [integer, "null"] }
             char_start: { type: [integer, "null"] }
             char_end: { type: [integer, "null"] }
-        text_match: { type: [string, "null"], enum: [match, mismatch, undetermined, null], description: "found=false 时必须为 null" }
-        archive_value: { type: [string, "null"] }
-        archive_item_id: { type: [string, "null"], format: uuid }
+        archive_link_status: { type: string, enum: [linked, unlinked], description: "M08 独立档案关联状态，不等同于档案 confirm_status" }
+        text_match:
+          type: [string, "null"]
+          enum: [match, mismatch, undetermined, null]
+          description: "found=false 优先为 null（即使 linked+pending/excluded）；否则 archive_link_status=unlinked 为 null；linked+pending/excluded 为 undetermined；linked+confirmed/recheck 为字面 match/mismatch；无可比较摘录时为 undetermined"
+        archive_value:
+          type: [string, "null"]
+          description: "档案有效值的展示字符串，不是 excerpt；unlinked 或 linked+pending/excluded 为 null；recheck 用基线值"
+        archive_item_id: { type: [string, "null"], format: uuid, description: "unlinked 时为 null" }
         evidence:
           type: array
-          items:
-            type: object
-            properties:
-              role: { type: string, enum: [archive, communication_claim, excluded] }
-              claim_id: { type: [string, "null"], format: uuid }
-              excerpt: { type: [string, "null"] }
-              label: { type: [string, "null"] }
+          items: { $ref: '#/components/schemas/VerificationEvidence' }
         disposition: { type: string, enum: [pending, accepted, modified, ignored] }
         disposition_note: { type: [string, "null"] }
-        manual_excerpt: { type: [string, "null"] }
-        display_hint: { type: [string, "null"] }
+        manual_excerpt: { type: [string, "null"], description: "modify/manual 写入；原始 excerpt 不覆盖" }
+        display_hint:
+          type: [string, "null"]
+          description: "优先级：linked+pending/excluded 档案信息待确认，无法对照；found=false 未检索到相关条款；unlinked+found=true 未关联档案信息；否则 null"
 
     VerificationTask:
       type: object
-      required: [id, property_id, material_id, status, items]
+      required: [id, property_id, material_id, status, closed_reason, supersedes_task_id, items, unlinked_claims]
       properties:
         id: { type: string, format: uuid }
         property_id: { type: string, format: uuid }
         material_id: { type: string, format: uuid }
-        status: { type: string, enum: [processing, completed] }
+        status: { type: string, enum: [processing, completed, closed], description: "completed_at/completed；closed_at/closed；其余 processing" }
+        closed_reason: { type: [string, "null"], enum: [user_recheck, null], description: "closed 时本期固定 user_recheck" }
+        supersedes_task_id: { type: [string, "null"], format: uuid, description: "新 task 单向指向被替代的旧 task" }
         items:
           type: array
           minItems: 10
           maxItems: 10
           items: { $ref: '#/components/schemas/VerificationItem' }
+        unlinked_claims:
+          type: array
+          description: "任务级快照：D-100 中以 communication_claim 身份参与、但无精确十项 code 的 Claim；archive 身份由档案项承载；不参与 item.text_match"
+          items: { $ref: '#/components/schemas/UnlinkedClaim' }
+
+    VerificationCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [material_id]
+      properties:
+        material_id: { type: string, format: uuid }
+
+    VerificationCreateResponse:
+      type: object
+      required: [verification_id, job_id, replayed]
+      properties:
+        verification_id: { type: string, format: uuid }
+        job_id: { type: string, format: uuid, description: "真实 M11 Job id；受理时通常为 queued，不是占位值" }
+        replayed: { type: boolean }
+
+    ArchiveLinkRequest:
+      type: object
+      additionalProperties: false
+      required: [archive_item_id]
+      properties:
+        archive_item_id: { type: string, format: uuid, description: "同房源档案项；不要求 item_code 等于十项 code" }
 
     ComparisonDimension:
       type: object
@@ -1828,10 +1891,13 @@ paths:
                       properties:
                         id: { type: string, format: uuid }
                         material_id: { type: string, format: uuid }
-                        status: { type: string, enum: [processing, completed] }
+                        status: { type: string, enum: [processing, completed, closed] }
+                        closed_reason: { type: [string, "null"], enum: [user_recheck, null] }
+                        supersedes_task_id: { type: [string, "null"], format: uuid }
+        '404': { $ref: '#/components/responses/NotFound' }
     post:
       tags: [verifications]
-      summary: 发起核对（同事务初始化十行）
+      summary: 发起核对（同事务初始化十项与真实 queued Job）
       parameters:
         - { $ref: '#/components/parameters/CsrfToken' }
         - { $ref: '#/components/parameters/IdempotencyKey' }
@@ -1839,49 +1905,58 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [material_id]
-              properties:
-                material_id: { type: string, format: uuid }
-          multipart/form-data:
-            schema:
-              type: object
-              required: [file]
-              properties:
-                file: { type: string, format: binary }
+            schema: { $ref: '#/components/schemas/VerificationCreateRequest' }
       responses:
         '202':
           description: 首次受理，replayed=false
           content:
             application/json:
-              schema:
-                type: object
-                required: [verification_id, job_id, replayed]
-                properties:
-                  verification_id: { type: string, format: uuid }
-                  job_id: { type: string, format: uuid }
-                  replayed: { type: boolean }
+              schema: { $ref: '#/components/schemas/VerificationCreateResponse' }
         '200':
-          description: 重复提交，replayed=true
+          description: 重复提交，replayed=true，复用同一任务与 Job
           content:
             application/json:
-              schema:
-                type: object
-                required: [verification_id, job_id, replayed]
-                properties:
-                  verification_id: { type: string, format: uuid }
-                  job_id: { type: string, format: uuid }
-                  replayed: { type: boolean }
+              schema: { $ref: '#/components/schemas/VerificationCreateResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '500': { $ref: '#/components/responses/InternalError' }
 
   /verifications/{vid}:
     parameters:
       - { name: vid, in: path, required: true, schema: { type: string, format: uuid } }
     get:
       tags: [verifications]
-      summary: 任务＋十项
+      summary: 任务＋十项＋任务级未关联 Claim
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/VerificationTask' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /verifications/{vid}/recheck:
+    parameters:
+      - { name: vid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [verifications]
+      summary: 用户主动重核（仅 failed/cancelled Job；关闭旧 task 并创建新 task/快照/Job）
+      parameters:
+        - { $ref: '#/components/parameters/CsrfToken' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '202':
+          description: 新核验任务已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerificationCreateResponse' }
+        '200':
+          description: 同一重核 Key 重放，返回同一新任务与 Job
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerificationCreateResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '500': { $ref: '#/components/responses/InternalError' }
 
   /verification-items/{viid}:
     parameters:
@@ -1891,6 +1966,8 @@ paths:
       summary: 单项详情
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/VerificationItem' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
 
   /verification-items/{viid}/disposition:
     parameters:
@@ -1905,14 +1982,46 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [action]
               properties:
                 action: { type: string, enum: [accept, modify, ignore, manual] }
-                excerpt: { type: [string, "null"] }
+                excerpt: { type: [string, "null"], description: "modify/manual 写入 manual_excerpt；原 excerpt 不变" }
                 note: { type: [string, "null"] }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/VerificationItem' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /verification-items/{viid}/archive-link:
+    parameters:
+      - { name: viid, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [verifications]
+      summary: 首次或更换档案项关联（显式选择，不做语义匹配）
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ArchiveLinkRequest' }
+      responses:
+        '200': { description: 更新后的核验项, content: { application/json: { schema: { $ref: '#/components/schemas/VerificationItem' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [verifications]
+      summary: 清除档案项关联；不保留历史
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '200': { description: 更新后的核验项, content: { application/json: { schema: { $ref: '#/components/schemas/VerificationItem' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
 
   /plans/{plan_id}/comparisons:
     parameters:

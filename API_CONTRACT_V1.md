@@ -11,13 +11,13 @@
 
 | 项 | 数量 |
 |---|---:|
-| 接口总数 | **80** |
+| 接口总数 | **83** |
 | 阶段五已有（含 11-26 增补的 recheck） | **72** |
-| 为实现既有 P0 功能补充 | **3**（MAT-09、MAT-10、CMP-06） |
+| 为实现既有 P0 功能补充 | **5**（MAT-09、MAT-10、CMP-06、VER-06、VER-07） |
 | P1 暂缓（仍保留定义） | **1**（CMP-10 摘要） |
 | 本期不实现（A2／D-103） | **3**（AUTH-05、ADM-04、ADM-05） |
 | 本期不实现（随 A06，D-103） | **1**（ADM-06 审计） |
-| **OpenAPI 覆盖的 operation 数** | **75**（= 80 − P1 1 − 不实现 4） |
+| **OpenAPI 覆盖的 operation 数** | **78**（= 83 − P1 1 − 不实现 4） |
 
 ---
 
@@ -76,6 +76,8 @@ POST /auth/logout → 204；服务端置 revoked_at
 | 手动触发且同步完成（`/generate`） | 同样必填。首次与重复都是 `200`（阶段五规定同步返回结果），正文含 `replayed` |
 | 自动触发（上传材料、沟通新版本） | 服务端 `enqueue_key` 保证；客户端无需带头 |
 | 状态处置（confirm/exclude/recheck/resolve/dispose） | 同 action 重复 → `200` 幂等；改 action 或终态后改 → `409 STATE_ILLEGAL` |
+| 核对项处置（VER-05） | 核验项已处置或任务已完成后再提交 → `409 STATE_ILLEGAL`；不按同 action 幂等 |
+| 核对档案关联（VER-06／VER-07） | 不要求 `Idempotency-Key`；同一目标重复 `POST`、已 unlinked 时重复 `DELETE` 均幂等 |
 | `dispose` 的 archive 二段式确认 | 第一次 confirmed 不同值返回 `409 STATE_ILLEGAL`，不算成功、零写入；第二次必须带 `confirm_replace=true` + `expected_item_version`，成功后才 `200`。成功后同一请求重复提交仍 `200`；历史轮即使同 action 也 `409` |
 
 ---
@@ -188,10 +190,13 @@ POST /auth/logout → 204；服务端置 revoked_at
 | ID | 方法 路径 | 说明 | 权限 | 页面 | 来源 | 状态 |
 |---|---|---|---|---|---|---|
 | API-VER-01 | GET `/properties/{pid}/verifications` | 核对任务列表 | 归属 | F24/F25 | 阶段五 §4.9 | 已有 |
-| API-VER-02 | POST `/properties/{pid}/verifications` | 发起核对（material_id 或上传） | 归属 | F24 | 同上 | 已有 |
-| API-VER-03 | GET `/verifications/{vid}` | 任务＋十项（含资格条目与徽标） | 归属 | F25 | 同上 | 已有 |
+| API-VER-02 | POST `/properties/{pid}/verifications` | 发起核对（`material_id`；合同文件上传为后续能力） | 归属 | F24 | 同上 + D-M08-9 | 已有 |
+| API-VER-03 | GET `/verifications/{vid}` | 任务＋十项＋任务级未关联 Claim | 归属 | F25 | 同上 | 已有 |
 | API-VER-04 | GET `/verification-items/{viid}` | 单项详情 | 归属 | F25 抽屉 | 同上 | 已有 |
 | API-VER-05 | POST `/verification-items/{viid}/disposition` | 逐项处置 | 归属 | F25 | 同上 | 已有 |
+| **API-VER-06** | POST `/verification-items/{viid}/archive-link` | 首次或更换档案项关联（D-M08-1 A+C） | 归属 | F25 | M08 技术设计 | **补充** |
+| **API-VER-07** | DELETE `/verification-items/{viid}/archive-link` | 清除档案项关联 | 归属 | F25 | M08 技术设计 | **补充** |
+| **API-VER-08** | POST `/verifications/{vid}/recheck` | 用户主动重核：关闭旧 task，创建新 task/快照/Job | 归属 | F25 | M08 方案 B | **补充** |
 
 ### 2.10 比较（CMP）
 
@@ -396,15 +401,22 @@ POST /auth/logout → 204；服务端置 revoked_at
 | `status` | enum | `tracking`/`resolved`/`closed_unresolved` |
 | `links` | `{target_type,target_id,label}[]` | 依据。`target_type` 含 `extracted_claim`，不是 `claim` |
 | `logs` | `{id,content,created_at}[]` | |
-| `VerificationTask.id` / `property_id` / `material_id` | uuid | |
-| `status` | enum | `processing`/`completed` |
-| `items` | `VerificationItemDTO[10]` | **固定十项** |
-| `VerificationItem.item_code` / `found` / `excerpt` / `locator` | 多 | |
-| `text_match` | enum | `match`/`mismatch`/`undetermined`；`found=false` 时为 null |
-| `archive_value` / `archive_item_id` | 多/uuid | 档案有效值快照 |
-| `evidence` | `{role, claim_id?, excerpt?, label}[]` | D-100 三档 |
-| `disposition` / `disposition_note` / `manual_excerpt` | enum/string | 存储只有 `pending`/`accepted`/`modified`/`ignored`。动作 `manual` 写入摘录后状态为 `modified` |
-| `display_hint` | string | `found=false` 用「未检索到相关条款」；档案待确认或已排除用「档案信息待确认，无法对照」 |
+| `VerificationTask.id` / `property_id` / `material_id` | uuid | `material_id` 对应 `contract_material_id` |
+| `status` | enum | `processing`/`completed`/`closed`；completed 由 `completed_at`、closed 由 `closed_at` 派生，**不是** M11 Job 状态 |
+| `closed_reason` | string/null | closed 时本期固定 `user_recheck`；其他状态为 null |
+| `supersedes_task_id` | uuid/null | 新 task 单向指向被替代的旧 task；旧 task 为 null |
+| `items` | `VerificationItemDTO[10]` | **固定十项**，按十项常量顺序 |
+| `unlinked_claims` | `UnlinkedClaimDTO[]` | 任务级快照：D-100 中以 `communication_claim` 身份参与、但无精确十项 code 的 Claim；`archive` 身份由档案项承载。不复制到十项，不参与 `text_match`；无精确 code **不等于**语义不匹配 |
+| `VerificationItem.item_code` | enum | 固定十值 |
+| `found` / `excerpt` / `locator` | bool/string/object | `found=false` 时 `excerpt`、`locator` 为 null；`found=true` 时 `excerpt` 非空 |
+| `archive_link_status` | enum | `linked`/`unlinked`；M08 独立关联状态，不等同于档案 `confirm_status` |
+| `archive_item_id` | uuid/null | `unlinked` 时为 null |
+| `archive_value` | string/null | **档案有效值的展示字符串，不是 `excerpt`**。`unlinked` 或 linked+pending/excluded 时为 null；recheck 用基线值；不替代来源原文 |
+| `evidence` | `{role, claim_id?, excerpt?, label?}[]` | `role` 仅 `archive`/`communication_claim`。`archive` 仅在 linked+confirmed/recheck 出现，`excerpt` 为 null；`communication_claim` 仅精确 code 的 Claim，必须带单方陈述 label；**不产出 `excluded`** |
+| `text_match` | enum/null | **`found=false` 优先 → null（即使 linked+pending/excluded）**；否则 unlinked → null；linked+pending/excluded 为 `undetermined`；linked+confirmed/recheck 为字面 `match`/`mismatch`；无可比较摘录时 `undetermined` |
+| `disposition` / `disposition_note` / `manual_excerpt` | enum/string | 存储只有 `pending`/`accepted`/`modified`/`ignored`。动作 `manual` 写入摘录后状态为 `modified`；原始 `excerpt` 不被覆盖 |
+| `display_hint` | string/null | 优先级：linked+pending/excluded →「档案信息待确认，无法对照」；`found=false` →「未检索到相关条款」；unlinked 且 `found=true` →「未关联档案信息」；否则 null |
+| `UnlinkedClaimDTO` | object | `claim_id`、`claim_type`、`content`、`excerpt`、`target_item_code?`、`target_item_name?`、`condition_label?`、`source_kind`、`source_id`、`participation`、`label`、`reason`；`reason` 固定 `no_exact_verification_item_code` |
 
 ### 3.11 `ComparisonDTO` / `ResultDTO`
 | 字段 | 类型 | 说明 |
@@ -493,12 +505,51 @@ POST /auth/logout → 204；服务端置 revoked_at
 - 不在本接口返回逐项信息项/断言明细；F-08 若要求逐项明细，另行扩展，不与本契约最小字段捆绑。
 
 ### 4.8 API-VER-02 `POST /properties/{pid}/verifications`
-- Header：`Idempotency-Key` **必填**
-- Body：JSON `{material_id:uuid}`，或 `multipart/form-data` 字段 `file`（合同文件）
-- 首次 `202`：`{verification_id, job_id, replayed:false}`；重复键 `200` 且 `replayed:true`。**同事务初始化 10 行**
-- 逐项动作 `accept`/`modify`/`ignore`/`manual` 分别存为 `accepted`/`modified`/`ignored`/`modified`。`manual` 同时写入 `manual_excerpt`。
-- `found=false` 时 `text_match=null`，提示「未检索到相关条款」。档案待确认或已排除时 `text_match=undetermined`，提示「档案信息待确认，无法对照」。
-- 错误：`422`（`count!=10` 内部断言失败→`INTERNAL_ERROR`）、`409 STATE_ILLEGAL`（同材料已有未完成任务）
+- 认证：登录用户；`pid` 必须属于当前用户，否则 `404 OVERREACH`。CSRF：`X-CSRF-Token` 必填。
+- Header：`Idempotency-Key` **必填**，长度 8–128；缺失或非法 → `422 VALIDATION_FAILED`。
+- Body：**仅 JSON** `{material_id:uuid}`。本期不开放 `multipart/form-data` 合同文件上传（D-M08-9），OpenAPI 不列 `file`。
+- 材料校验：必须属于当前用户、同计划、类型为 `text`/`pdf`/`word`、且已引用到该房源。材料已删除或不属于当前用户 → `404 OVERREACH`；跨计划、非合同类型、未引用 → `422 VALIDATION_FAILED`。
+- 首次 `202`：`{verification_id, job_id, replayed:false}`；同一 `Idempotency-Key` 重复提交 `200` 且 `replayed:true`，返回同一任务与同一 Job，不产生第二次副作用。同一 Key 用于其他目标/参数 → `422 VALIDATION_FAILED`。
+- **同事务**创建：1 个任务 + 10 个固定核验项 + 任务级 `unlinked_claims` 快照 + M04 `verification_task` 材料引用 + 1 个真实 M11 Job + 幂等锚点。任一步失败全部回滚。
+- 十项初始值：`found=false`、`excerpt=null`、`locator=null`、`disposition=pending`。仅当档案中恰有一个 `item_code` 精确等于该核验项代码时自动 `linked`；零个或多个精确候选均为 `unlinked`，由用户通过 API-VER-06 显式选择。**不做名称/语义/模糊匹配**。
+- `job_id` 是真实 M11 Job，受理时 `task_type=extract_contract_items`、`target_type=verification_task`，通常为 `queued`；即使 Agent 暂缓执行也不返回 `null`。M08 任务状态与 Job 状态相互独立：Job `succeeded` **不等于** M08 `completed`。
+- 同材料已有未完成任务 → `409 STATE_ILLEGAL`（已存在任务及其 Job 保持不变）。
+- `count!=10` 或十项 code 集合不等于固定十值 → `500 INTERNAL_ERROR`，事务回滚，不留下任务/核验项/Job/材料引用。
+- 错误汇总：`404 OVERREACH`、`409 STATE_ILLEGAL`、`422 VALIDATION_FAILED`、`500 INTERNAL_ERROR`。
+
+#### 4.8.1 API-VER-03 `GET /verifications/{vid}` / API-VER-04 `GET /verification-items/{viid}`
+- 200：`VerificationTaskDTO` / `VerificationItemDTO`（字段见 §3.10）。任务详情固定返回 10 项；`unlinked_claims` 无数据时返回 `[]`，不返回 `null`。
+- 读取只使用任务创建时的 M08 快照（档案值/状态、Claim 证据），不重新查询 M04/M07；后续 M04/M07 变化不改变既有任务。API-VER-06 关联/更换会更新该核验项自身的 M08 快照。
+- `archive_value` 是档案有效值的展示字符串，**不是合同摘录 `excerpt`**；`evidence.archive.excerpt` 本期为 `null`，不得用 `archive_value` 冒充来源原文。
+- `text_match`：`found=false` 优先为 `null`（即使 linked+pending/excluded）；否则 unlinked 为 `null`；linked 且档案 `pending`/`excluded` 时为 `undetermined`；linked 且档案 `confirmed`/`recheck` 时为字面 `match`/`mismatch`，无可比较摘录时为 `undetermined`。`match`/`mismatch` 只表示字面比较，不表示事实一致或合同有效。
+- `display_hint` 按 §3.10 的固定优先级返回；前端不得自行改写正式文案。
+- `status` 仅由 `completed_at` 派生，不把 M11 Job 的 `queued`/`running`/`succeeded`/`failed`/`needs_manual`/`cancelled` 映射为 M08 状态。
+- 错误：`404 OVERREACH`（任务/核验项不存在或不属于当前用户）、`500 INTERNAL_ERROR`（十项数量或 code 集合异常）。
+
+#### 4.8.2 API-VER-05 `POST /verification-items/{viid}/disposition`
+- Body：`{action:"accept|modify|ignore|manual", excerpt?:string|null, note?:string|null}`；`action` 必填，其他字段可空。
+- 存储映射：`accept`→`accepted`、`modify`→`modified`、`ignore`→`ignored`、`manual`→`modified`。`modify`/`manual` 写 `manual_excerpt`，原始 `excerpt` 不变；`manual_excerpt` 非空时作为字面比较的合同侧文本。
+- `found=false` 时 `text_match=null`（优先于档案状态），提示「未检索到相关条款」；`unlinked` 时 `text_match=null`，提示「未关联档案信息」；linked 且档案 `pending`/`excluded` 时为 `undetermined`；linked 且档案 `confirmed`/`recheck` 时按有效摘录重算字面 `match`/`mismatch`。`found=false` 且 linked+pending/excluded 时，`text_match` 仍为 null，但 `display_hint` 按档案侧优先显示「档案信息待确认，无法对照」。
+- 处置不改 `archive_item_id`、`archive_value` 快照或任务级 `unlinked_claims`。任务已完成/已关闭或核验项已处置 → `409 STATE_ILLEGAL`；未知 action → `422 VALIDATION_FAILED`。
+- 处置后若十项全部非 `pending`，同事务自动置任务 `completed_at`；最后一项的响应仍是该 `VerificationItemDTO`，任务详情随后返回 `status=completed`。本期不提供独立“完成任务”路由。
+- 错误：`404 OVERREACH`、`409 STATE_ILLEGAL`、`422 VALIDATION_FAILED`、`500 INTERNAL_ERROR`（十项数量/code 异常）。
+
+#### 4.8.3 API-VER-06 `POST` / API-VER-07 `DELETE` `/verification-items/{viid}/archive-link`
+- 认证：登录用户；归属链与 CSRF 同其他写接口。不要求 `Idempotency-Key`。
+- `POST` Body：`{archive_item_id:uuid}`。目标档案项必须属于当前用户、与核验任务同房源；可为任意 `item_code`，不要求与十项 code 相同。不存在/跨用户/跨房源 → `404 OVERREACH`。
+- 首次关联与更换使用同一 `POST`：写 `archive_link_status=linked`、`archive_item_id`、该档案项的 M08 快照，并重算 `archive_value`/`text_match`。同一目标重复提交幂等；不写 M04 表，不保留关联历史。
+- `DELETE`：清空 `archive_link_status=unlinked`、`archive_item_id=null`、档案快照与 `text_match`；重复清除幂等。不写 M04 表，不保留历史。
+- 两个动作都要求任务 `processing` 且核验项 `pending`，否则 `409 STATE_ILLEGAL`；任务已完成/已关闭或核验项已处置后不得改关联。
+- 200：更新后的 `VerificationItemDTO`。`archive_value` 仍按 §3.10：unlinked 或 linked+pending/excluded 为 null；recheck 用基线值。
+- 错误：`404 OVERREACH`、`409 STATE_ILLEGAL`、`422 VALIDATION_FAILED`（缺 `archive_item_id` 或字段非法）、`500 INTERNAL_ERROR`。
+
+#### 4.8.4 API-VER-08 `POST /verifications/{vid}/recheck`
+- 认证：登录用户；旧 task 必须属于当前用户。CSRF 必填；`Idempotency-Key` 必填。
+- 旧 task 必须 `processing`（未 completed、未 closed），且其唯一合同 Job 为 `failed` 或 `cancelled`；queued/running/retry/succeeded 一律 `409 STATE_ILLEGAL`。Job 不存在或多个也不得重核（多个按内部异常处理）。
+- 同一事务：关闭旧 task（`closed_at=now()`、`closed_reason=user_recheck`），创建新 task/十项/新快照/M04 trusted link/新 queued Job；新 task `supersedes_task_id=旧 task id`。旧 items/snapshots/Job 保留。
+- 202：`{verification_id,job_id,replayed:false}`；同一重核 Key 重放 200，返回同一新 task/job。旧创建 Key 仍绑定旧 task，不得被解释为新重核。
+- 旧 task closed 后只读：VER-05/06/07 均 409；VER-03/04 仍可读取历史。
+- 错误：`404 OVERREACH`、`409 STATE_ILLEGAL`、`422 VALIDATION_FAILED`、`500 INTERNAL_ERROR`。
 
 ### 4.9 API-CMP-09 `GET /results/{rid}`（A3）
 - 200：`ResultDTO`，其中 `stale` 与 `stale_reason[]` **读取时派生**：
@@ -664,6 +715,8 @@ POST /auth/logout → 204；服务端置 revoked_at
 {"verification_id": "a0000000-0000-4000-8000-000000000001", "job_id": "50000000-0000-4000-8000-000000000002", "replayed": false}
 ```
 
+`job_id` 是真实 M11 Job，受理时为 `queued`，不是占位值；M11 Job 状态与 M08 任务 `processing`/`completed` 分开读取，Job `succeeded` 不代表任务已完成。
+
 任务查询 `GET /jobs/{job_id}` 返回 `200` 的 `JobDTO`，不是错误包络。`status` 为 `failed` 或 `needs_manual` 时仍然是这一结构：
 
 ```json
@@ -728,6 +781,10 @@ POST /auth/logout → 204；服务端置 revoked_at
 | 表/字段来源 | 全部 DTO 字段均可映射到阶段四 29 表；派生存（`*_count`、`has_open_difference`、`source_status` 聚合、`stale`）不落库 |
 | 三维状态 | `confirm_status`、`has_open_difference`、`source_status` **分别返回**，未合并为单枚举（符合 D-94） |
 | 十项固定 | `verification_items` 恒 10 行，`item_code` 用固定十值，接口不提供增删项 |
+| M08 快照读取 | 任务详情只读 `verification_tasks`/`verification_items` 的 M08 快照；`archive_value` 是档案值展示字符串，不等于 `excerpt`；`unlinked_claims` 存任务级快照 |
+| M08 状态与 Job | M08 `status` 由 `completed_at`/`closed_at` 派生（processing/completed/closed）；M11 Job 六态独立，不做状态映射 |
+| M08 数量异常 | 创建/读取/重核发现十项数量或 code 集合异常 → `500 INTERNAL_ERROR`，不是客户端 `422` |
+| M08 关闭 | closed task 只读；旧 Job 迟到结果不得写入；新 task 通过 `supersedes_task_id` 单向关联 |
 | 材料归属 | 上传路径挂 `properties/{pid}`，服务端自动建立指向该房源的 property 引用并落库 `plan_id`，符合 D-98 与 D-107；前端不得对同一房源重复 MAT-09 |
 | 墓碑 | `is_deleted=true` 后 `content` 返回 404；`impact` 仍可查（保留元数据） |
 | 快照不可变 | `ResultDTO.rows` 只读；`PATCH` 不存在 |
@@ -740,6 +797,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | C-1 | 阶段五 §4.10 用 DELETE + body | 契约使用路径参数（API-CMP-06）。阶段五正文未在本轮改 |
 | C-2 | 材料 link/unlink | 已定义。目标类型为阶段四六值；跨计划 `404 OVERREACH`。F17 按钮不在本期页面范围 |
 | C-3 | `item_code` | 开放目录，原样读写。不得自动匹配核对十项 |
+| C-4 | 阶段五 VER-02 写“`material_id` 或上传” | 本期按 D-M08-9 仅开放 `material_id`；`multipart/form-data` 合同上传为后续能力，OpenAPI 不列 `file` |
 
 ---
 

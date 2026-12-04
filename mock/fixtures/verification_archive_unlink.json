@@ -1,0 +1,17 @@
+{
+  "_scenario": "API-VER-07 清除关联后的单项。archive_link_status=unlinked；archive_item_id/archive_value/text_match 均为 null，found=true 时提示未关联档案信息；不保留旧关联历史",
+  "id": "a1000000-0000-4000-8000-000000000001",
+  "item_code": "rent",
+  "found": true,
+  "excerpt": "月租金人民币肆仟伍佰元整（¥4500）",
+  "locator": { "page": 2, "char_start": 410, "char_end": 442 },
+  "archive_link_status": "unlinked",
+  "archive_value": null,
+  "archive_item_id": null,
+  "evidence": [],
+  "text_match": null,
+  "disposition": "pending",
+  "disposition_note": null,
+  "manual_excerpt": null,
+  "display_hint": "未关联档案信息"
+}

@@ -1,0 +1,6 @@
+{
+  "_scenario": "API-VER-08 主动重核成功：旧 task 已关闭，新 task/Job 创建；首次 replayed=false",
+  "verification_id": "a0000000-0000-4000-8000-000000000002",
+  "job_id": "50000000-0000-4000-8000-000000000002",
+  "replayed": false
+}

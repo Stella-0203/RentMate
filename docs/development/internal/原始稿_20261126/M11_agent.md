@@ -90,7 +90,7 @@ modules/agent/
 1. **回调契约**：各模块提供 `on_extract_material_succeeded(job, candidates)` 之类入口；**签名需在第 3 天冻结**（与 M04 的 `ArchiveCommand` 同批）。
 2. **入队键**：自动触发由本模块生成；手动触发由客户端 `Idempotency-Key` 派生。
 3. **不持有业务 Session**：每次回调由模块开启自己的事务。
-4. **与 M08**：合同检索后置时，本模块不产生该 task，10 行由 M08 直接初始化。
+4. **与 M08**：M08 始终创建 task、10 行和 queued Job；合同检索后置只表示 Handler 暂不执行，Job 保持 queued，不由 M11 另建 task。Job 自动重试复用原 Job/task/snapshot。
 
 ## 10. 验收标准
 
