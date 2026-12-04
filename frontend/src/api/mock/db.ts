@@ -29,8 +29,11 @@ import type {
   ItemConfirmStatus,
   ItemDetail,
   ItemValueInput,
+  Issue,
   Job,
   Material,
+  MaterialImpact as ApiMaterialImpact,
+  MaterialLinkTargetType as ApiMaterialLinkTargetType,
   Plan,
   Property,
   PropertyOverview,
@@ -52,8 +55,9 @@ import errorsFixture from "../../../../mock/fixtures/errors.json"
 import itemAssertionsFixture from "../../../../mock/fixtures/item_assertions.json"
 import itemRecheckFixture from "../../../../mock/fixtures/item_recheck.json"
 import itemsMixedFixture from "../../../../mock/fixtures/items_mixed.json"
+import issuesListFixture from "../../../../mock/fixtures/issues_list.json"
 import jobsFixture from "../../../../mock/fixtures/jobs.json"
-import materialImpactFixture from "../../../../mock/fixtures/material_impact.json"
+import materialLinksFixture from "../../../../mock/fixtures/material_links.json"
 import materialsListFixture from "../../../../mock/fixtures/materials_list.json"
 import planDetailFixture from "../../../../mock/fixtures/plan_detail.json"
 import plansListFixture from "../../../../mock/fixtures/plans_list.json"
@@ -68,24 +72,22 @@ import viewingsListFixture from "../../../../mock/fixtures/viewings_list.json"
  * ------------------------------------------------------------------------- */
 
 /** 材料引用目标六类型（ENUM_DICTIONARY §4 material_link.target_type） */
-export type MaterialLinkTargetType =
-  | "property"
-  | "communication"
-  | "viewing_record"
-  | "viewing_observation"
-  | "verification_task"
-  | "issue"
+export type MaterialLinkTargetType = ApiMaterialLinkTargetType
 
 /** fixture 的 Mock-only 差异候选值；_candidate_value 会被 asDto 剥离，不进入 DTO */
 type DifferenceFixture = Difference & { _candidate_value?: ItemValueInput }
 
-/** 删除影响预览（API_CONTRACT_V1 §4.7；OpenAPI 为内联响应结构） */
-export interface MaterialImpact {
+/** 材料引用记录（Mock 内部；OpenAPI 的目标六类型，无独立查询 DTO） */
+export interface MaterialLinkRecord {
   material_id: Uuid
-  links: { target_type: MaterialLinkTargetType; target_id: Uuid; label?: string | null }[]
-  affected_items: { will_clear: number; will_keep: number }
-  will_clear_assertions: number
+  target_type: MaterialLinkTargetType
+  target_id: Uuid
+  label?: string | null
+  created_at: string
 }
+
+/** 删除影响预览（API_CONTRACT_V1 §4.7；OpenAPI 为内联响应结构） */
+export type MaterialImpact = ApiMaterialImpact
 
 /** 错误样例（errors.json；包络依据 ERROR_CODE_V1 §1） */
 export interface MockErrorSample {
@@ -117,11 +119,15 @@ export interface MockDb {
   /** F14 adopt 所需的候选结构化值（Mock-only，不进入 DifferenceDTO） */
   differenceCandidateValues: Record<Uuid, ItemValueInput>
   materials: Material[]
-  materialImpacts: MaterialImpact[]
+  /** 材料引用关系（Mock 内部；不直接作为 DTO 返回） */
+  materialLinks: MaterialLinkRecord[]
+  /** 粘贴文本材料的 Mock 原文（不进入 Material DTO） */
+  materialContents: Record<Uuid, string>
   jobs: Job[]
   viewings: Viewing[]
   communications: Communication[]
   claims: Claim[]
+  issues: Issue[]
   comparisonResults: Result[]
   verificationTasks: VerificationTask[]
   adminOverview: AdminOverview
@@ -201,8 +207,9 @@ deepFreeze(errorsFixture)
 deepFreeze(itemAssertionsFixture)
 deepFreeze(itemRecheckFixture)
 deepFreeze(itemsMixedFixture)
+deepFreeze(issuesListFixture)
 deepFreeze(jobsFixture)
-deepFreeze(materialImpactFixture)
+deepFreeze(materialLinksFixture)
 deepFreeze(materialsListFixture)
 deepFreeze(planDetailFixture)
 deepFreeze(plansListFixture)
@@ -222,6 +229,7 @@ function createInitialDb(): MockDb {
   const itemHistory: History[] = []
   const itemPreviousStatus: Record<Uuid, ItemConfirmStatus> = {}
   const differenceCandidateValues: Record<Uuid, ItemValueInput> = {}
+  const materialContents: Record<Uuid, string> = {}
 
   // 计划：plans_list 为集合基线；plan_detail 为同 id 详情副本，键序无关比对后合并或记冲突
   const plans = asDto<Plan[]>(plansListFixture.items)
@@ -309,18 +317,46 @@ function createInitialDb(): MockDb {
     }
   }
 
+  const materialLinks = asDto<MaterialLinkRecord[]>(materialLinksFixture.items)
   const jobs = asDto<Job[]>(jobsFixture.items)
   const viewings = asDto<Viewing[]>(viewingsListFixture.items)
   const claims = asDto<Claim[]>(claimsListFixture.items)
+  const issues = asDto<Issue[]>(issuesListFixture.items)
   const comparisonResults = [asDto<Result>(comparisonResultFixture)]
   const verificationTasks = [asDto<VerificationTask>(verificationTaskFixture)]
-  const materialImpacts = [asDto<MaterialImpact>(materialImpactFixture)]
   const adminOverview = asDto<AdminOverview>(adminOverviewFixture)
   const user = asDto<User>(authMeFixture)
   const errorSamples = asDto<MockErrorSample[]>(errorsFixture.samples)
 
+  // recheck fixture 起始即待复核；补一条 recheck_entered 种子历史，保证
+  // GET /items/{iid}/history 能呈现“进入待复核”的既有状态（Mock 数据，不新增字段）。
+  const recheckSeedItem = items.find((item) => item.id === recheckDetail.id)
+  if (recheckSeedItem !== undefined && recheckSeedItem.confirm_status === "recheck") {
+    itemHistory.push({
+      id: 1,
+      item_id: recheckSeedItem.id,
+      event_type: "recheck_entered",
+      before_value: {
+        excerpt: null,
+        value_text: recheckSeedItem.baseline_value_text ?? null,
+        value_number: recheckSeedItem.baseline_value_number ?? null,
+        value_bool: recheckSeedItem.baseline_value_bool ?? null,
+        value_unit: recheckSeedItem.baseline_value_unit ?? null,
+      },
+      after_value: {
+        excerpt: null,
+        value_text: recheckSeedItem.value_text ?? null,
+        value_number: recheckSeedItem.value_number ?? null,
+        value_bool: recheckSeedItem.value_bool ?? null,
+        value_unit: recheckSeedItem.value_unit ?? null,
+      },
+      actor: "system",
+      created_at: recheckSeedItem.updated_at,
+    })
+  }
+
   // B3：悬空引用不做任何解析或校验——verification archive_item_id（…010/011/013/014）
-  // 与 claims resulting_issue_id（…c001，issues 集合尚无 fixture）按原样存储。
+  // 与 claims resulting_issue_id（…c001）按原样存储；issues fixture 已提供 c001。
 
   return {
     user,
@@ -334,11 +370,13 @@ function createInitialDb(): MockDb {
     differences,
     differenceCandidateValues,
     materials,
-    materialImpacts,
+    materialLinks,
+    materialContents,
     jobs,
     viewings,
     communications,
     claims,
+    issues,
     comparisonResults,
     verificationTasks,
     adminOverview,
@@ -449,6 +487,7 @@ export const mockJobs: CollectionOps<Job> = createCollectionOps((db) => db.jobs)
 export const mockViewings: CollectionOps<Viewing> = createCollectionOps((db) => db.viewings)
 export const mockCommunications: CollectionOps<Communication> = createCollectionOps((db) => db.communications)
 export const mockClaims: CollectionOps<Claim> = createCollectionOps((db) => db.claims)
+export const mockIssues: CollectionOps<Issue> = createCollectionOps((db) => db.issues)
 export const mockComparisonResults: CollectionOps<Result> = createCollectionOps((db) => db.comparisonResults)
 export const mockVerificationTasks: CollectionOps<VerificationTask> = createCollectionOps(
   (db) => db.verificationTasks,
@@ -479,19 +518,335 @@ export function getMockDifferenceCandidateValue(differenceId: Uuid): ItemValueIn
   return getMockDb().differenceCandidateValues[differenceId]
 }
 
-export function getMockMaterialImpact(materialId: Uuid): MaterialImpact | undefined {
-  return getMockDb().materialImpacts.find((o) => o.material_id === materialId)
+/** 信息项历史：按追加序（id 升序）返回；不存在返回空数组 */
+export function getMockItemHistory(itemId: Uuid): History[] {
+  return getMockDb()
+    .itemHistory.filter((record) => record.item_id === itemId)
+    .sort((left, right) => left.id - right.id)
 }
 
-export function upsertMockMaterialImpact(record: MaterialImpact): MaterialImpact {
-  const list = getMockDb().materialImpacts
-  const index = list.findIndex((o) => o.material_id === record.material_id)
-  if (index >= 0) {
-    list[index] = record
-  } else {
-    list.push(record)
-  }
+/** 材料引用记录（可按材料过滤） */
+export function getMockMaterialLinks(materialId?: Uuid): MaterialLinkRecord[] {
+  const links = getMockDb().materialLinks
+  return materialId === undefined ? links : links.filter((link) => link.material_id === materialId)
+}
+
+export function addMockMaterialLink(record: MaterialLinkRecord): MaterialLinkRecord {
+  getMockDb().materialLinks.push(record)
   return record
+}
+
+export function hasMockMaterialLink(
+  materialId: Uuid,
+  targetType: MaterialLinkTargetType,
+  targetId: Uuid,
+): boolean {
+  return getMockDb().materialLinks.some(
+    (link) =>
+      link.material_id === materialId &&
+      link.target_type === targetType &&
+      link.target_id === targetId,
+  )
+}
+
+export function removeMockMaterialLink(
+  materialId: Uuid,
+  targetType: MaterialLinkTargetType,
+  targetId: Uuid,
+): boolean {
+  const links = getMockDb().materialLinks
+  const index = links.findIndex(
+    (link) =>
+      link.material_id === materialId &&
+      link.target_type === targetType &&
+      link.target_id === targetId,
+  )
+  if (index < 0) {
+    return false
+  }
+  links.splice(index, 1)
+  return true
+}
+
+/** 粘贴文本材料的 Mock 原文；文件上传不存正文，返回 undefined */
+export function getMockMaterialContent(materialId: Uuid): string | undefined {
+  return getMockDb().materialContents[materialId]
+}
+
+export function setMockMaterialContent(materialId: Uuid, content: string): void {
+  getMockDb().materialContents[materialId] = content
+}
+
+/* ---------------------------------------------------------------------------
+ * F19 来源有效性与删除计划（impact 与 DELETE 共用的唯一判断）
+ *
+ * 正式规则（D-97 / A-01 / A-02）：
+ *   - 当前契约中唯一有效的来源状态是 available（deleted 不再支撑候选值）；
+ *   - 只有被删除材料独占的未确认候选值才清除；同一 Item 还有其他 available 来源时保留；
+ *   - 已确认/待复核信息项的内容、基线与确认状态不受影响。
+ * impact 展示与 DELETE 实际执行必须出自同一份计划，禁止各自推断。
+ * ------------------------------------------------------------------------- */
+
+/** 有效来源断言：OpenAPI AssertionDTO 只定义 available/deleted，available 为有效 */
+function isAvailableAssertion(assertion: Assertion): boolean {
+  return assertion.source_status === "available"
+}
+
+/** 断言是否由指定材料提供（材料断言 = source_type material + carrier_id 为该材料） */
+function isAssertionFromMaterial(assertion: Assertion, materialId: Uuid): boolean {
+  return assertion.source_type === "material" && assertion.carrier_id === materialId
+}
+
+/** 信息项是否存在可支撑候选值的有效来源断言 */
+export function hasAvailableItemAssertion(item: ItemDetail): boolean {
+  return (item.assertions ?? []).some(isAvailableAssertion)
+}
+
+/**
+ * 信息项是否存在候选值（按 value_type 判断值列，与界面“未填写”口径一致）。
+ * 手工录入允许值为空；空值候选不能用“按原值确认”直接入档。
+ */
+export function hasItemCandidateValue(item: ItemDetail): boolean {
+  if (item.value_type === "number") {
+    return item.value_number !== null && item.value_number !== undefined
+  }
+  if (item.value_type === "boolean") {
+    return item.value_bool !== null && item.value_bool !== undefined
+  }
+  return (item.value_text ?? "").trim() !== ""
+}
+
+interface MaterialDeletionItemPlan {
+  item: ItemDetail
+  /** 本材料当前有效、删除后将被置 deleted 的断言 */
+  matchedAssertions: Assertion[]
+  /** 排除本材料断言后，仍可支撑该信息项的其他有效断言数 */
+  otherAvailableAssertions: number
+}
+
+/** 删除影响计划：impact 计数与 DELETE 清理都只读取这一份结果 */
+export interface MaterialDeletionPlan {
+  materialId: Uuid
+  links: MaterialLinkRecord[]
+  items: MaterialDeletionItemPlan[]
+  /** 删除后候选值被清除的 pending 信息项 */
+  willClearItemIds: Uuid[]
+  /** 删除后值保留的信息项（其他来源支撑的 pending + confirmed/recheck） */
+  willKeepItemIds: Uuid[]
+  /** 命中并将在删除后置 deleted 的有效材料断言数 */
+  willClearAssertionCount: number
+}
+
+function buildMaterialDeletionPlan(materialId: Uuid): MaterialDeletionPlan | undefined {
+  const db = getMockDb()
+  const material = db.materials.find((record) => record.id === materialId)
+  if (material === undefined) {
+    return undefined
+  }
+
+  const links = db.materialLinks.filter((link) => link.material_id === materialId)
+  const plan: MaterialDeletionPlan = {
+    materialId,
+    links,
+    items: [],
+    willClearItemIds: [],
+    willKeepItemIds: [],
+    willClearAssertionCount: 0,
+  }
+
+  for (const item of db.items) {
+    const assertions = item.assertions ?? []
+    const matchedAssertions = assertions.filter(
+      (assertion) => isAssertionFromMaterial(assertion, materialId) && isAvailableAssertion(assertion),
+    )
+    if (matchedAssertions.length === 0) {
+      continue
+    }
+    plan.willClearAssertionCount += matchedAssertions.length
+    const otherAvailableAssertions = assertions.filter(
+      (assertion) => isAvailableAssertion(assertion) && !isAssertionFromMaterial(assertion, materialId),
+    ).length
+    plan.items.push({ item, matchedAssertions, otherAvailableAssertions })
+
+    if (item.confirm_status === "pending") {
+      if (otherAvailableAssertions === 0) {
+        plan.willClearItemIds.push(item.id)
+      } else {
+        plan.willKeepItemIds.push(item.id)
+      }
+    } else if (item.confirm_status === "confirmed" || item.confirm_status === "recheck") {
+      // 已确认/待复核值不清除（A-02 §9），计入“保留”口径
+      plan.willKeepItemIds.push(item.id)
+    }
+  }
+
+  return plan
+}
+
+/**
+ * 删除影响预览（F19，动态计算，不读取静态 fixture）
+ *
+ * - links：该材料当前仍有效的引用；
+ * - affected_items.will_clear：删除后候选值被清除的 pending 信息项
+ *   （仅本材料支撑，没有其他 available 来源）；
+ * - affected_items.will_keep：值保留的信息项——仍有其他有效来源的 pending，
+ *   以及 confirmed/recheck（已确认值不动）；
+ * - will_clear_assertions：命中并将在删除后置 deleted 的有效断言数。
+ * 墓碑材料按任务方案返回 200 + 空 links + 0 计数，不返回旧引用。
+ */
+export function getMockMaterialImpact(materialId: Uuid): MaterialImpact | undefined {
+  const db = getMockDb()
+  const material = db.materials.find((record) => record.id === materialId)
+  if (material === undefined) {
+    return undefined
+  }
+  if (material.is_deleted) {
+    return {
+      material_id: materialId,
+      links: [],
+      affected_items: { will_clear: 0, will_keep: 0 },
+      will_clear_assertions: 0,
+    }
+  }
+
+  const plan = buildMaterialDeletionPlan(materialId)
+  if (plan === undefined) {
+    return undefined
+  }
+
+  return {
+    material_id: materialId,
+    links: plan.links.map((link) => ({
+      target_type: link.target_type,
+      target_id: link.target_id,
+      label: link.label ?? null,
+    })),
+    affected_items: {
+      will_clear: plan.willClearItemIds.length,
+      will_keep: plan.willKeepItemIds.length,
+    },
+    will_clear_assertions: plan.willClearAssertionCount,
+  }
+}
+
+/** Mock 内时间戳（与 routes 的 nowIso 口径一致：+08:00 本地偏移） */
+function mockNowIso(): string {
+  return new Date(Date.now() + 8 * 3_600_000).toISOString().replace("Z", "+08:00")
+}
+
+/** 清除待确认候选值：四个值列全部清空，不动条件、名称、基线等元数据 */
+function clearCandidateValues(item: ItemDetail): void {
+  item.value_text = null
+  item.value_number = null
+  item.value_bool = null
+  item.value_unit = null
+}
+
+/** 断言墓碑化：删除材料后统一置 deleted 并清空摘录/定位（D-97） */
+function markAssertionDeleted(assertion: Assertion): void {
+  assertion.source_status = "deleted"
+  assertion.excerpt = null
+  assertion.locator = null
+}
+
+/**
+ * 墓碑删除（F19）：标记 is_deleted、解除全部 material_links、清理原文/解析缓存、
+ * 断言置 deleted 并清 excerpt/locator；随后按同一份删除计划：
+ *   - 清除没有其他有效来源的 pending 候选值；
+ *   - 保留仍有其他有效来源的 pending 候选值；
+ *   - confirmed/recheck 的值、基线与确认状态不变；
+ *   - 重算 source_status，并为每个受影响信息项追加 source_deleted 历史。
+ * 同时同步 Mock 中的断言/材料副本，保持与正式 schema 的关联语义一致：
+ *   - 差异断言（阶段四 §3.4.7 关联同一 source_assertions 行）；
+ *   - 沟通附件（正式设计经 MaterialLink 指向 canonical materials）。
+ */
+export function deleteMockMaterial(materialId: Uuid): boolean {
+  const db = getMockDb()
+  const material = db.materials.find((record) => record.id === materialId)
+  if (material === undefined) {
+    return false
+  }
+  if (material.is_deleted) {
+    return true
+  }
+
+  const plan = buildMaterialDeletionPlan(materialId)
+  if (plan === undefined) {
+    return false
+  }
+  const deletedAt = mockNowIso()
+  const clearIds = new Set(plan.willClearItemIds)
+
+  material.is_deleted = true
+  db.materialLinks = db.materialLinks.filter((link) => link.material_id !== materialId)
+  // 原文与解析缓存：Mock 只持有粘贴文本原文；断言 excerpt/locator 已在下方清除
+  delete db.materialContents[materialId]
+
+  // 差异断言：Mock 以独立副本存储（fixture id 与 source_assertions 不同），
+  // 正式 schema 中 difference_record_assertions.assertion_id 直接关联 source_assertions，
+  // 因此删除材料后必须同样墓碑化，避免 F14 把已删材料显示为可用来源。
+  for (const difference of db.differences) {
+    for (const assertion of difference.assertions ?? []) {
+      if (isAssertionFromMaterial(assertion, materialId)) {
+        markAssertionDeleted(assertion)
+      }
+    }
+  }
+
+  // 沟通附件：fixture 保存的是 Material 副本（B1 冲突证据不合并）；正式设计附件经
+  // MaterialLink 指向 canonical materials。这里同步墓碑标记，保留沟通侧 origin/created_at
+  // 等副本字段与附件关联，不删除历史沟通记录。
+  for (const communication of db.communications) {
+    for (const attachment of communication.attachments ?? []) {
+      if (attachment.id === materialId) {
+        attachment.is_deleted = true
+      }
+    }
+  }
+
+  for (const entry of plan.items) {
+    const { item, matchedAssertions } = entry
+    const before: History["before_value"] = {
+      excerpt:
+        matchedAssertions.find((assertion) => assertion.is_baseline)?.excerpt ??
+        matchedAssertions[0]?.excerpt ??
+        null,
+      value_text: item.value_text ?? null,
+      value_number: item.value_number ?? null,
+      value_bool: item.value_bool ?? null,
+      value_unit: item.value_unit ?? null,
+    }
+
+    for (const assertion of matchedAssertions) {
+      markAssertionDeleted(assertion)
+    }
+    if (item.confirm_status === "pending" && clearIds.has(item.id)) {
+      clearCandidateValues(item)
+    }
+
+    const assertions = item.assertions ?? []
+    const available = assertions.filter(isAvailableAssertion).length
+    item.source_status =
+      available === 0 ? "unavailable" : available < assertions.length ? "partial_deleted" : "available"
+
+    const after: History["after_value"] = {
+      excerpt: null,
+      value_text: item.value_text ?? null,
+      value_number: item.value_number ?? null,
+      value_bool: item.value_bool ?? null,
+      value_unit: item.value_unit ?? null,
+    }
+    addMockItemHistory({
+      item_id: item.id,
+      event_type: "source_deleted",
+      before_value: before,
+      after_value: after,
+      actor: "user",
+      created_at: deletedAt,
+    })
+  }
+
+  return true
 }
 
 export function getMockAdminOverview(): AdminOverview {

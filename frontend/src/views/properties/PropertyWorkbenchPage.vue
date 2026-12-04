@@ -31,6 +31,11 @@ import PageError from "../../components/PageError.vue"
 import SourceInfo from "../../components/SourceInfo.vue"
 import StatusBadge from "../../components/StatusBadge.vue"
 import ArchiveTab from "../../components/property/ArchiveTab.vue"
+import CommunicationsTab from "../../components/property/CommunicationsTab.vue"
+import IssuesTab from "../../components/property/IssuesTab.vue"
+import MaterialsTab from "../../components/property/MaterialsTab.vue"
+import VerificationsTab from "../../components/property/VerificationsTab.vue"
+import ViewingsTab from "../../components/property/ViewingsTab.vue"
 import { PROPERTY_STATUS_TEXT } from "../../types/enums"
 import type { Plan, Property, PropertyStatus } from "../../types/api"
 
@@ -78,7 +83,7 @@ const TABS: readonly TabDef[] = [
     key: "archive",
     label: "档案",
     title: "房源档案",
-    description: "按确认状态查看信息，处理待确认候选、待复核项与来源差异；来源历史在后续批次提供。",
+    description: "按确认状态查看信息，处理待确认候选、待复核项与来源差异；来源断言、变更历史与原文可在来源抽屉查看。",
     emptyTitle: "档案数据尚未接入",
     emptyDescription: "当前页签为结构预览。后续版本将在此展示已确认、待确认、待复核和已排除的信息。",
     blocks: [
@@ -106,7 +111,7 @@ const TABS: readonly TabDef[] = [
     key: "viewings",
     label: "看房",
     title: "看房记录",
-    description: "查看这套房的各次看房记录，并在后续版本中开始一次新的看房。",
+    description: "查看这套房的各次看房记录，记录现场清单与观察，并整理候选条目。",
     emptyTitle: "看房数据尚未接入",
     emptyDescription: "当前页签为结构预览。后续版本将在此展示看房历史与单次记录。",
     blocks: [
@@ -119,7 +124,7 @@ const TABS: readonly TabDef[] = [
     key: "communications",
     label: "沟通",
     title: "沟通记录",
-    description: "查看与这套房有关的沟通原文和版本，并在后续版本中新增沟通。",
+    description: "查看与这套房有关的沟通原文、版本与附件，审核 Agent 提取的候选承诺与事项。",
     emptyTitle: "沟通数据尚未接入",
     emptyDescription: "当前页签为结构预览。后续版本将在此展示沟通列表、详情与条目处置。",
     blocks: [
@@ -145,7 +150,7 @@ const TABS: readonly TabDef[] = [
     key: "verifications",
     label: "核对",
     title: "合同十项核对",
-    description: "发起或找回一次合同条款核对，逐项比对档案与合同。",
+    description: "查看已有核对任务与十项内容；发起与逐项处置待 M08 后端接入。",
     emptyTitle: "核对数据尚未接入",
     emptyDescription: "当前页签为结构预览。后续版本将在此展示核对任务与十项逐项处置。",
     blocks: [
@@ -527,6 +532,16 @@ onBeforeUnmount(() => {
           </header>
 
           <ArchiveTab v-if="activeTab === 'archive'" :pid="pid" />
+
+          <MaterialsTab v-else-if="activeTab === 'materials'" :pid="pid" />
+
+          <ViewingsTab v-else-if="activeTab === 'viewings'" :pid="pid" />
+
+          <CommunicationsTab v-else-if="activeTab === 'communications'" :pid="pid" />
+
+          <IssuesTab v-else-if="activeTab === 'issues'" :pid="pid" />
+
+          <VerificationsTab v-else-if="activeTab === 'verifications'" :pid="pid" />
 
           <template v-else>
             <EmptyState

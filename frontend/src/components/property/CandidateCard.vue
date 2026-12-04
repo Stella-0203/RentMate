@@ -13,6 +13,7 @@ import EntryCard from "../EntryCard.vue"
 import StatusBadge from "../StatusBadge.vue"
 import SourceAssertions from "./SourceAssertions.vue"
 import { formatItemValue } from "../../utils/item-value"
+import { candidateConfirmBlockReason, itemHasCandidateValue } from "../../utils/items"
 import {
   ITEM_SOURCE_STATUS_TEXT,
   ITEM_VALUE_TYPE_TEXT,
@@ -37,6 +38,7 @@ const emit = defineEmits<{
   (event: "confirm", payload: { value?: ItemValueInput }): void
   (event: "exclude"): void
   (event: "load-detail", itemId: string): void
+  (event: "source"): void
 }>()
 
 const showDetail = ref(false)
@@ -47,6 +49,10 @@ const editUnit = ref("")
 const editError = ref("")
 
 const isBoolean = computed(() => props.item.value_type === "boolean")
+const sourceInvalid = computed(() => props.item.source_status === "unavailable")
+const valueMissing = computed(() => !itemHasCandidateValue(props.item))
+/** 普通确认守卫：来源失效或候选值为空时不放行（修改后确认另行放行空值） */
+const confirmBlockReason = computed(() => candidateConfirmBlockReason(props.item))
 const sourceStatusText = computed(() => ITEM_SOURCE_STATUS_TEXT[props.item.source_status])
 const sourceStatusTone = computed<"neutral" | "warning" | "danger">(() => {
   if (props.item.source_status === "unavailable") {
@@ -70,7 +76,7 @@ function toggleDetail(): void {
 }
 
 function startEdit(): void {
-  if (isBoolean.value) {
+  if (isBoolean.value || sourceInvalid.value) {
     return
   }
   editing.value = true
@@ -94,7 +100,7 @@ function optionalUnit(): string | null {
 }
 
 function submitEdit(): void {
-  if (props.busy) {
+  if (props.busy || sourceInvalid.value) {
     return
   }
   if (props.item.value_type === "number") {
@@ -111,7 +117,7 @@ function submitEdit(): void {
 }
 
 function confirmOriginal(): void {
-  if (props.busy || isBoolean.value) {
+  if (props.busy || isBoolean.value || confirmBlockReason.value !== null) {
     return
   }
   emit("confirm", {})
@@ -147,17 +153,24 @@ function excludeItem(): void {
       <el-button size="small" :disabled="props.busy" @click="toggleDetail">
         {{ showDetail ? "收起依据" : "查看依据" }}
       </el-button>
+      <el-button size="small" text :disabled="props.busy" @click="emit('source')">
+        来源与历史
+      </el-button>
       <el-button
         size="small"
         type="primary"
         class="rm-brand-btn"
         :loading="props.busy"
-        :disabled="isBoolean"
+        :disabled="isBoolean || confirmBlockReason !== null"
         @click="confirmOriginal"
       >
         确认
       </el-button>
-      <el-button size="small" :disabled="props.busy || isBoolean" @click="startEdit">
+      <el-button
+        size="small"
+        :disabled="props.busy || isBoolean || sourceInvalid"
+        @click="startEdit"
+      >
         修改后确认
       </el-button>
       <el-button size="small" type="danger" plain :disabled="props.busy" @click="excludeItem">
@@ -187,6 +200,13 @@ function excludeItem(): void {
 
     <p v-if="isBoolean" class="boolean-hint">
       该候选为 Boolean 类型。确认请求体未定义 <code>value_bool</code>，本批不提供确认或修改后确认。
+    </p>
+
+    <p v-if="sourceInvalid" class="block-hint block-hint-danger">
+      {{ confirmBlockReason }}该信息项仍保留在原分区，但不能再确认为有效档案。
+    </p>
+    <p v-else-if="valueMissing && !isBoolean" class="block-hint block-hint-warning">
+      {{ confirmBlockReason }}
     </p>
 
     <div v-if="showDetail" class="detail-block">
@@ -294,6 +314,24 @@ function excludeItem(): void {
 
 .boolean-hint code {
   font-size: 11px;
+}
+
+.block-hint {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.block-hint-danger {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.block-hint-warning {
+  background: #fffbeb;
+  color: #b45309;
 }
 
 .detail-block {

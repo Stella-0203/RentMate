@@ -25,17 +25,30 @@
 import type {
   AdminOverview,
   ApiError,
+  Assertion,
+  ChecklistItem,
+  ChecklistItemSourceType,
   Claim,
+  ClaimDisposeAction,
   ClaimDisposition,
+  Communication,
+  CommunicationChannel,
+  CommunicationVersion,
+  ComparisonPlan,
   Difference,
   ErrorCode,
   History,
   HistoryValueSnapshot,
+  Issue,
+  IssueLink,
+  IssueLinkTargetType,
+  IssueStatus,
   Item,
   ItemConfirmStatus,
   ItemDetail,
   ItemValueInput,
   Job,
+  JobStatus,
   Material,
   PageMeta,
   Plan,
@@ -48,21 +61,29 @@ import type {
   User,
   VerificationTask,
   Viewing,
-  Communication,
+  ViewingObservation,
 } from "../../types/api"
 
-import type { MaterialImpact } from "./db"
+import type { MaterialImpact, MaterialLinkTargetType } from "./db"
 
 import {
   addMockItemHistory,
+  addMockMaterialLink,
   getMockAdminOverview,
   getMockDifferenceCandidateValue,
+  getMockItemHistory,
+  getMockMaterialContent,
   getMockMaterialImpact,
+  getMockMaterialLinks,
   getMockUser,
+  hasAvailableItemAssertion,
+  hasItemCandidateValue,
+  hasMockMaterialLink,
   mockClaims,
   mockCommunications,
   mockComparisonResults,
   mockDifferences,
+  mockIssues,
   mockItems,
   mockJobs,
   mockMaterials,
@@ -72,10 +93,21 @@ import {
   mockVerificationTasks,
   mockViewings,
   popMockItemPreviousStatus,
+  removeMockMaterialLink,
+  deleteMockMaterial,
   setMockItemPreviousStatus,
+  setMockMaterialContent,
 } from "./db"
 
 import { clearSession, getSession, getSessionUser, setSession, validateCsrf } from "./session"
+
+import { MAX_PASTED_TEXT_LENGTH, MAX_UPLOAD_BYTES } from "../../utils/upload"
+
+import {
+  MOCK_DOCX_BASE64,
+  MOCK_IMAGE_JPEG_BASE64,
+  MOCK_PDF_BASE64,
+} from "./material-assets"
 
 import manifestFixture from "../../../../mock/fixtures/_manifest.json"
 
@@ -122,6 +154,9 @@ interface MockRoute {
  * ------------------------------------------------------------------------- */
 
 let mockRequestIdCounter = 0
+
+/** 看房整理幂等键 → job_id（页面刷新后随模块重置） */
+const mockOrganizeJobs = new Map<string, string>()
 
 class MockHttpError extends Error {
   readonly status: number
@@ -243,6 +278,45 @@ const CLAIM_DISPOSITIONS = [
   "kept",
   "ignored",
 ] as const satisfies readonly ClaimDisposition[]
+
+const MATERIAL_LINK_TARGET_TYPES = [
+  "property",
+  "communication",
+  "viewing_record",
+  "viewing_observation",
+  "verification_task",
+  "issue",
+] as const satisfies readonly MaterialLinkTargetType[]
+
+const CHECKLIST_SOURCE_TYPES = [
+  "requirement",
+  "confirmed_item",
+  "pending_item",
+  "difference_item",
+] as const satisfies readonly ChecklistItemSourceType[]
+
+const ISSUE_STATUSES = [
+  "tracking",
+  "resolved",
+  "closed_unresolved",
+] as const satisfies readonly IssueStatus[]
+
+const ISSUE_LINK_TARGET_TYPES = [
+  "information_item",
+  "material",
+  "viewing_record",
+  "extracted_claim",
+  "verification_item",
+] as const satisfies readonly IssueLinkTargetType[]
+
+const JOB_STATUSES = [
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "needs_manual",
+  "cancelled",
+] as const satisfies readonly JobStatus[]
 
 /* ---------------------------------------------------------------------------
  * 处理器状态返回与认证请求体工具
@@ -407,6 +481,108 @@ function requireItem(iid: string): ItemDetail {
   return item
 }
 
+function requireMaterial(mid: string): Material {
+  const material = mockMaterials.byId(mid)
+  if (material === undefined) {
+    throw notFound()
+  }
+  return material
+}
+
+function propertyPlanId(pid: string): string | null {
+  return mockProperties.byId(pid)?.plan_id ?? null
+}
+
+/** 材料引用目标的计划归属；目标不存在返回 null（OpenAPI MAT-09 要求同计划） */
+function targetPlanId(targetType: MaterialLinkTargetType, targetId: string): string | null {
+  switch (targetType) {
+    case "property":
+      return propertyPlanId(targetId)
+    case "communication": {
+      const communication = mockCommunications.byId(targetId)
+      return communication === undefined ? null : propertyPlanId(communication.property_id)
+    }
+    case "viewing_record": {
+      const viewing = mockViewings.byId(targetId)
+      return viewing === undefined ? null : propertyPlanId(viewing.property_id)
+    }
+    case "viewing_observation": {
+      const viewing = mockViewings
+        .all()
+        .find((candidate) => (candidate.observations ?? []).some((observation) => observation.id === targetId))
+      return viewing === undefined ? null : propertyPlanId(viewing.property_id)
+    }
+    case "verification_task": {
+      const task = mockVerificationTasks.byId(targetId)
+      return task === undefined ? null : propertyPlanId(task.property_id)
+    }
+    case "issue": {
+      const issue = mockIssues.byId(targetId)
+      return issue === undefined ? null : propertyPlanId(issue.property_id)
+    }
+  }
+}
+
+function targetLabel(targetType: MaterialLinkTargetType, targetId: string): string | null {
+  switch (targetType) {
+    case "property":
+      return mockProperties.byId(targetId)?.name ?? null
+    case "communication": {
+      const communication = mockCommunications.byId(targetId)
+      return communication?.counterparty ?? communication?.occurred_at ?? null
+    }
+    case "viewing_record": {
+      const viewing = mockViewings.byId(targetId)
+      return viewing === undefined ? null : `看房 ${viewing.viewed_at}`
+    }
+    case "viewing_observation": {
+      const observation = mockViewings
+        .all()
+        .flatMap((viewing) => viewing.observations ?? [])
+        .find((candidate) => candidate.id === targetId)
+      return observation?.content ?? null
+    }
+    case "verification_task":
+      return "合同核对任务"
+    case "issue":
+      return mockIssues.byId(targetId)?.title ?? null
+  }
+}
+
+function asMaterialLinkTargetType(value: unknown): MaterialLinkTargetType | null {
+  return typeof value === "string" && (MATERIAL_LINK_TARGET_TYPES as readonly string[]).includes(value)
+    ? (value as MaterialLinkTargetType)
+    : null
+}
+
+/** Mock 二进制样例 base64 → Blob（仅 Mock 分支使用） */
+function base64ToBlob(base64: string, contentType: string): Blob {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return new Blob([bytes], { type: contentType })
+}
+
+function asChecklistSourceType(value: unknown): ChecklistItemSourceType | null {
+  return typeof value === "string" && (CHECKLIST_SOURCE_TYPES as readonly string[]).includes(value)
+    ? (value as ChecklistItemSourceType)
+    : null
+}
+
+function asIssueStatus(value: unknown): IssueStatus | null {
+  return typeof value === "string" && (ISSUE_STATUSES as readonly string[]).includes(value)
+    ? (value as IssueStatus)
+    : null
+}
+
+function asIssueLinkTargetType(value: unknown): IssueLinkTargetType | null {
+  return typeof value === "string" && (ISSUE_LINK_TARGET_TYPES as readonly string[]).includes(value)
+    ? (value as IssueLinkTargetType)
+    : null
+}
+
 /** 读取必填整数 version；缺失/非整数 → 422（契约确认/排除/恢复/recheck 均必填） */
 function readVersion(record: Record<string, unknown> | null, issues: ValidationIssue[]): number | null {
   const raw = record?.version
@@ -564,6 +740,179 @@ function applyItemValueInput(input: ItemValueInput): Partial<ItemDetail> {
   return patch
 }
 
+/** recheck payload 的值字段（OpenAPI 允许 value_bool；confirm 仍不开放） */
+interface RecheckValueFields {
+  value_text?: string | null
+  value_number?: number | null
+  value_bool?: boolean | null
+  value_unit?: string | null
+}
+
+interface RecheckSplitSideInput extends RecheckValueFields {
+  condition_label: string
+  name?: string | null
+}
+
+interface RecheckSplitPayloadInput {
+  original: RecheckSplitSideInput
+  sibling: RecheckSplitSideInput
+}
+
+function readRecheckValueFields(
+  raw: unknown,
+  issues: ValidationIssue[],
+  prefix: string,
+): RecheckValueFields | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    issues.push({ field: prefix, issue: "type" })
+    return undefined
+  }
+  const record = raw as Record<string, unknown>
+  const input: RecheckValueFields = {}
+
+  if (record.value_text !== undefined) {
+    if (record.value_text !== null && typeof record.value_text !== "string") {
+      issues.push({ field: `${prefix}.value_text`, issue: "type" })
+    } else {
+      input.value_text = record.value_text as string | null
+    }
+  }
+  if (record.value_number !== undefined) {
+    if (
+      record.value_number !== null &&
+      (typeof record.value_number !== "number" || !Number.isFinite(record.value_number))
+    ) {
+      issues.push({ field: `${prefix}.value_number`, issue: "type" })
+    } else {
+      input.value_number = record.value_number as number | null
+    }
+  }
+  if (record.value_bool !== undefined) {
+    if (record.value_bool !== null && typeof record.value_bool !== "boolean") {
+      issues.push({ field: `${prefix}.value_bool`, issue: "type" })
+    } else {
+      input.value_bool = record.value_bool as boolean | null
+    }
+  }
+  if (record.value_unit !== undefined) {
+    if (record.value_unit !== null && typeof record.value_unit !== "string") {
+      issues.push({ field: `${prefix}.value_unit`, issue: "type" })
+    } else {
+      input.value_unit = record.value_unit as string | null
+    }
+  }
+  if (
+    input.value_text !== undefined &&
+    input.value_text !== null &&
+    input.value_number !== undefined &&
+    input.value_number !== null
+  ) {
+    issues.push({ field: prefix, issue: "mutually_exclusive" })
+  }
+  return input
+}
+
+function readRecheckSplitSide(
+  raw: unknown,
+  prefix: string,
+  issues: ValidationIssue[],
+): RecheckSplitSideInput | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    issues.push({ field: `${prefix}.condition_label`, issue: raw === undefined || raw === null ? "required" : "type" })
+    return null
+  }
+  const record = raw as Record<string, unknown>
+  const rawLabel = record.condition_label
+  if (typeof rawLabel !== "string" || rawLabel.trim() === "") {
+    issues.push({
+      field: `${prefix}.condition_label`,
+      issue: rawLabel === undefined ? "required" : "invalid",
+    })
+    return null
+  }
+  const fields = readRecheckValueFields(raw, issues, prefix) ?? {}
+  let name: string | null | undefined
+  if (record.name !== undefined) {
+    if (record.name !== null && typeof record.name !== "string") {
+      issues.push({ field: `${prefix}.name`, issue: "type" })
+    } else {
+      name = record.name as string | null
+    }
+  }
+  return {
+    ...fields,
+    condition_label: rawLabel.trim(),
+    ...(name !== undefined ? { name } : {}),
+  }
+}
+
+function readRecheckSplitPayload(
+  raw: unknown,
+  issues: ValidationIssue[],
+): RecheckSplitPayloadInput | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    issues.push({ field: "payload", issue: raw === undefined || raw === null ? "required" : "type" })
+    return null
+  }
+  const record = raw as Record<string, unknown>
+  const original = readRecheckSplitSide(record.original, "payload.original", issues)
+  const sibling = readRecheckSplitSide(record.sibling, "payload.sibling", issues)
+  if (original === null || sibling === null) {
+    return null
+  }
+  return { original, sibling }
+}
+
+function hasRecheckValueInput(input: RecheckValueFields | undefined): boolean {
+  return (
+    input !== undefined &&
+    ((input.value_text !== undefined && input.value_text !== null && input.value_text.trim() !== "") ||
+      (input.value_number !== undefined && input.value_number !== null) ||
+      (input.value_bool !== undefined && input.value_bool !== null))
+  )
+}
+
+function applyRecheckValueInput(input: RecheckValueFields): Partial<ItemDetail> {
+  const patch: Partial<ItemDetail> = {}
+  if (input.value_text !== undefined) {
+    patch.value_text = input.value_text
+  }
+  if (input.value_number !== undefined) {
+    patch.value_number = input.value_number
+  }
+  if (input.value_bool !== undefined) {
+    patch.value_bool = input.value_bool
+  }
+  if (input.value_unit !== undefined) {
+    patch.value_unit = input.value_unit
+  }
+  if (patch.value_text !== undefined && patch.value_text !== null) {
+    patch.value_number = null
+  }
+  if (patch.value_number !== undefined && patch.value_number !== null) {
+    patch.value_text = null
+  }
+  return patch
+}
+
+function resolveRecheckValues(
+  input: RecheckValueFields,
+  fallback: Required<RecheckValueFields>,
+): Required<RecheckValueFields> {
+  const text = input.value_text !== undefined ? input.value_text : fallback.value_text
+  const number = input.value_number !== undefined ? input.value_number : fallback.value_number
+  const bool = input.value_bool !== undefined ? input.value_bool : fallback.value_bool
+  const unit = input.value_unit !== undefined ? input.value_unit : fallback.value_unit
+  if (text !== null && number !== null) {
+    // 校验阶段已拒绝；这里优先保留显式文本，避免同时写入两列
+    return { value_text: text, value_number: null, value_bool: bool, value_unit: unit }
+  }
+  return { value_text: text, value_number: number, value_bool: bool, value_unit: unit }
+}
+
 function appendItemHistory(
   itemId: string,
   eventType: History["event_type"],
@@ -593,11 +942,444 @@ function sortItemsForArchive(items: Item[]): Item[] {
   })
 }
 
-/** 材料按计划归属近似过滤（fixture 的材料集合即房源 …0001 的引用材料集；
- * 契约按材料引用（links）过滤，Mock 无 links 集合，取房源所属计划的材料集） */
+/** 引用到该房源的 active 材料（A1：按 property link 过滤，不再按计划近似） */
 function materialsForProperty(pid: string): Material[] {
   const property = requireProperty(pid)
-  return mockMaterials.all().filter((material) => material.plan_id === property.plan_id)
+  const linkedIds = new Set(
+    getMockMaterialLinks()
+      .filter((link) => link.target_type === "property" && link.target_id === pid)
+      .map((link) => link.material_id),
+  )
+  return mockMaterials
+    .all()
+    .filter((material) => material.plan_id === property.plan_id && linkedIds.has(material.id))
+}
+
+function readChecklistItem(
+  raw: unknown,
+  index: number,
+  issues: ValidationIssue[],
+): ChecklistItem | null {
+  const prefix = `checklist[${index}]`
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    issues.push({ field: prefix, issue: "type" })
+    return null
+  }
+  const record = raw as Record<string, unknown>
+  const rawId = record.id
+  const rawText = record.text
+  const rawSourceType = record.source_type
+  const rawChecked = record.checked
+  const rawOrder = record.order
+  if (typeof rawId !== "string" || rawId === "") {
+    issues.push({ field: `${prefix}.id`, issue: rawId === undefined ? "required" : "type" })
+  }
+  if (typeof rawText !== "string") {
+    issues.push({ field: `${prefix}.text`, issue: rawText === undefined ? "required" : "type" })
+  }
+  const sourceType = asChecklistSourceType(rawSourceType)
+  if (sourceType === null) {
+    issues.push({
+      field: `${prefix}.source_type`,
+      issue: rawSourceType === undefined ? "required" : "invalid",
+    })
+  }
+  if (typeof rawChecked !== "boolean") {
+    issues.push({
+      field: `${prefix}.checked`,
+      issue: rawChecked === undefined ? "required" : "type",
+    })
+  }
+  if (typeof rawOrder !== "number" || !Number.isInteger(rawOrder)) {
+    issues.push({
+      field: `${prefix}.order`,
+      issue: rawOrder === undefined ? "required" : "type",
+    })
+  }
+  const sourceRef = optionalNullableText(record.source_ref, `${prefix}.source_ref`, issues)
+  const note = optionalNullableText(record.note, `${prefix}.note`, issues)
+  if (
+    issues.length > 0 ||
+    typeof rawId !== "string" ||
+    typeof rawText !== "string" ||
+    typeof rawChecked !== "boolean" ||
+    typeof rawOrder !== "number" ||
+    sourceType === null
+  ) {
+    return null
+  }
+  return {
+    id: rawId,
+    text: rawText,
+    source_type: sourceType,
+    source_ref: sourceRef,
+    checked: rawChecked,
+    note,
+    order: rawOrder,
+  }
+}
+
+/** B13：PATCH checklist 为整份替换；返回 null 表示存在字段问题 */
+function readChecklist(raw: unknown, issues: ValidationIssue[]): ChecklistItem[] | null {
+  if (!Array.isArray(raw)) {
+    issues.push({ field: "checklist", issue: "type" })
+    return null
+  }
+  const items: ChecklistItem[] = []
+  for (let index = 0; index < raw.length; index += 1) {
+    const item = readChecklistItem(raw[index], index, issues)
+    if (item !== null) {
+      items.push(item)
+    }
+  }
+  return issues.length > 0 ? null : items
+}
+
+/** 看房清单缺省生成：待确认项 + 差异项 + 生效中的硬性需求（阶段五 §4 ViewingService.create） */
+function buildViewingChecklist(propertyId: string): ChecklistItem[] {
+  const property = requireProperty(propertyId)
+  const pendingItems = mockItems
+    .all()
+    .filter(
+      (item) =>
+        item.property_id === propertyId &&
+        item.confirm_status === "pending" &&
+        !item.has_open_difference,
+    )
+  const differenceItems = mockItems
+    .all()
+    .filter(
+      (item) =>
+        item.property_id === propertyId &&
+        item.has_open_difference &&
+        item.confirm_status !== "excluded",
+    )
+  const hardRequirements = mockRequirements
+    .all()
+    .filter(
+      (requirement) =>
+        requirement.plan_id === property.plan_id &&
+        requirement.status === "active" &&
+        requirement.kind === "hard",
+    )
+
+  const itemText = (item: ItemDetail): string => {
+    const label = item.condition_label?.trim() ?? ""
+    return label !== "" && !item.name.includes(label) ? `${item.name}（${label}）` : item.name
+  }
+  const rows: Omit<ChecklistItem, "id" | "order">[] = []
+  for (const item of pendingItems) {
+    rows.push({
+      text: itemText(item),
+      source_type: "pending_item",
+      source_ref: item.id,
+      checked: false,
+      note: null,
+    })
+  }
+  for (const item of differenceItems) {
+    rows.push({
+      text: itemText(item),
+      source_type: "difference_item",
+      source_ref: item.id,
+      checked: false,
+      note: null,
+    })
+  }
+  for (const requirement of hardRequirements) {
+    rows.push({
+      text: requirement.name,
+      source_type: "requirement",
+      source_ref: requirement.id,
+      checked: false,
+      note: null,
+    })
+  }
+  return rows.map((row, index) => ({
+    id: crypto.randomUUID(),
+    ...row,
+    order: index + 1,
+  }))
+}
+
+function emptyValueSnapshot(): HistoryValueSnapshot {
+  return { excerpt: null, value_text: null, value_number: null, value_bool: null, value_unit: null }
+}
+
+/* ---------------------------------------------------------------------------
+ * 沟通与 Claim 处置（F22/F23）
+ * ------------------------------------------------------------------------- */
+
+const COMMUNICATION_CHANNELS = ["wechat", "phone", "offline", "other"] as const satisfies readonly CommunicationChannel[]
+const CLAIM_DISPOSE_ACTIONS = [
+  "archive",
+  "create_issue",
+  "link_issue",
+  "keep",
+  "ignore",
+] as const satisfies readonly ClaimDisposeAction[]
+
+const CLAIM_DISPOSE_DISPOSITIONS: Record<ClaimDisposeAction, ClaimDisposition> = {
+  archive: "archived",
+  create_issue: "issue_created",
+  link_issue: "issue_linked",
+  keep: "kept",
+  ignore: "ignored",
+}
+
+function parseCommunicationChannel(value: unknown): CommunicationChannel | null | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (value === null) {
+    return null
+  }
+  if (typeof value !== "string") {
+    return undefined
+  }
+  return (COMMUNICATION_CHANNELS as readonly string[]).includes(value)
+    ? (value as CommunicationChannel)
+    : undefined
+}
+
+function requireCommunication(cid: string): Communication {
+  const communication = mockCommunications.byId(cid)
+  if (communication === undefined) {
+    throw notFound()
+  }
+  return communication
+}
+
+/**
+ * Mock 提取：按换行把沟通原文拆成待处置候选（claim_type=open_question）。
+ * 仅用于演示 F23 条目列表与五档处置，不代表真实 Agent 的分类/承诺判断。
+ */
+function extractCommunicationClaims(communication: Communication, version: CommunicationVersion): void {
+  const lines = Array.from(
+    new Set(
+      version.content
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line !== ""),
+    ),
+  ).slice(0, 50)
+  for (const line of lines) {
+    const exists = mockClaims
+      .all()
+      .some(
+        (claim) =>
+          claim.source_kind === "communication" &&
+          claim.source_id === version.id &&
+          (claim.content ?? "").trim() === line,
+      )
+    if (exists) {
+      continue
+    }
+    const claim: Claim = {
+      id: crypto.randomUUID(),
+      property_id: communication.property_id,
+      claim_type: "open_question",
+      content: line,
+      excerpt: line,
+      content_modified: false,
+      disposition: "pending",
+      source_kind: "communication",
+      source_id: version.id,
+      resulting_item_id: null,
+      resulting_issue_id: null,
+      available_for_verification: false,
+    }
+    mockClaims.add(claim)
+  }
+}
+
+function claimNature(claimType: Claim["claim_type"]): string {
+  if (claimType === "commitment") {
+    return "条件约定"
+  }
+  if (claimType === "condition") {
+    return "客观属性"
+  }
+  return "用户观察"
+}
+
+/** 写入档案：创建已确认信息项 + 以条目来源为载体的基线断言（Mock 行为） */
+function archiveClaimItem(claim: Claim, content: string): ItemDetail {
+  const property = requireProperty(claim.property_id)
+  const itemId = crypto.randomUUID()
+  const now = nowIso()
+  // 断言来源类型必须与条目来源一致：看房观察（carrier=观察 id）/ 沟通（carrier=版本 id）。
+  // 写死 communication 会让 F15 把看房来源误判为沟通版本，无法定位原文。
+  const sourceType: Assertion["source_type"] =
+    claim.source_kind === "viewing_observation" ? "viewing_observation" : "communication"
+  const assertion: Assertion = {
+    id: crypto.randomUUID(),
+    item_id: itemId,
+    source_type: sourceType,
+    carrier_id: claim.source_id ?? null,
+    role: "baseline",
+    excerpt: claim.excerpt ?? content,
+    locator: null,
+    source_status: "available",
+    is_baseline: true,
+  }
+  const name = content.length > 60 ? `${content.slice(0, 60)}…` : content
+  const item: ItemDetail = {
+    id: itemId,
+    property_id: property.id,
+    item_code: null,
+    name: name === "" ? "沟通条目" : name,
+    category: "其他",
+    nature: claimNature(claim.claim_type),
+    value_type: "text",
+    value_text: content,
+    value_number: null,
+    value_bool: null,
+    value_unit: null,
+    condition_label: null,
+    group_id: null,
+    confirm_status: "confirmed",
+    has_open_difference: false,
+    source_status: "available",
+    baseline_value_text: content,
+    baseline_value_number: null,
+    baseline_value_bool: null,
+    baseline_value_unit: null,
+    assertion_count: 1,
+    version: 1,
+    updated_at: now,
+    assertions: [assertion],
+    recheck_context: null,
+  }
+  mockItems.add(item)
+  appendItemHistory(item.id, "created", emptyValueSnapshot(), itemValueSnapshot(item))
+  return item
+}
+
+/** 新建问题：以条目内容为标题，并建立 extracted_claim 依据 */
+function createIssueForClaim(claim: Claim, content: string): Issue {
+  const title = content.length > 200 ? `${content.slice(0, 200)}…` : content
+  const issue: Issue = {
+    id: crypto.randomUUID(),
+    property_id: claim.property_id,
+    title: title === "" ? "沟通条目问题" : title,
+    description: null,
+    status: "tracking",
+    created_at: nowIso(),
+    links: [
+      {
+        target_type: "extracted_claim",
+        target_id: claim.id,
+        label: content.length > 80 ? `${content.slice(0, 80)}…` : content,
+      },
+    ],
+    logs: [],
+  }
+  mockIssues.add(issue)
+  return issue
+}
+
+/** 关联已有问题：问题须存在且属于同房源；补 extracted_claim 依据 */
+function linkIssueForClaim(claim: Claim, issueId: string, content: string): Issue {
+  const issue = mockIssues.byId(issueId)
+  if (issue === undefined || issue.property_id !== claim.property_id) {
+    throw notFound()
+  }
+  const links = issue.links ?? []
+  const exists = links.some(
+    (link) => link.target_type === "extracted_claim" && link.target_id === claim.id,
+  )
+  if (!exists) {
+    mockIssues.update(issue.id, {
+      links: [
+        ...links,
+        {
+          target_type: "extracted_claim",
+          target_id: claim.id,
+          label: content.length > 80 ? `${content.slice(0, 80)}…` : content,
+        },
+      ],
+    })
+  }
+  return mockIssues.byId(issue.id) ?? issue
+}
+
+/** 问题依据目标：存在时返回 label（可为 null），不存在返回 undefined */
+function findIssueLinkTarget(
+  targetType: IssueLinkTargetType,
+  targetId: string,
+): { label: string | null } | undefined {
+  switch (targetType) {
+    case "information_item": {
+      const item = mockItems.byId(targetId)
+      return item === undefined ? undefined : { label: item.name }
+    }
+    case "material": {
+      const material = mockMaterials.byId(targetId)
+      return material === undefined ? undefined : { label: material.original_filename }
+    }
+    case "viewing_record": {
+      const viewing = mockViewings.byId(targetId)
+      return viewing === undefined ? undefined : { label: `看房 ${viewing.viewed_at}` }
+    }
+    case "extracted_claim": {
+      const claim = mockClaims.byId(targetId)
+      return claim === undefined ? undefined : { label: claim.content ?? claim.excerpt ?? null }
+    }
+    case "verification_item": {
+      const task = mockVerificationTasks
+        .all()
+        .find((candidate) => candidate.items.some((item) => item.id === targetId))
+      if (task === undefined) {
+        return undefined
+      }
+      const item = task.items.find((candidate) => candidate.id === targetId)
+      return { label: item?.display_hint ?? item?.item_code ?? null }
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 比较方案（M10 暂缓）
+ *
+ * 契约 GET /plans/{id}/comparisons、GET /comparisons/{cid}、GET /comparisons/{cid}/results
+ * 已在 OpenAPI 声明，但后端 M10 未实现，也没有方案 fixture。
+ * Mock 不生成新结果：仅从既有 comparison_result.json 快照反推方案元数据，
+ * 供 F09 只读展示与 F10 结果入口；创建/维度编辑/加入房源/生成快照均不提供。
+ * ------------------------------------------------------------------------- */
+
+function deriveComparisonPlan(comparisonId: string): ComparisonPlan | undefined {
+  const result = mockComparisonResults
+    .all()
+    .find((candidate) => candidate.comparison_id === comparisonId)
+  if (result === undefined) {
+    return undefined
+  }
+  const propertyIds = result.columns
+    .map((column) => column.property_id)
+    .filter((id): id is string => typeof id === "string" && id !== "")
+  if (propertyIds.length < 2) {
+    return undefined
+  }
+  const properties = propertyIds.map((id) => mockProperties.byId(id))
+  if (properties.some((property) => property === undefined)) {
+    return undefined
+  }
+  const resolved = properties.filter((property): property is Property => property !== undefined)
+  const planId = resolved[0]?.plan_id
+  if (planId === undefined || resolved.some((property) => property.plan_id !== planId)) {
+    return undefined
+  }
+  const names = result.columns.map(
+    (column) => column.property_name?.trim() || column.property_id || "未命名房源",
+  )
+  return {
+    id: comparisonId,
+    plan_id: planId,
+    name: `${names.join(" vs ")}（预置比较）`,
+    dimensions: result.rows.map((row) => row.dimension),
+    property_ids: propertyIds,
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -904,7 +1686,9 @@ const mockRoutes: MockRoute[] = [
     method: "PATCH",
     pattern: "requirements/:rid",
     handler: ({ params, body }) => {
-      // 契约 yaml:734-754：部分更新 name/content/kind/importance/status，未传字段保持原值。
+      // 契约 yaml:734-754 当前只声明 name/content/kind/importance/status；
+      // B2 已确认开放 dimension/unit/operator/value_number/value_text，OpenAPI 待同步，
+      // Mock 先行支持这些字段（未传保持原值，显式 null 清空可空字段）。
       // 已删除再修改 → 409 STATE_ILLEGAL（ERROR_CODE_V1 §3 plans/requirements 行）；
       // shelved→active 本期不支持恢复 → 409（yaml:739/751；Q-API-2）。
       // PATCH 请求体无 plan_id 字段，跨计划改属在契约层面不可能（D3-B1 §6.6 边界）。
@@ -950,6 +1734,40 @@ const mockRoutes: MockRoute[] = [
 
       if (record?.importance !== undefined) {
         patch.importance = asOptionalImportance(record.importance, "importance", issues)
+      }
+
+      // B2：结构化条件字段。OpenAPI PATCH 尚未声明，按已确认规则在 Mock 中先行支持。
+      if (record?.dimension !== undefined) {
+        const rawDimension = record.dimension
+        if (typeof rawDimension !== "string") {
+          issues.push({ field: "dimension", issue: "type" })
+        } else if (rawDimension.length < 1) {
+          issues.push({ field: "dimension", issue: "min_length" })
+        } else if (rawDimension.length > 32) {
+          issues.push({ field: "dimension", issue: "max_length" })
+        } else {
+          patch.dimension = rawDimension
+        }
+      }
+
+      if (record?.unit !== undefined) {
+        patch.unit = optionalNullableText(record.unit, "unit", issues)
+      }
+      if (record?.operator !== undefined) {
+        patch.operator = optionalNullableText(record.operator, "operator", issues)
+      }
+      if (record?.value_text !== undefined) {
+        patch.value_text = optionalNullableText(record.value_text, "value_text", issues)
+      }
+      if (record?.value_number !== undefined) {
+        const rawValueNumber = record.value_number
+        if (rawValueNumber === null) {
+          patch.value_number = null
+        } else if (typeof rawValueNumber !== "number" || !Number.isFinite(rawValueNumber)) {
+          issues.push({ field: "value_number", issue: "type" })
+        } else {
+          patch.value_number = rawValueNumber
+        }
       }
 
       if (record?.status !== undefined) {
@@ -1160,6 +1978,83 @@ const mockRoutes: MockRoute[] = [
     },
   },
   {
+    method: "POST",
+    pattern: "properties/:pid/items",
+    handler: ({ params, body }) => {
+      // F16：手动录入，结果必须为 pending；不创建 manual Assertion。
+      const property = requireProperty(params.pid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const rawName = record?.name
+      const rawCategory = record?.category
+      const rawNature = record?.nature
+      const rawValueType = record?.value_type
+      if (typeof rawName !== "string") {
+        issues.push({ field: "name", issue: rawName === undefined ? "required" : "type" })
+      }
+      if (typeof rawCategory !== "string") {
+        issues.push({ field: "category", issue: rawCategory === undefined ? "required" : "type" })
+      }
+      if (typeof rawNature !== "string" || rawNature.length < 1) {
+        issues.push({
+          field: "nature",
+          issue: rawNature === undefined ? "required" : rawNature === "" ? "min_length" : "type",
+        })
+      }
+      const valueType: Item["value_type"] | null =
+        rawValueType === "text" ||
+        rawValueType === "number" ||
+        rawValueType === "boolean" ||
+        rawValueType === "enum"
+          ? rawValueType
+          : null
+      if (valueType === null) {
+        issues.push({
+          field: "value_type",
+          issue: rawValueType === undefined ? "required" : "invalid",
+        })
+      }
+      const valueInput = readItemValueInput(record, issues)
+      const itemCode = optionalNullableText(record?.item_code, "item_code", issues)
+      const conditionLabel = optionalNullableText(record?.condition_label, "condition_label", issues)
+      if (
+        issues.length > 0 ||
+        typeof rawName !== "string" ||
+        typeof rawCategory !== "string" ||
+        typeof rawNature !== "string" ||
+        valueType === null
+      ) {
+        throw mockError(422, "VALIDATION_FAILED", "信息项校验失败", issues)
+      }
+
+      const item: ItemDetail = {
+        id: crypto.randomUUID(),
+        property_id: property.id,
+        item_code: itemCode,
+        name: rawName,
+        category: rawCategory,
+        nature: rawNature,
+        value_type: valueType,
+        value_text: valueInput?.value_text ?? null,
+        value_number: valueInput?.value_number ?? null,
+        value_bool: null,
+        value_unit: valueInput?.value_unit ?? null,
+        condition_label: conditionLabel,
+        group_id: null,
+        confirm_status: "pending",
+        has_open_difference: false,
+        source_status: "available",
+        assertion_count: 0,
+        version: 1,
+        updated_at: nowIso(),
+        recheck_context: null,
+      }
+      mockItems.add(item)
+      appendItemHistory(item.id, "created", emptyValueSnapshot(), itemValueSnapshot(item))
+      return { status: 201, body: toItemListItem(item) }
+    },
+  },
+  {
     method: "GET",
     pattern: "items/:iid",
     handler: ({ params }) => {
@@ -1168,6 +2063,14 @@ const mockRoutes: MockRoute[] = [
         throw notFound()
       }
       return detail
+    },
+  },
+  {
+    method: "GET",
+    pattern: "items/:iid/history",
+    handler: ({ params }) => {
+      requireItem(params.iid)
+      return { items: getMockItemHistory(params.iid) }
     },
   },
   {
@@ -1184,8 +2087,25 @@ const mockRoutes: MockRoute[] = [
       if (issues.length > 0 || version === null) {
         throw mockError(422, "VALIDATION_FAILED", "确认参数校验失败", issues)
       }
-      if (item.confirm_status !== "pending" && item.confirm_status !== "recheck") {
+      if (item.confirm_status !== "pending") {
         throw mockError(409, "STATE_ILLEGAL", "当前状态不能确认")
+      }
+      // A-04：来源全部失效的候选不能重新确认为有效档案；该规则同时保护页面与直接调用。
+      const assertions = item.assertions ?? []
+      if (
+        item.source_status === "unavailable" ||
+        (assertions.length > 0 && !hasAvailableItemAssertion(item))
+      ) {
+        throw mockError(
+          409,
+          "STATE_ILLEGAL",
+          "该候选的来源已全部失效，候选值已按删除规则清除，不能确认",
+        )
+      }
+      if (valueInput === undefined && !hasItemCandidateValue(item)) {
+        throw mockError(422, "VALIDATION_FAILED", "候选值为空，不能直接确认", [
+          { field: "value", issue: "required" },
+        ])
       }
       assertItemVersion(item, version)
 
@@ -1281,8 +2201,9 @@ const mockRoutes: MockRoute[] = [
     method: "POST",
     pattern: "items/:iid/recheck",
     handler: ({ params, body }) => {
-      // 契约 yaml:1182 / API_CONTRACT_V1 §4.4：keep/adopt 回 confirmed；uncertain 保持
-      // recheck 并开差异；split 需接口负责人确认兄弟项语义，本批不实现。
+      // A6/D-104：keep/adopt/split/uncertain 四出口。
+      // split payload 依据 OpenAPI /items/{iid}/recheck 的 original/sibling；
+      // 不创建 Assertion、不套用 F14 差异 split 语义。
       const item = requireItem(params.iid)
       const record = asRecord(body)
       const issues: ValidationIssue[] = []
@@ -1296,11 +2217,6 @@ const mockRoutes: MockRoute[] = [
       }
       if (item.confirm_status !== "recheck") {
         throw mockError(409, "STATE_ILLEGAL", "当前不是待复核状态")
-      }
-      if (outcome === "split") {
-        throw mockError(422, "VALIDATION_FAILED", "拆分信息待接口确认，本批不开放", [
-          { field: "outcome", issue: "not_supported" },
-        ])
       }
       assertItemVersion(item, version)
 
@@ -1318,28 +2234,106 @@ const mockRoutes: MockRoute[] = [
           throw notFound()
         }
         appendItemHistory(item.id, "difference_opened", before, itemValueSnapshot(updated))
+      } else if (outcome === "split") {
+        const split = readRecheckSplitPayload(record?.payload, issues)
+        if (issues.length > 0 || split === null) {
+          throw mockError(422, "VALIDATION_FAILED", "拆分参数校验失败", issues)
+        }
+
+        const groupId = item.group_id ?? crypto.randomUUID()
+        const originalValues = resolveRecheckValues(split.original, {
+          value_text: item.value_text ?? null,
+          value_number: item.value_number ?? null,
+          value_bool: item.value_bool ?? null,
+          value_unit: item.value_unit ?? null,
+        })
+        const after = item.recheck_context?.after
+        const siblingValues = resolveRecheckValues(split.sibling, {
+          value_text: after?.value_text ?? item.value_text ?? null,
+          value_number: after?.value_number ?? item.value_number ?? null,
+          value_bool: after?.value_bool ?? item.value_bool ?? null,
+          value_unit: after?.value_unit ?? item.value_unit ?? null,
+        })
+
+        updated = mockItems.update(item.id, {
+          ...originalValues,
+          condition_label: split.original.condition_label,
+          group_id: groupId,
+          confirm_status: "confirmed",
+          baseline_value_text: originalValues.value_text,
+          baseline_value_number: originalValues.value_number,
+          baseline_value_bool: originalValues.value_bool,
+          baseline_value_unit: originalValues.value_unit,
+          version: item.version + 1,
+          updated_at: nowIso(),
+          recheck_context: null,
+        })
+        if (updated === undefined) {
+          throw notFound()
+        }
+
+        const siblingName =
+          typeof split.sibling.name === "string" && split.sibling.name.trim() !== ""
+            ? split.sibling.name.trim()
+            : item.name
+        const sibling: ItemDetail = {
+          id: crypto.randomUUID(),
+          property_id: item.property_id,
+          item_code: item.item_code ?? null,
+          name: siblingName,
+          category: item.category,
+          nature: item.nature,
+          value_type: item.value_type,
+          ...siblingValues,
+          condition_label: split.sibling.condition_label,
+          group_id: groupId,
+          confirm_status: "confirmed",
+          has_open_difference: false,
+          source_status: "available",
+          baseline_value_text: siblingValues.value_text,
+          baseline_value_number: siblingValues.value_number,
+          baseline_value_bool: siblingValues.value_bool,
+          baseline_value_unit: siblingValues.value_unit,
+          assertion_count: 0,
+          version: 1,
+          updated_at: nowIso(),
+          recheck_context: null,
+        }
+        mockItems.add(sibling)
+
+        appendItemHistory(item.id, "condition_split", before, itemValueSnapshot(updated))
+        appendItemHistory(item.id, "recheck_resolved", before, itemValueSnapshot(updated))
+        appendItemHistory(
+          sibling.id,
+          "created",
+          { excerpt: null, value_text: null, value_number: null, value_bool: null, value_unit: null },
+          itemValueSnapshot(sibling),
+        )
+        return { items: [toItemListItem(updated), toItemListItem(sibling)] }
       } else {
-        const patch = outcome === "adopt" ? readItemValueInput(record?.payload, issues) : undefined
+        const patch = outcome === "adopt" ? readRecheckValueFields(record?.payload, issues, "payload") : undefined
         const after = item.recheck_context?.after
         const adoptedInput =
-          outcome === "adopt" && !hasItemValueInput(patch) && after !== undefined
+          outcome === "adopt" && !hasRecheckValueInput(patch) && after !== undefined
             ? {
                 value_text: after.value_text ?? null,
                 value_number: after.value_number ?? null,
+                value_bool: after.value_bool ?? null,
                 value_unit: after.value_unit ?? null,
               }
             : patch
         if (issues.length > 0) {
           throw mockError(422, "VALIDATION_FAILED", "重新核对参数校验失败", issues)
         }
-        if (outcome === "adopt" && !hasItemValueInput(adoptedInput)) {
+        if (outcome === "adopt" && !hasRecheckValueInput(adoptedInput)) {
           throw mockError(422, "VALIDATION_FAILED", "采纳新值缺少可用的值", [
             { field: "payload", issue: "required" },
           ])
         }
-        const valuePatch = outcome === "adopt" ? applyItemValueInput(adoptedInput ?? {}) : {}
+        const valuePatch = outcome === "adopt" ? applyRecheckValueInput(adoptedInput ?? {}) : {}
         const nextText = valuePatch.value_text !== undefined ? valuePatch.value_text : item.value_text ?? null
         const nextNumber = valuePatch.value_number !== undefined ? valuePatch.value_number : item.value_number ?? null
+        const nextBool = valuePatch.value_bool !== undefined ? valuePatch.value_bool : item.value_bool ?? null
         const nextUnit = valuePatch.value_unit !== undefined ? valuePatch.value_unit : item.value_unit ?? null
         updated = mockItems.update(item.id, {
           ...valuePatch,
@@ -1347,7 +2341,7 @@ const mockRoutes: MockRoute[] = [
           has_open_difference: false,
           baseline_value_text: nextText,
           baseline_value_number: nextNumber,
-          baseline_value_bool: item.value_bool ?? null,
+          baseline_value_bool: nextBool,
           baseline_value_unit: nextUnit,
           version: item.version + 1,
           updated_at: nowIso(),
@@ -1359,6 +2353,9 @@ const mockRoutes: MockRoute[] = [
         appendItemHistory(item.id, "recheck_resolved", before, itemValueSnapshot(updated))
       }
 
+      if (updated === undefined) {
+        throw notFound()
+      }
       return { items: [toItemListItem(updated)] }
     },
   },
@@ -1479,6 +2476,264 @@ const mockRoutes: MockRoute[] = [
     },
   },
   {
+    method: "POST",
+    pattern: "properties/:pid/materials",
+    handler: ({ params, body }) => {
+      // MAT-02：multipart file 或 JSON content_text。上传成功后自动 link 到 property（A1）。
+      const property = requireProperty(params.pid)
+      let filename = ""
+      let mimeType = ""
+      let byteSize = 0
+      let contentText: string | null = null
+
+      if (body instanceof FormData) {
+        const file = body.get("file")
+        if (!(file instanceof File)) {
+          throw mockError(422, "VALIDATION_FAILED", "材料信息校验失败", [
+            { field: "file", issue: "required" },
+          ])
+        }
+        if (file.size <= 0) {
+          throw mockError(422, "VALIDATION_FAILED", "材料信息校验失败", [
+            { field: "file", issue: "empty" },
+          ])
+        }
+        if (file.size > MAX_UPLOAD_BYTES) {
+          throw mockError(413, "PAYLOAD_TOO_LARGE", "文件不能超过 20MB")
+        }
+        filename = file.name.trim() === "" ? "未命名文件" : file.name
+        mimeType = file.type.trim() === "" ? "application/octet-stream" : file.type
+        byteSize = file.size
+      } else {
+        const record = asRecord(body)
+        if (record === null) {
+          throw mockError(422, "VALIDATION_FAILED", "材料信息校验失败", [
+            { field: "content_text", issue: "required" },
+          ])
+        }
+        const rawContent = record.content_text
+        if (typeof rawContent !== "string") {
+          throw mockError(422, "VALIDATION_FAILED", "材料信息校验失败", [
+            { field: "content_text", issue: rawContent === undefined ? "required" : "type" },
+          ])
+        }
+        if (rawContent.length > MAX_PASTED_TEXT_LENGTH) {
+          throw mockError(422, "VALIDATION_FAILED", "材料信息校验失败", [
+            { field: "content_text", issue: "max_length" },
+          ])
+        }
+        const rawFilename = record.original_filename
+        if (rawFilename !== undefined && rawFilename !== null && typeof rawFilename !== "string") {
+          throw mockError(422, "VALIDATION_FAILED", "材料信息校验失败", [
+            { field: "original_filename", issue: "type" },
+          ])
+        }
+        contentText = rawContent
+        filename =
+          typeof rawFilename === "string" && rawFilename.trim() !== ""
+            ? rawFilename.trim()
+            : "粘贴文本.txt"
+        mimeType = "text/plain"
+        byteSize = new Blob([rawContent]).size
+      }
+
+      const materialId = crypto.randomUUID()
+      const isImage = mimeType.toLowerCase().startsWith("image/")
+      const job: Job | null = isImage
+        ? null
+        : {
+            id: crypto.randomUUID(),
+            task_type: "extract_material",
+            status: "queued",
+            attempt: 1,
+            max_attempts: 3,
+            target_type: "material",
+            target_id: materialId,
+            error_code: null,
+            error_message: null,
+            result_summary: null,
+            replayed: false,
+            queued_at: nowIso(),
+            started_at: null,
+            finished_at: null,
+          }
+      if (job !== null) {
+        mockJobs.add(job)
+      }
+
+      const material: Material = {
+        id: materialId,
+        plan_id: property.plan_id,
+        origin: "upload",
+        original_filename: filename,
+        mime_type: mimeType,
+        byte_size: byteSize,
+        // 图片只保存；正式 stored 状态尚未进入 OpenAPI，沿用 pending 且不建 Job。
+        parse_status: "pending",
+        parse_error: null,
+        is_deleted: false,
+        latest_job: job,
+        created_at: nowIso(),
+      }
+      mockMaterials.add(material)
+      if (contentText !== null) {
+        setMockMaterialContent(material.id, contentText)
+      }
+      addMockMaterialLink({
+        material_id: material.id,
+        target_type: "property",
+        target_id: property.id,
+        label: property.name,
+        created_at: nowIso(),
+      })
+      return { status: 202, body: { material, job } }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "materials/:mid",
+    handler: ({ params }) => {
+      return { ...requireMaterial(params.mid) }
+    },
+  },
+  {
+    method: "DELETE",
+    pattern: "materials/:mid",
+    handler: ({ params }) => {
+      // OpenAPI：墓碑删除，204 幂等；删除后解除全部引用、断言置 deleted。
+      if (!deleteMockMaterial(params.mid)) {
+        throw notFound()
+      }
+      return { status: 204, body: null }
+    },
+  },
+  {
+    method: "POST",
+    pattern: "materials/:mid/links",
+    handler: ({ params, body }) => {
+      const material = requireMaterial(params.mid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const targetType = asMaterialLinkTargetType(record?.target_type)
+      if (targetType === null) {
+        issues.push({
+          field: "target_type",
+          issue: record?.target_type === undefined ? "required" : "invalid",
+        })
+      }
+      const rawTargetId = record?.target_id
+      if (typeof rawTargetId !== "string" || rawTargetId === "") {
+        issues.push({
+          field: "target_id",
+          issue: rawTargetId === undefined ? "required" : "type",
+        })
+      }
+      if (issues.length > 0 || targetType === null || typeof rawTargetId !== "string") {
+        throw mockError(422, "VALIDATION_FAILED", "材料引用参数校验失败", issues)
+      }
+      const targetPlan = targetPlanId(targetType, rawTargetId)
+      if (targetPlan === null || targetPlan !== material.plan_id) {
+        throw mockError(404, "OVERREACH", "资源不存在")
+      }
+      if (hasMockMaterialLink(material.id, targetType, rawTargetId)) {
+        throw mockError(409, "STATE_ILLEGAL", "材料引用已存在")
+      }
+      addMockMaterialLink({
+        material_id: material.id,
+        target_type: targetType,
+        target_id: rawTargetId,
+        label: targetLabel(targetType, rawTargetId),
+        created_at: nowIso(),
+      })
+      return { status: 201, body: null }
+    },
+  },
+  {
+    method: "DELETE",
+    pattern: "materials/:mid/links/:target_type/:target_id",
+    handler: ({ params }) => {
+      const material = requireMaterial(params.mid)
+      const targetType = asMaterialLinkTargetType(params.target_type)
+      if (targetType === null) {
+        throw mockError(422, "VALIDATION_FAILED", "材料引用参数校验失败", [
+          { field: "target_type", issue: "invalid" },
+        ])
+      }
+      if (!removeMockMaterialLink(material.id, targetType, params.target_id)) {
+        throw notFound()
+      }
+      return { status: 204, body: null }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "materials/:mid/content",
+    handler: ({ params }) => {
+      // F18：Mock 返回可真实预览/下载的示例文件（JPEG/PDF/DOCX），并用
+      // x-mock-placeholder 标记“非 fixture 原始文件”；真实后端返回真实文件流。
+      // 粘贴文本材料返回用户实际保存的正文；文件上传的文本在 Mock 中仍是占位文本。
+      const material = mockMaterials.byId(params.mid)
+      if (material === undefined || material.is_deleted) {
+        throw notFound()
+      }
+      const mime = material.mime_type.toLowerCase()
+      const storedContent = getMockMaterialContent(material.id)
+      if (storedContent !== undefined) {
+        return {
+          blob: new Blob([storedContent], { type: material.mime_type }),
+          filename: material.original_filename,
+          contentType: material.mime_type,
+        }
+      }
+
+      const placeholderHeaders = { "x-mock-placeholder": "1" }
+      if (mime.startsWith("text/")) {
+        const content = `Mock 原文：${material.original_filename}\n（当前为 Mock 占位内容，不包含真实文件数据。）`
+        return {
+          blob: new Blob([content], { type: material.mime_type }),
+          filename: material.original_filename,
+          contentType: material.mime_type,
+          headers: placeholderHeaders,
+        }
+      }
+      if (mime.startsWith("image/")) {
+        return {
+          blob: base64ToBlob(MOCK_IMAGE_JPEG_BASE64, "image/jpeg"),
+          filename: material.original_filename,
+          contentType: "image/jpeg",
+          headers: placeholderHeaders,
+        }
+      }
+      if (mime === "application/pdf") {
+        return {
+          blob: base64ToBlob(MOCK_PDF_BASE64, "application/pdf"),
+          filename: material.original_filename,
+          contentType: "application/pdf",
+          headers: placeholderHeaders,
+        }
+      }
+      if (mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+        return {
+          blob: base64ToBlob(
+            MOCK_DOCX_BASE64,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          ),
+          filename: material.original_filename,
+          contentType:
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          headers: placeholderHeaders,
+        }
+      }
+      const content = `[Mock] ${material.original_filename} 的二进制内容未内置。`
+      return {
+        blob: new Blob([content], { type: "text/plain;charset=utf-8" }),
+        filename: material.original_filename,
+        contentType: "text/plain;charset=utf-8",
+        headers: placeholderHeaders,
+      }
+    },
+  },
+  {
     method: "GET",
     pattern: "materials/:mid/impact",
     handler: ({ params }) => {
@@ -1499,12 +2754,356 @@ const mockRoutes: MockRoute[] = [
     },
   },
   {
+    method: "POST",
+    pattern: "properties/:pid/viewings",
+    handler: ({ params, body }) => {
+      const property = requireProperty(params.pid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const rawViewedAt = record?.viewed_at
+      if (typeof rawViewedAt !== "string" || rawViewedAt === "") {
+        issues.push({
+          field: "viewed_at",
+          issue: rawViewedAt === undefined ? "required" : "invalid",
+        })
+      } else if (!Number.isFinite(Date.parse(rawViewedAt))) {
+        issues.push({ field: "viewed_at", issue: "invalid" })
+      }
+      const remark = optionalNullableText(record?.remark, "remark", issues)
+      if (issues.length > 0 || typeof rawViewedAt !== "string") {
+        throw mockError(422, "VALIDATION_FAILED", "看房记录校验失败", issues)
+      }
+      const viewing: Viewing = {
+        id: crypto.randomUUID(),
+        property_id: property.id,
+        viewed_at: rawViewedAt,
+        remark,
+        checklist: buildViewingChecklist(property.id),
+        observations: [],
+      }
+      mockViewings.add(viewing)
+      return { status: 201, body: viewing }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "viewings/:vid",
+    handler: ({ params }) => {
+      const viewing = mockViewings.byId(params.vid)
+      if (viewing === undefined) {
+        throw notFound()
+      }
+      return viewing
+    },
+  },
+  {
+    method: "PATCH",
+    pattern: "viewings/:vid",
+    handler: ({ params, body }) => {
+      const viewing = mockViewings.byId(params.vid)
+      if (viewing === undefined) {
+        throw notFound()
+      }
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const patch: Partial<Viewing> = {}
+      if (record?.remark !== undefined) {
+        patch.remark = optionalNullableText(record.remark, "remark", issues)
+      }
+      if (record?.checklist !== undefined) {
+        const checklist = readChecklist(record.checklist, issues)
+        if (checklist !== null) {
+          patch.checklist = checklist
+        }
+      }
+      if (issues.length > 0) {
+        throw mockError(422, "VALIDATION_FAILED", "看房记录校验失败", issues)
+      }
+      const updated = mockViewings.update(viewing.id, patch)
+      if (updated === undefined) {
+        throw notFound()
+      }
+      return updated
+    },
+  },
+  {
+    method: "POST",
+    pattern: "viewings/:vid/observations",
+    handler: ({ params, body }) => {
+      const viewing = mockViewings.byId(params.vid)
+      if (viewing === undefined) {
+        throw notFound()
+      }
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const rawContent = record?.content
+      if (typeof rawContent !== "string") {
+        issues.push({
+          field: "content",
+          issue: rawContent === undefined ? "required" : "type",
+        })
+      } else if (rawContent.length > 2000) {
+        issues.push({ field: "content", issue: "max_length" })
+      }
+      if (issues.length > 0 || typeof rawContent !== "string") {
+        throw mockError(422, "VALIDATION_FAILED", "看房观察校验失败", issues)
+      }
+      const observation: ViewingObservation = {
+        id: crypto.randomUUID(),
+        content: rawContent,
+        created_at: nowIso(),
+      }
+      mockViewings.update(viewing.id, {
+        observations: [...(viewing.observations ?? []), observation],
+      })
+      return { status: 201, body: null }
+    },
+  },
+  {
+    method: "POST",
+    pattern: "viewings/:vid/organize",
+    handler: ({ params, headers }) => {
+      // Mock 整理：把尚未有候选的观察生成待处置 Claim（以观察原文为内容），
+      // 任务立即 succeeded；真实 Agent 行为以后端为准，不在此伪造结论。
+      const viewing = mockViewings.byId(params.vid)
+      if (viewing === undefined) {
+        throw notFound()
+      }
+      const idempotencyKey = headers["Idempotency-Key"] ?? headers["idempotency-key"] ?? ""
+      if (idempotencyKey !== "") {
+        const existing = mockOrganizeJobs.get(idempotencyKey)
+        if (existing !== undefined) {
+          return { status: 200, body: { job_id: existing, replayed: true } }
+        }
+      }
+
+      let created = 0
+      for (const observation of viewing.observations ?? []) {
+        const already = mockClaims
+          .all()
+          .some(
+            (claim) =>
+              claim.source_kind === "viewing_observation" &&
+              claim.source_id === observation.id,
+          )
+        if (already) {
+          continue
+        }
+        const claim: Claim = {
+          id: crypto.randomUUID(),
+          property_id: viewing.property_id,
+          claim_type: "open_question",
+          content: observation.content,
+          excerpt: observation.content,
+          content_modified: false,
+          disposition: "pending",
+          source_kind: "viewing_observation",
+          source_id: observation.id,
+          resulting_item_id: null,
+          resulting_issue_id: null,
+          available_for_verification: false,
+        }
+        mockClaims.add(claim)
+        created += 1
+      }
+
+      const job: Job = {
+        id: crypto.randomUUID(),
+        task_type: "organize_observation",
+        status: "succeeded",
+        attempt: 1,
+        max_attempts: 1,
+        target_type: "viewing",
+        target_id: viewing.id,
+        error_code: null,
+        error_message: null,
+        result_summary: { created },
+        replayed: false,
+        queued_at: nowIso(),
+        started_at: nowIso(),
+        finished_at: nowIso(),
+      }
+      mockJobs.add(job)
+      if (idempotencyKey !== "") {
+        mockOrganizeJobs.set(idempotencyKey, job.id)
+      }
+      return { status: 202, body: { job_id: job.id, replayed: false } }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "viewings/:vid/claims",
+    handler: ({ params }) => {
+      const viewing = mockViewings.byId(params.vid)
+      if (viewing === undefined) {
+        throw notFound()
+      }
+      const observationIds = new Set((viewing.observations ?? []).map((observation) => observation.id))
+      const claims = mockClaims
+        .all()
+        .filter(
+          (claim) =>
+            claim.source_kind === "viewing_observation" &&
+            claim.source_id !== undefined &&
+            observationIds.has(claim.source_id),
+        )
+      return { items: claims }
+    },
+  },
+  {
     method: "GET",
     pattern: "properties/:pid/communications",
     handler: ({ params }) => {
       requireProperty(params.pid)
       const communications: Communication[] = mockCommunications.all().filter((c) => c.property_id === params.pid)
       return { items: communications }
+    },
+  },
+  {
+    method: "POST",
+    pattern: "properties/:pid/communications",
+    handler: ({ params, body }) => {
+      const property = requireProperty(params.pid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const rawOccurredAt = record?.occurred_at
+      if (typeof rawOccurredAt !== "string" || rawOccurredAt === "") {
+        issues.push({
+          field: "occurred_at",
+          issue: rawOccurredAt === undefined ? "required" : "invalid",
+        })
+      } else if (!Number.isFinite(Date.parse(rawOccurredAt))) {
+        issues.push({ field: "occurred_at", issue: "invalid" })
+      }
+      const rawContent = record?.content
+      if (typeof rawContent !== "string") {
+        issues.push({
+          field: "content",
+          issue: rawContent === undefined ? "required" : "type",
+        })
+      } else if (rawContent.length > 20000) {
+        issues.push({ field: "content", issue: "max_length" })
+      }
+      const counterparty = optionalNullableText(record?.counterparty, "counterparty", issues)
+      const channel = parseCommunicationChannel(record?.channel)
+      if (record?.channel !== undefined && channel === undefined) {
+        issues.push({ field: "channel", issue: "invalid" })
+      }
+
+      const attachments: Material[] = []
+      const rawAttachments = record?.attachment_material_ids
+      if (rawAttachments !== undefined) {
+        if (!Array.isArray(rawAttachments)) {
+          issues.push({ field: "attachment_material_ids", issue: "type" })
+        } else {
+          for (const rawId of rawAttachments) {
+            if (typeof rawId !== "string" || rawId === "") {
+              issues.push({ field: "attachment_material_ids", issue: "invalid" })
+              continue
+            }
+            const material = mockMaterials.byId(rawId)
+            if (material === undefined || material.plan_id !== property.plan_id) {
+              throw notFound()
+            }
+            if (!attachments.some((candidate) => candidate.id === material.id)) {
+              attachments.push(material)
+            }
+          }
+        }
+      }
+
+      if (issues.length > 0 || typeof rawOccurredAt !== "string" || typeof rawContent !== "string") {
+        throw mockError(422, "VALIDATION_FAILED", "沟通记录校验失败", issues)
+      }
+
+      const now = nowIso()
+      const version: CommunicationVersion = {
+        id: crypto.randomUUID(),
+        version_no: 1,
+        content: rawContent,
+        created_at: now,
+      }
+      const communication: Communication = {
+        id: crypto.randomUUID(),
+        property_id: property.id,
+        occurred_at: rawOccurredAt,
+        counterparty: counterparty ?? null,
+        channel: channel ?? null,
+        current_version: version,
+        versions: [version],
+        attachments,
+      }
+      mockCommunications.add(communication)
+
+      const label = communication.counterparty ?? communication.occurred_at
+      for (const material of attachments) {
+        if (!hasMockMaterialLink(material.id, "communication", communication.id)) {
+          addMockMaterialLink({
+            material_id: material.id,
+            target_type: "communication",
+            target_id: communication.id,
+            label,
+            created_at: now,
+          })
+        }
+      }
+      extractCommunicationClaims(communication, version)
+      return { status: 201, body: communication }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "communications/:cid",
+    handler: ({ params }) => {
+      return { ...requireCommunication(params.cid) }
+    },
+  },
+  {
+    method: "POST",
+    pattern: "communications/:cid/versions",
+    handler: ({ params, body }) => {
+      const communication = requireCommunication(params.cid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const rawContent = record?.content
+      if (typeof rawContent !== "string") {
+        issues.push({
+          field: "content",
+          issue: rawContent === undefined ? "required" : "type",
+        })
+      } else if (rawContent.length > 20000) {
+        issues.push({ field: "content", issue: "max_length" })
+      }
+      if (issues.length > 0 || typeof rawContent !== "string") {
+        throw mockError(422, "VALIDATION_FAILED", "沟通版本校验失败", issues)
+      }
+
+      const storedVersions = communication.versions ?? []
+      const versions = storedVersions.some(
+        (version) => version.id === communication.current_version.id,
+      )
+        ? storedVersions
+        : [...storedVersions, communication.current_version]
+      const nextNo =
+        Math.max(
+          communication.current_version.version_no,
+          ...versions.map((version) => version.version_no),
+        ) + 1
+      const newVersion: CommunicationVersion = {
+        id: crypto.randomUUID(),
+        version_no: nextNo,
+        content: rawContent,
+        created_at: nowIso(),
+      }
+      const updated = mockCommunications.update(communication.id, {
+        versions: [...versions, newVersion],
+        current_version: newVersion,
+      })
+      if (updated === undefined) {
+        throw notFound()
+      }
+      extractCommunicationClaims(updated, newVersion)
+      return { status: 201, body: updated }
     },
   },
   {
@@ -1530,6 +3129,269 @@ const mockRoutes: MockRoute[] = [
     },
   },
   {
+    method: "POST",
+    pattern: "claims/:clid/dispose",
+    handler: ({ params, body }) => {
+      const claim = mockClaims.byId(params.clid)
+      if (claim === undefined) {
+        throw notFound()
+      }
+      const record = asRecord(body)
+      const rawAction = record?.action
+      const action =
+        typeof rawAction === "string" &&
+        (CLAIM_DISPOSE_ACTIONS as readonly string[]).includes(rawAction)
+          ? (rawAction as ClaimDisposeAction)
+          : null
+      if (action === null) {
+        throw mockError(422, "VALIDATION_FAILED", "条目处置参数校验失败", [
+          {
+            field: "action",
+            issue: rawAction === undefined ? "required" : "invalid",
+          },
+        ])
+      }
+
+      const targetDisposition = CLAIM_DISPOSE_DISPOSITIONS[action]
+      if (claim.disposition !== "pending") {
+        if (claim.disposition === targetDisposition) {
+          return claim
+        }
+        throw mockError(409, "STATE_ILLEGAL", "条目已处置，不能再次执行其他动作")
+      }
+      if (action === "link_issue" && claim.source_kind === "viewing_observation") {
+        throw mockError(422, "VALIDATION_FAILED", "看房条目不能关联已有问题", [
+          { field: "action", issue: "invalid" },
+        ])
+      }
+
+      const rawContent = record?.content
+      if (rawContent !== undefined && rawContent !== null && typeof rawContent !== "string") {
+        throw mockError(422, "VALIDATION_FAILED", "条目处置参数校验失败", [
+          { field: "content", issue: "type" },
+        ])
+      }
+      const trimmedContent = typeof rawContent === "string" ? rawContent.trim() : ""
+      const content =
+        trimmedContent !== "" ? trimmedContent : claim.content ?? claim.excerpt ?? ""
+      const originalContent = claim.content ?? ""
+      const contentChanged = trimmedContent !== "" && trimmedContent !== originalContent
+
+      let resultingItemId: string | null = null
+      let resultingIssueId: string | null = null
+      if (action === "archive") {
+        const item = archiveClaimItem(claim, content)
+        resultingItemId = item.id
+      } else if (action === "create_issue") {
+        const issue = createIssueForClaim(claim, content)
+        resultingIssueId = issue.id
+      } else if (action === "link_issue") {
+        const rawIssueId = record?.issue_id
+        if (typeof rawIssueId !== "string" || rawIssueId === "") {
+          throw mockError(422, "VALIDATION_FAILED", "关联问题参数校验失败", [
+            { field: "issue_id", issue: rawIssueId === undefined ? "required" : "type" },
+          ])
+        }
+        const issue = linkIssueForClaim(claim, rawIssueId, content)
+        resultingIssueId = issue.id
+      }
+
+      const updated = mockClaims.update(claim.id, {
+        disposition: targetDisposition,
+        content: content === "" ? claim.content : content,
+        content_modified: contentChanged ? true : claim.content_modified === true,
+        resulting_item_id: resultingItemId,
+        resulting_issue_id: resultingIssueId,
+        available_for_verification:
+          action === "archive" || (action === "keep" && claim.claim_type === "commitment"),
+      })
+      return updated ?? claim
+    },
+  },
+  {
+    method: "GET",
+    pattern: "properties/:pid/issues",
+    handler: ({ params, query }) => {
+      requireProperty(params.pid)
+      const status = query.status
+      validateEnumFilter(status, "status", ISSUE_STATUSES)
+      let issues = mockIssues.all().filter((issue) => issue.property_id === params.pid)
+      if (status !== undefined) {
+        issues = issues.filter((issue) => issue.status === status)
+      }
+      return { items: issues }
+    },
+  },
+  {
+    method: "POST",
+    pattern: "properties/:pid/issues",
+    handler: ({ params, body }) => {
+      const property = requireProperty(params.pid)
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const rawTitle = record?.title
+      if (typeof rawTitle !== "string") {
+        issues.push({ field: "title", issue: rawTitle === undefined ? "required" : "type" })
+      } else if (rawTitle.length > 200) {
+        issues.push({ field: "title", issue: "max_length" })
+      }
+      const description = optionalNullableText(record?.description, "description", issues)
+      if (issues.length > 0 || typeof rawTitle !== "string") {
+        throw mockError(422, "VALIDATION_FAILED", "问题校验失败", issues)
+      }
+      const issue: Issue = {
+        id: crypto.randomUUID(),
+        property_id: property.id,
+        title: rawTitle,
+        description,
+        status: "tracking",
+        created_at: nowIso(),
+        links: [],
+        logs: [],
+      }
+      mockIssues.add(issue)
+      return { status: 201, body: issue }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "issues/:iid",
+    handler: ({ params }) => {
+      const issue = mockIssues.byId(params.iid)
+      if (issue === undefined) {
+        throw notFound()
+      }
+      return issue
+    },
+  },
+  {
+    method: "PATCH",
+    pattern: "issues/:iid",
+    handler: ({ params, body }) => {
+      const issue = mockIssues.byId(params.iid)
+      if (issue === undefined) {
+        throw notFound()
+      }
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const nextStatus = asIssueStatus(record?.status)
+      if (nextStatus === null) {
+        issues.push({
+          field: "status",
+          issue: record?.status === undefined ? "required" : "invalid",
+        })
+      }
+      if (issues.length > 0 || nextStatus === null) {
+        throw mockError(422, "VALIDATION_FAILED", "问题状态校验失败", issues)
+      }
+      if (issue.status === "resolved" && nextStatus === "closed_unresolved") {
+        throw mockError(409, "STATE_ILLEGAL", "已解决的问题不能直接关闭为未解决")
+      }
+      if (issue.status === "closed_unresolved" && nextStatus !== "closed_unresolved") {
+        throw mockError(409, "STATE_ILLEGAL", "已关闭的问题不能再变更状态")
+      }
+      const updated = mockIssues.update(issue.id, { status: nextStatus })
+      if (updated === undefined) {
+        throw notFound()
+      }
+      return updated
+    },
+  },
+  {
+    method: "POST",
+    pattern: "issues/:iid/logs",
+    handler: ({ params, body }) => {
+      const issue = mockIssues.byId(params.iid)
+      if (issue === undefined) {
+        throw notFound()
+      }
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const rawContent = record?.content
+      if (typeof rawContent !== "string") {
+        issues.push({
+          field: "content",
+          issue: rawContent === undefined ? "required" : "type",
+        })
+      } else if (rawContent.length > 2000) {
+        issues.push({ field: "content", issue: "max_length" })
+      }
+      if (issues.length > 0 || typeof rawContent !== "string") {
+        throw mockError(422, "VALIDATION_FAILED", "问题日志校验失败", issues)
+      }
+      mockIssues.update(issue.id, {
+        logs: [
+          ...(issue.logs ?? []),
+          { id: crypto.randomUUID(), content: rawContent, created_at: nowIso() },
+        ],
+      })
+      return { status: 201, body: null }
+    },
+  },
+  {
+    method: "POST",
+    pattern: "issues/:iid/links",
+    handler: ({ params, body }) => {
+      const issue = mockIssues.byId(params.iid)
+      if (issue === undefined) {
+        throw notFound()
+      }
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const targetType = asIssueLinkTargetType(record?.target_type)
+      if (targetType === null) {
+        issues.push({
+          field: "target_type",
+          issue: record?.target_type === undefined ? "required" : "invalid",
+        })
+      }
+      const rawTargetId = record?.target_id
+      if (typeof rawTargetId !== "string" || rawTargetId === "") {
+        issues.push({
+          field: "target_id",
+          issue: rawTargetId === undefined ? "required" : "type",
+        })
+      }
+      if (issues.length > 0 || targetType === null || typeof rawTargetId !== "string") {
+        throw mockError(422, "VALIDATION_FAILED", "问题依据校验失败", issues)
+      }
+      const target = findIssueLinkTarget(targetType, rawTargetId)
+      if (target === undefined) {
+        throw notFound()
+      }
+      const existing = (issue.links ?? []).some(
+        (link) => link.target_type === targetType && link.target_id === rawTargetId,
+      )
+      if (existing) {
+        throw mockError(409, "STATE_ILLEGAL", "问题依据已关联")
+      }
+      const link: IssueLink = {
+        target_type: targetType,
+        target_id: rawTargetId,
+        label: target.label,
+      }
+      mockIssues.update(issue.id, { links: [...(issue.links ?? []), link] })
+      return { status: 201, body: null }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "properties/:pid/verifications",
+    handler: ({ params }) => {
+      requireProperty(params.pid)
+      // 契约响应仅声明 id/material_id/status；不把 items 明细带入列表。
+      const items = mockVerificationTasks
+        .all()
+        .filter((task) => task.property_id === params.pid)
+        .map((task) => ({
+          id: task.id,
+          material_id: task.material_id,
+          status: task.status,
+        }))
+      return { items }
+    },
+  },
+  {
     method: "GET",
     pattern: "verifications/:vid",
     handler: ({ params }) => {
@@ -1538,6 +3400,68 @@ const mockRoutes: MockRoute[] = [
         throw notFound()
       }
       return task
+    },
+  },
+  {
+    method: "GET",
+    pattern: "verification-items/:viid",
+    handler: ({ params }) => {
+      for (const task of mockVerificationTasks.all()) {
+        const item = task.items.find((candidate) => candidate.id === params.viid)
+        if (item !== undefined) {
+          return item
+        }
+      }
+      throw notFound()
+    },
+  },
+  {
+    method: "GET",
+    pattern: "plans/:planId/comparisons",
+    handler: ({ params }) => {
+      if (mockPlans.byId(params.planId) === undefined) {
+        throw notFound()
+      }
+      const ids = new Set(
+        mockComparisonResults.all().map((result) => result.comparison_id),
+      )
+      const items = Array.from(ids)
+        .map((id) => deriveComparisonPlan(id))
+        .filter(
+          (plan): plan is ComparisonPlan =>
+            plan !== undefined && plan.plan_id === params.planId,
+        )
+      return { items }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "comparisons/:cid",
+    handler: ({ params }) => {
+      const plan = deriveComparisonPlan(params.cid)
+      if (plan === undefined) {
+        throw notFound()
+      }
+      return plan
+    },
+  },
+  {
+    method: "GET",
+    pattern: "comparisons/:cid/results",
+    handler: ({ params }) => {
+      if (deriveComparisonPlan(params.cid) === undefined) {
+        throw notFound()
+      }
+      const items = mockComparisonResults
+        .all()
+        .filter((result) => result.comparison_id === params.cid)
+        .sort((left, right) => right.created_at.localeCompare(left.created_at))
+        .map((result) => ({
+          id: result.id,
+          created_at: result.created_at,
+          stale: result.stale,
+        }))
+      return { items }
     },
   },
   {
@@ -1564,12 +3488,30 @@ const mockRoutes: MockRoute[] = [
   },
   {
     method: "GET",
+    pattern: "admin/jobs",
+    handler: ({ query }) => {
+      // 非 admin 一律 404（与 admin/overview 相同的防枚举语义）
+      const user = getSessionUser()
+      if (user === null || user.role !== "admin") {
+        throw mockError(404, "OVERREACH", "资源不存在")
+      }
+      validateEnumFilter(query.status, "status", JOB_STATUSES)
+      const { page, size } = parsePaging(query)
+      const items =
+        query.status === undefined
+          ? mockJobs.all()
+          : mockJobs.all().filter((job) => job.status === query.status)
+      return paged(items, page, size)
+    },
+  },
+  {
+    method: "GET",
     pattern: "admin/overview",
     handler: () => {
       // 非 admin 一律 404（yaml:1932 + ERROR_CODE_V1 §3 admin 行；
       // 提示"不存在"以符合 OVERREACH 防枚举语义）
-      const user = getMockUser()
-      if (user.role !== "admin") {
+      const user = getSessionUser()
+      if (user === null || user.role !== "admin") {
         throw mockError(404, "OVERREACH", "资源不存在")
       }
       const overview: AdminOverview = getMockAdminOverview()

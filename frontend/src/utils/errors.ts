@@ -34,3 +34,13 @@ export function isNotFoundError(error: unknown): boolean {
 export function isValidationError(error: unknown): error is ApiClientError {
   return isHttpStatus(error, 422)
 }
+
+/** 409：冲突。调用方仍需按 payload.code / 业务场景区分具体冲突，不得统一翻译。 */
+export function isConflictError(error: unknown): error is ApiClientError {
+  return isHttpStatus(error, 409)
+}
+
+/** 409 STATE_ILLEGAL：状态非法（重复删除、已删除修改、非法 confirm 等） */
+export function isStateIllegalError(error: unknown): error is ApiClientError {
+  return isConflictError(error) && error.payload.code === "STATE_ILLEGAL"
+}

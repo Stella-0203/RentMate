@@ -175,9 +175,9 @@ function requestViaMock<T>(method: string, cleanPath: string, searchParams: URLS
     query[key] = value
   }
   const result = dispatchMockRequest<T>({ method, path: cleanPath, query, headers, body })
-  // 严格 2xx 判定（与真实分支 response.ok 一致）：204 无正文，其余 2xx 原样返回
+  // 严格 2xx 判定（与真实分支 response.ok 一致）：204/无正文统一为 null，其余 2xx 原样返回
   if (result.status >= 200 && result.status < 300) {
-    return { status: result.status, body: result.status === 204 ? null : result.body }
+    return { status: result.status, body: result.status === 204 || result.body === undefined ? null : result.body }
   }
   throw isApiErrorShape(result.body)
     ? new ApiClientError(result.status, result.body, "http")
@@ -216,15 +216,37 @@ async function requestViaFetch<T>(method: string, cleanPath: string, searchParam
     return { status: 204, body: null }
   }
 
-  let rawText: string | null = null
+  let rawText = ""
+  let readOk = true
+  try {
+    rawText = await response.text()
+  } catch {
+    readOk = false
+  }
+
+  // 2xx 空正文（含 201/202 等）统一返回 null；非 2xx 空正文仍按失败处理
+  if (readOk && rawText.trim() === "") {
+    if (response.ok) {
+      return { status: response.status, body: null }
+    }
+    throw clientError(response.status, "INTERNAL_ERROR", "请求失败", "http", rawText)
+  }
+
+  if (!readOk) {
+    throw clientError(
+      response.status,
+      "INTERNAL_ERROR",
+      response.ok ? "响应读取失败" : "请求失败",
+      "http",
+      rawText,
+    )
+  }
+
   let parsed: unknown = null
   let parseOk = false
   try {
-    rawText = await response.text()
-    if (rawText !== "") {
-      parsed = JSON.parse(rawText)
-      parseOk = true
-    }
+    parsed = JSON.parse(rawText)
+    parseOk = true
   } catch {
     parseOk = false
   }
@@ -240,6 +262,183 @@ async function requestViaFetch<T>(method: string, cleanPath: string, searchParam
     throw new ApiClientError(response.status, parsed, "http", rawText)
   }
   throw clientError(response.status, "INTERNAL_ERROR", "请求失败", "http", rawText)
+}
+
+/* ---------------------------------------------------------------------------
+ * 二进制响应（材料原文等）
+ * ------------------------------------------------------------------------- */
+
+export interface ApiBlobOptions {
+  path: string
+  query?: Record<string, string>
+  headers?: Record<string, string>
+}
+
+export interface ApiBlobResponse {
+  status: number
+  blob: Blob
+  contentType: string | null
+  filename: string | null
+  /** 响应头（小写键）；Mock 用 x-mock-placeholder 标记演示文件 */
+  headers: Record<string, string>
+}
+
+/** Mock 二进制处理器返回的包装体；不进入 apiRequest 的 JSON 调用 */
+interface MockBlobPayload {
+  blob: Blob
+  filename?: string | null
+  contentType?: string | null
+  headers?: Record<string, string>
+}
+
+function isMockBlobPayload(value: unknown): value is MockBlobPayload {
+  if (value === null || typeof value !== "object") {
+    return false
+  }
+  return (value as { blob?: unknown }).blob instanceof Blob
+}
+
+/** 解析 Content-Disposition 中的文件名（UTF-8 优先，其次 quoted/plain） */
+function parseContentDisposition(value: string | null): string | null {
+  if (value === null || value === "") {
+    return null
+  }
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(value)
+  if (utf8 !== null && utf8[1] !== undefined) {
+    try {
+      return decodeURIComponent(utf8[1])
+    } catch {
+      return utf8[1]
+    }
+  }
+  const quoted = /filename="([^"]+)"/i.exec(value)
+  if (quoted !== null && quoted[1] !== undefined) {
+    return quoted[1]
+  }
+  const plain = /filename=([^;]+)/i.exec(value)
+  return plain !== null && plain[1] !== undefined ? plain[1].trim() : null
+}
+
+/** 响应头统一转小写键；Mock 与真实分支共用 */
+function normalizeHeaders(source: Record<string, string> | undefined): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const [key, value] of Object.entries(source ?? {})) {
+    result[key.toLowerCase()] = value
+  }
+  return result
+}
+
+function readFetchHeaders(source: Headers): Record<string, string> {
+  const result: Record<string, string> = {}
+  source.forEach((value, key) => {
+    result[key.toLowerCase()] = value
+  })
+  return result
+}
+
+function requestBlobViaMock(
+  cleanPath: string,
+  searchParams: URLSearchParams,
+  headers: Record<string, string>,
+): ApiBlobResponse {
+  const query: Record<string, string> = {}
+  for (const [key, value] of searchParams.entries()) {
+    query[key] = value
+  }
+  const result = dispatchMockRequest<unknown>({ method: "GET", path: cleanPath, query, headers })
+  if (result.status >= 200 && result.status < 300) {
+    if (isMockBlobPayload(result.body)) {
+      return {
+        status: result.status,
+        blob: result.body.blob,
+        contentType: result.body.contentType ?? result.body.blob.type ?? null,
+        filename: result.body.filename ?? null,
+        headers: normalizeHeaders(result.body.headers),
+      }
+    }
+    throw clientError(result.status, "INTERNAL_ERROR", "Mock 未返回二进制内容", "http", result.body)
+  }
+  throw isApiErrorShape(result.body)
+    ? new ApiClientError(result.status, result.body, "http")
+    : clientError(result.status, "INTERNAL_ERROR", "Mock 响应缺少契约错误包络", "http", result.body)
+}
+
+async function requestBlobViaFetch(
+  cleanPath: string,
+  searchParams: URLSearchParams,
+  headers: Record<string, string>,
+): Promise<ApiBlobResponse> {
+  const search = searchParams.toString()
+  const url = `${apiBase}/api/v1${cleanPath}${search !== "" ? `?${search}` : ""}`
+
+  let response: Response
+  try {
+    response = await fetch(url, { method: "GET", headers, credentials: "same-origin" })
+  } catch {
+    throw clientError(0, "INTERNAL_ERROR", "网络连接失败，请稍后重试", "network")
+  }
+
+  if (response.status === 204) {
+    return {
+      status: 204,
+      blob: new Blob([]),
+      contentType: null,
+      filename: null,
+      headers: readFetchHeaders(response.headers),
+    }
+  }
+
+  if (response.ok) {
+    let blob: Blob
+    try {
+      blob = await response.blob()
+    } catch {
+      throw clientError(response.status, "INTERNAL_ERROR", "响应读取失败", "http")
+    }
+    return {
+      status: response.status,
+      blob,
+      contentType: response.headers.get("Content-Type"),
+      filename: parseContentDisposition(response.headers.get("Content-Disposition")),
+      headers: readFetchHeaders(response.headers),
+    }
+  }
+
+  let rawText = ""
+  try {
+    rawText = await response.text()
+  } catch {
+    rawText = ""
+  }
+  let parsed: unknown = null
+  let parseOk = false
+  if (rawText !== "") {
+    try {
+      parsed = JSON.parse(rawText)
+      parseOk = true
+    } catch {
+      parseOk = false
+    }
+  }
+  if (parseOk && isApiErrorShape(parsed)) {
+    throw new ApiClientError(response.status, parsed, "http", rawText)
+  }
+  throw clientError(response.status, "INTERNAL_ERROR", "请求失败", "http", rawText)
+}
+
+/** 鉴权读取二进制响应；错误仍走统一 ApiClientError/401 会话失效机制 */
+export async function apiBlob(options: ApiBlobOptions): Promise<ApiBlobResponse> {
+  const { cleanPath, searchParams } = splitPathAndQuery(options.path, options.query)
+  const headers = resolveCsrfHeaders("GET", cleanPath, options.headers ?? {})
+  try {
+    if (useMock) {
+      return requestBlobViaMock(cleanPath, searchParams, headers)
+    }
+    return await requestBlobViaFetch(cleanPath, searchParams, headers)
+  } catch (error) {
+    notifyIfSessionExpired(error, cleanPath)
+    throw error
+  }
 }
 
 /* ---------------------------------------------------------------------------

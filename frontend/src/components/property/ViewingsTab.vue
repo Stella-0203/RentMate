@@ -1,0 +1,1018 @@
+<script setup lang="ts">
+/**
+ * F20 看房列表 + F21 单次看房记录
+ *
+ * F20：GET /properties/{pid}/viewings，多次记录独立保存，历史不被覆盖；列表在需要时展示。
+ * F21：POST /properties/{pid}/viewings 开始看房；GET/PATCH /viewings/{vid}；
+ *      checklist 整份替换（B13）；POST observations 追加观察；
+ *      整理与当前轮 Claims 三种处置（写入档案/转为问题/仅保留）由子组件负责。
+ *      历史轮次处置不在本页（B12）。
+ */
+import { computed, onBeforeUnmount, ref, watch } from "vue"
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router"
+import { ElMessage } from "element-plus"
+import { apiRequest } from "../../api/client"
+import { describeApiError } from "../../utils/errors"
+import { confirmAction } from "../../utils/confirm"
+import { CHECKLIST_ITEM_SOURCE_TYPE_TEXT } from "../../types/enums"
+import EmptyState from "../EmptyState.vue"
+import ErrorState from "../ErrorState.vue"
+import StatusBadge from "../StatusBadge.vue"
+import ViewingClaimsPanel from "./ViewingClaimsPanel.vue"
+import ViewingMaterialsPanel from "./ViewingMaterialsPanel.vue"
+import type { ChecklistItem, Viewing } from "../../types/api"
+
+const props = defineProps<{ pid: string }>()
+
+const route = useRoute()
+const router = useRouter()
+
+interface ChecklistDraftItem {
+  id: string
+  text: string
+  source_type: ChecklistItem["source_type"]
+  source_ref: string | null
+  checked: boolean
+  note: string
+  order: number
+}
+
+const viewings = ref<Viewing[]>([])
+const loading = ref(false)
+const refreshing = ref(false)
+const error = ref<string | null>(null)
+
+const selectedId = ref<string | null>(null)
+const selectedViewing = ref<Viewing | null>(null)
+
+const remarkDraft = ref("")
+const checklistDrafts = ref<ChecklistDraftItem[]>([])
+const baseline = ref("")
+const saving = ref(false)
+const saveError = ref<string | null>(null)
+
+const observationText = ref("")
+const observationError = ref<string | null>(null)
+const observationSubmitting = ref(false)
+
+const creating = ref(false)
+const createError = ref<string | null>(null)
+
+let requestSeq = 0
+
+function formatDateTime(iso: string): string {
+  return iso.replace("T", " ").slice(0, 16)
+}
+
+/** 本地时区 ISO（带偏移），避免 new Date().toISOString() 在界面显示为 UTC */
+function localIsoString(date: Date): string {
+  const pad = (value: number): string => String(value).padStart(2, "0")
+  const offsetMinutes = -date.getTimezoneOffset()
+  const sign = offsetMinutes >= 0 ? "+" : "-"
+  const absolute = Math.abs(offsetMinutes)
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `${sign}${pad(Math.floor(absolute / 60))}:${pad(absolute % 60)}`
+  )
+}
+
+function sortViewings(list: Viewing[]): Viewing[] {
+  return [...list].sort((left, right) => {
+    const leftTime = Date.parse(left.viewed_at)
+    const rightTime = Date.parse(right.viewed_at)
+    if (!Number.isFinite(leftTime) || !Number.isFinite(rightTime)) {
+      return 0
+    }
+    return rightTime - leftTime
+  })
+}
+
+function checklistTotal(viewing: Viewing): number {
+  return viewing.checklist.length
+}
+
+function checklistDone(viewing: Viewing): number {
+  return viewing.checklist.filter((item) => item.checked).length
+}
+
+function toDraftItem(item: ChecklistItem): ChecklistDraftItem {
+  return {
+    id: item.id,
+    text: item.text,
+    source_type: item.source_type,
+    source_ref: item.source_ref ?? null,
+    checked: item.checked,
+    note: item.note ?? "",
+    order: item.order,
+  }
+}
+
+function sortedDrafts(viewing: Viewing): ChecklistDraftItem[] {
+  return viewing.checklist
+    .map(toDraftItem)
+    .sort((left, right) => left.order - right.order)
+}
+
+function draftSnapshot(): string {
+  return JSON.stringify({
+    remark: remarkDraft.value,
+    checklist: checklistDrafts.value,
+  })
+}
+
+function resetDrafts(viewing: Viewing | null): void {
+  if (viewing === null) {
+    remarkDraft.value = ""
+    checklistDrafts.value = []
+    baseline.value = ""
+    return
+  }
+  remarkDraft.value = viewing.remark ?? ""
+  checklistDrafts.value = sortedDrafts(viewing)
+  baseline.value = draftSnapshot()
+}
+
+function isDirty(): boolean {
+  if (selectedViewing.value === null) {
+    return false
+  }
+  return draftSnapshot() !== baseline.value
+}
+
+const checklistDoneCount = computed(
+  () => checklistDrafts.value.filter((item) => item.checked).length,
+)
+
+function queryViewingId(): string | null {
+  const raw = route.query.viewing
+  return typeof raw === "string" && raw !== "" ? raw : null
+}
+
+function syncViewingQuery(id: string | null): void {
+  const current = typeof route.query.viewing === "string" ? route.query.viewing : null
+  if (current === id) {
+    return
+  }
+  const query = { ...route.query }
+  if (id === null || id === "") {
+    delete query.viewing
+  } else {
+    query.viewing = id
+  }
+  void router.replace({ query })
+}
+
+function findViewing(id: string): Viewing | null {
+  return viewings.value.find((viewing) => viewing.id === id) ?? null
+}
+
+function applyViewing(viewing: Viewing, preserveDrafts = false): void {
+  selectedViewing.value = viewing
+  const index = viewings.value.findIndex((candidate) => candidate.id === viewing.id)
+  if (index >= 0) {
+    viewings.value[index] = viewing
+  }
+  if (!preserveDrafts) {
+    resetDrafts(viewing)
+  }
+}
+
+function activateViewing(id: string, viewing?: Viewing): void {
+  const target = viewing ?? findViewing(id)
+  if (target === null) {
+    return
+  }
+  selectedId.value = target.id
+  applyViewing(target)
+  syncViewingQuery(target.id)
+  observationText.value = ""
+  observationError.value = null
+}
+
+async function requestSelect(id: string): Promise<void> {
+  if (id === selectedId.value) {
+    return
+  }
+  if (isDirty()) {
+    const discard = await confirmAction({
+      title: "放弃未保存修改",
+      message: "当前看房记录有未保存的清单或备注修改，切换后将丢失。",
+      confirmText: "放弃修改",
+      cancelText: "继续编辑",
+    })
+    if (!discard) {
+      syncViewingQuery(selectedId.value)
+      return
+    }
+  }
+  activateViewing(id)
+}
+
+async function loadViewings(silent = false): Promise<void> {
+  if (props.pid === "") {
+    error.value = "缺少房源标识，无法加载看房记录"
+    viewings.value = []
+    loading.value = false
+    refreshing.value = false
+    return
+  }
+  requestSeq += 1
+  const seq = requestSeq
+  if (silent) {
+    refreshing.value = true
+  } else {
+    loading.value = true
+  }
+  error.value = null
+  try {
+    const response = await apiRequest<{ items: Viewing[] }>({
+      path: `/properties/${props.pid}/viewings`,
+    })
+    if (seq !== requestSeq) {
+      return
+    }
+    if (response.body === null) {
+      error.value = "看房记录响应为空，请重试"
+      return
+    }
+    viewings.value = sortViewings(response.body.items.map((viewing) => ({ ...viewing })))
+
+    const currentId = selectedId.value
+    if (currentId !== null) {
+      const current = viewings.value.find((viewing) => viewing.id === currentId)
+      if (current !== undefined) {
+        applyViewing(current, isDirty())
+        return
+      }
+    }
+
+    const requested = queryViewingId()
+    const targetId =
+      requested !== null && viewings.value.some((viewing) => viewing.id === requested)
+        ? requested
+        : viewings.value[0]?.id ?? null
+    if (targetId === null) {
+      selectedId.value = null
+      selectedViewing.value = null
+      resetDrafts(null)
+      syncViewingQuery(null)
+      return
+    }
+    activateViewing(targetId)
+  } catch (err) {
+    if (seq !== requestSeq) {
+      return
+    }
+    if (silent) {
+      ElMessage.error(describeApiError(err))
+    } else {
+      viewings.value = []
+      selectedId.value = null
+      selectedViewing.value = null
+      resetDrafts(null)
+      error.value = describeApiError(err)
+    }
+  } finally {
+    if (seq === requestSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
+  }
+}
+
+async function startViewing(): Promise<void> {
+  if (creating.value) {
+    return
+  }
+  if (isDirty()) {
+    const discard = await confirmAction({
+      title: "放弃未保存修改",
+      message: "当前看房记录有未保存的清单或备注修改，开始新看房后将丢失。",
+      confirmText: "放弃并开始",
+      cancelText: "继续编辑",
+    })
+    if (!discard) {
+      return
+    }
+  }
+  creating.value = true
+  createError.value = null
+  try {
+    const response = await apiRequest<Viewing>({
+      method: "POST",
+      path: `/properties/${props.pid}/viewings`,
+      body: {
+        viewed_at: localIsoString(new Date()),
+        remark: null,
+      },
+    })
+    if (response.body === null) {
+      createError.value = "创建看房记录响应为空，请重试"
+      return
+    }
+    viewings.value = sortViewings([response.body, ...viewings.value])
+    activateViewing(response.body.id, response.body)
+    ElMessage.success("已开始看房，基础清单已生成")
+  } catch (err) {
+    createError.value = describeApiError(err)
+  } finally {
+    creating.value = false
+  }
+}
+
+function removeChecklistItem(itemId: string): void {
+  checklistDrafts.value = checklistDrafts.value.filter((item) => item.id !== itemId)
+}
+
+async function saveRecord(): Promise<void> {
+  const viewing = selectedViewing.value
+  if (viewing === null || saving.value) {
+    return
+  }
+  saving.value = true
+  saveError.value = null
+  try {
+    // B13：整份替换；省略项会被删除，空数组表示清空；不传 checklist 才表示不修改。
+    const response = await apiRequest<Viewing>({
+      method: "PATCH",
+      path: `/viewings/${viewing.id}`,
+      body: {
+        remark: remarkDraft.value.trim() === "" ? null : remarkDraft.value,
+        checklist: checklistDrafts.value.map((item) => ({
+          id: item.id,
+          text: item.text,
+          source_type: item.source_type,
+          source_ref: item.source_ref,
+          checked: item.checked,
+          note: item.note.trim() === "" ? null : item.note,
+          order: item.order,
+        })),
+      },
+    })
+    if (response.body === null) {
+      saveError.value = "保存响应为空，请重试"
+      return
+    }
+    applyViewing(response.body)
+    ElMessage.success("看房清单与备注已保存")
+  } catch (err) {
+    saveError.value = describeApiError(err)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function addObservation(): Promise<void> {
+  const viewing = selectedViewing.value
+  if (viewing === null || observationSubmitting.value) {
+    return
+  }
+  const content = observationText.value.trim()
+  if (content === "") {
+    observationError.value = "请输入观察内容"
+    return
+  }
+  if (content.length > 2000) {
+    observationError.value = "观察内容不能超过 2000 个字符"
+    return
+  }
+  observationSubmitting.value = true
+  observationError.value = null
+  try {
+    await apiRequest<null>({
+      method: "POST",
+      path: `/viewings/${viewing.id}/observations`,
+      body: { content },
+    })
+    observationText.value = ""
+    ElMessage.success("观察已追加；可点击“整理观察”生成候选条目")
+    await loadViewings(true)
+  } catch (err) {
+    observationError.value = describeApiError(err)
+  } finally {
+    observationSubmitting.value = false
+  }
+}
+
+watch(
+  () => props.pid,
+  () => {
+    requestSeq += 1
+    viewings.value = []
+    selectedId.value = null
+    selectedViewing.value = null
+    resetDrafts(null)
+    loading.value = false
+    refreshing.value = false
+    error.value = null
+    createError.value = null
+    saveError.value = null
+    observationText.value = ""
+    observationError.value = null
+    void loadViewings()
+  },
+  { immediate: true },
+)
+
+watch(
+  () => route.query.viewing,
+  (raw) => {
+    if (typeof raw !== "string" || raw === "" || raw === selectedId.value) {
+      return
+    }
+    if (!viewings.value.some((viewing) => viewing.id === raw)) {
+      return
+    }
+    void requestSelect(raw)
+  },
+)
+
+onBeforeRouteUpdate(async (to, from) => {
+  if (from.query.tab !== "viewings" || to.query.tab === "viewings") {
+    return true
+  }
+  if (!isDirty()) {
+    return true
+  }
+  return await confirmAction({
+    title: "离开看房页",
+    message: "当前看房记录有未保存的清单或备注修改，离开后将丢失。",
+    confirmText: "放弃并离开",
+    cancelText: "继续编辑",
+  })
+})
+
+onBeforeRouteLeave(async () => {
+  if (!isDirty()) {
+    return true
+  }
+  return await confirmAction({
+    title: "离开看房页",
+    message: "当前看房记录有未保存的清单或备注修改，离开后将丢失。",
+    confirmText: "放弃并离开",
+    cancelText: "继续编辑",
+  })
+})
+
+onBeforeUnmount(() => {
+  requestSeq += 1
+})
+</script>
+
+<template>
+  <div class="viewings-tab">
+    <header class="viewings-head">
+      <div class="head-main">
+        <h4 class="head-title">看房记录</h4>
+        <p class="head-desc">
+          多次看房独立保存，历史记录不被覆盖；清单与观察属于本次看房，不自动进入房源档案。
+        </p>
+      </div>
+      <div class="head-actions">
+        <el-button
+          size="small"
+          :loading="refreshing"
+          :disabled="loading"
+          @click="loadViewings(true)"
+        >
+          刷新
+        </el-button>
+        <el-button
+          size="small"
+          type="primary"
+          class="rm-brand-btn"
+          :loading="creating"
+          :disabled="loading"
+          @click="startViewing"
+        >
+          开始看房
+        </el-button>
+      </div>
+    </header>
+
+    <el-alert
+      v-if="createError !== null"
+      type="error"
+      :title="createError"
+      show-icon
+      :closable="false"
+    />
+
+    <p v-if="loading" class="viewings-loading">正在加载看房记录…</p>
+
+    <ErrorState
+      v-else-if="error !== null"
+      :message="error"
+      hint="看房记录加载失败，请重试。"
+      @retry="loadViewings()"
+    />
+
+    <template v-else>
+      <EmptyState
+        v-if="viewings.length === 0"
+        title="还没有看房记录"
+        description="点击“开始看房”记录一次现场看房，并生成基础清单。"
+        compact
+      >
+        <el-button type="primary" class="rm-brand-btn" :loading="creating" @click="startViewing">
+          开始看房
+        </el-button>
+      </EmptyState>
+
+      <div v-else class="viewings-layout">
+        <aside class="viewing-list" aria-label="看房历史">
+          <h5 class="list-title">历史看房（{{ viewings.length }}）</h5>
+          <button
+            v-for="viewing in viewings"
+            :key="viewing.id"
+            type="button"
+            class="viewing-item"
+            :class="{ 'viewing-item-active': viewing.id === selectedId }"
+            @click="requestSelect(viewing.id)"
+          >
+            <span class="item-top">
+              <span class="item-date">{{ formatDateTime(viewing.viewed_at) }}</span>
+              <StatusBadge v-if="viewing.id === selectedId" text="当前" tone="brand" />
+            </span>
+            <span class="item-remark">{{ viewing.remark?.trim() || "无备注" }}</span>
+            <span class="item-counts">
+              清单 {{ checklistDone(viewing) }}/{{ checklistTotal(viewing) }} · 观察
+              {{ (viewing.observations ?? []).length }} 条
+            </span>
+          </button>
+        </aside>
+
+        <section v-if="selectedViewing !== null" class="viewing-detail" aria-label="单次看房记录">
+          <header class="detail-head">
+            <div class="detail-heading">
+              <h4 class="detail-title">本次看房</h4>
+              <p class="detail-date">{{ formatDateTime(selectedViewing.viewed_at) }}</p>
+            </div>
+            <div class="detail-actions">
+              <span v-if="isDirty()" class="dirty-hint">有未保存修改</span>
+              <el-button
+                size="small"
+                type="primary"
+                class="rm-brand-btn"
+                :loading="saving"
+                :disabled="!isDirty()"
+                @click="saveRecord"
+              >
+                保存清单与备注
+              </el-button>
+            </div>
+          </header>
+
+          <el-alert
+            v-if="saveError !== null"
+            type="error"
+            :title="saveError"
+            show-icon
+            :closable="false"
+          />
+
+          <section class="detail-section" aria-label="备注">
+            <h5 class="section-title">备注</h5>
+            <el-input
+              v-model="remarkDraft"
+              type="textarea"
+              :rows="2"
+              placeholder="本次看房的备注（可选）"
+            />
+          </section>
+
+          <section class="detail-section" aria-label="看房清单">
+            <header class="section-head">
+              <div>
+                <h5 class="section-title">看房清单</h5>
+                <p class="section-desc">
+                  保存时提交完整清单；移除项在保存后删除，空数组表示清空（B13 整份替换）。
+                  清单项由需求/档案生成，本页暂不支持手工新增。
+                </p>
+              </div>
+              <span class="section-count">{{ checklistDoneCount }}/{{ checklistDrafts.length }}</span>
+            </header>
+
+            <EmptyState
+              v-if="checklistDrafts.length === 0"
+              title="清单为空"
+              description="保存后将以空清单提交；如需重新生成清单，请新建一次看房。"
+              compact
+            />
+
+            <div v-else class="checklist">
+              <div v-for="item in checklistDrafts" :key="item.id" class="checklist-row">
+                <el-checkbox v-model="item.checked" />
+                <div class="checklist-main">
+                  <p class="checklist-text">{{ item.text }}</p>
+                  <div class="checklist-meta">
+                    <StatusBadge :text="CHECKLIST_ITEM_SOURCE_TYPE_TEXT[item.source_type]" />
+                    <span v-if="item.source_ref" class="source-ref">
+                      来源 #{{ item.source_ref.slice(0, 8) }}
+                    </span>
+                  </div>
+                  <el-input
+                    v-model="item.note"
+                    size="small"
+                    placeholder="备注（可选）"
+                  />
+                </div>
+                <el-button
+                  size="small"
+                  text
+                  type="danger"
+                  @click="removeChecklistItem(item.id)"
+                >
+                  移除
+                </el-button>
+              </div>
+            </div>
+          </section>
+
+          <section class="detail-section" aria-label="观察记录">
+            <header class="section-head">
+              <div>
+                <h5 class="section-title">观察记录</h5>
+                <p class="section-desc">
+                  观察只追加、不修改；未经整理和确认的观察不是客观事实，也不是有效档案。
+                </p>
+              </div>
+              <span class="section-count">{{ (selectedViewing.observations ?? []).length }} 条</span>
+            </header>
+
+            <EmptyState
+              v-if="(selectedViewing.observations ?? []).length === 0"
+              title="暂无观察"
+              description="在下方记录现场看到的内容，例如下水、采光、噪音等。"
+              compact
+            />
+
+            <ol v-else class="observation-list">
+              <li
+                v-for="observation in selectedViewing.observations ?? []"
+                :key="observation.id"
+                class="observation-row"
+              >
+                <span class="observation-time">{{ formatDateTime(observation.created_at) }}</span>
+                <p class="observation-content">{{ observation.content }}</p>
+              </li>
+            </ol>
+
+            <div class="observation-form">
+              <el-input
+                v-model="observationText"
+                type="textarea"
+                :rows="3"
+                :maxlength="2000"
+                show-word-limit
+                placeholder="记录一条现场观察"
+              />
+              <p v-if="observationError !== null" class="field-error">{{ observationError }}</p>
+              <div class="observation-actions">
+                <el-button
+                  type="primary"
+                  class="rm-brand-btn"
+                  :loading="observationSubmitting"
+                  :disabled="observationText.trim() === ''"
+                  @click="addObservation"
+                >
+                  追加观察
+                </el-button>
+              </div>
+            </div>
+          </section>
+
+          <ViewingClaimsPanel :viewing="selectedViewing" />
+
+          <ViewingMaterialsPanel :viewing="selectedViewing" :pid="pid" />
+        </section>
+
+        <EmptyState
+          v-else
+          title="请选择一次看房"
+          description="从左侧历史列表选择记录，或点击“开始看房”新建。"
+          compact
+        />
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.viewings-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.viewings-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.head-main {
+  min-width: 0;
+}
+
+.head-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.head-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.6;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.viewings-loading {
+  margin: 0;
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.viewings-layout {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.viewing-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  background: #fafafa;
+}
+
+.list-title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #4b5563;
+}
+
+.viewing-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid #e5e7eb;
+  border-radius: 4px;
+  background: #ffffff;
+  text-align: left;
+  cursor: pointer;
+}
+
+.viewing-item:hover {
+  border-color: #9cc3fb;
+}
+
+.viewing-item-active {
+  border-color: #2e6cc5;
+  background: #f2f7ff;
+}
+
+.item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.item-date {
+  font-size: 12px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.item-remark {
+  font-size: 12px;
+  color: #4b5563;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.item-counts {
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.viewing-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.detail-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.detail-date {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dirty-hint {
+  font-size: 11px;
+  color: #b45309;
+}
+
+.detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid #eef1f5;
+}
+
+.section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.section-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.6;
+}
+
+.section-count {
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.checklist-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 4px;
+  background: #ffffff;
+}
+
+.checklist-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.checklist-text {
+  margin: 0;
+  font-size: 13px;
+  color: #111827;
+  font-weight: 500;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.checklist-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.source-ref {
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+.observation-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.observation-row {
+  padding: 8px 10px;
+  border-left: 2px solid #dbeafe;
+  background: #fafcff;
+}
+
+.observation-time {
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+.observation-content {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #1f2937;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.observation-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.observation-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.field-error {
+  margin: 0;
+  font-size: 12px;
+  color: #b91c1c;
+}
+
+@media (max-width: 900px) {
+  .viewings-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .viewings-head,
+  .detail-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .head-actions,
+  .detail-actions {
+    width: 100%;
+  }
+
+  .head-actions :deep(.el-button),
+  .detail-actions :deep(.el-button) {
+    flex: 1;
+  }
+
+  .checklist-row {
+    flex-wrap: wrap;
+  }
+
+  .checklist-row > :deep(.el-button) {
+    margin-left: auto;
+  }
+}
+</style>

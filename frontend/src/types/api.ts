@@ -335,6 +335,49 @@ export interface Material {
   created_at: string
 }
 
+/** 材料引用目标六类型（ENUM_DICTIONARY §4 material_link.target_type） */
+export type MaterialLinkTargetType =
+  | "property"
+  | "communication"
+  | "viewing_record"
+  | "viewing_observation"
+  | "verification_task"
+  | "issue"
+
+/** 材料引用（API-MAT-05 impact.links 内联结构；无独立 GET links DTO） */
+export interface MaterialLink {
+  target_type: MaterialLinkTargetType
+  target_id: Uuid
+  label?: string | null
+}
+
+/** 删除影响预览（API-MAT-05；契约内联结构） */
+export interface MaterialImpact {
+  material_id: Uuid
+  links: MaterialLink[]
+  affected_items: { will_clear: number; will_keep: number }
+  will_clear_assertions: number
+}
+
+/** 上传／粘贴材料响应（API-MAT-02 202：{material, job}） */
+export interface MaterialUploadResult {
+  material: Material
+  job: Job | null
+}
+
+/** 建立材料引用请求体（API-MAT-09） */
+export interface MaterialLinkCreateInput {
+  target_type: MaterialLinkTargetType
+  target_id: Uuid
+}
+
+/** 核对任务列表项（API-VER-02 GET；契约仅声明 id/material_id/status） */
+export interface VerificationTaskSummary {
+  id: Uuid
+  material_id: Uuid
+  status: VerificationTaskStatus
+}
+
 /** 原文定位（Assertion.locator / VerificationItem.locator 共用形状；对象可空，字段均可空） */
 export interface Locator {
   page?: number | null
@@ -427,6 +470,43 @@ export interface ItemValueInput {
   value_unit?: string | null
 }
 
+/**
+ * POST /properties/{pid}/items 手动录入请求体（契约 ITEM-02）
+ *
+ * 契约必填 name/category/nature/value_type；值只开放 value_text/value_number/value_unit，
+ * 不声明 value_bool 与 item_code：boolean/enum 也以文本录入。
+ */
+export interface ManualItemCreateInput {
+  name: string
+  category: string
+  nature: string
+  value_type: ItemValueType
+  value_text?: string | null
+  value_number?: number | null
+  value_unit?: string | null
+  condition_label?: string | null
+}
+
+/** POST /items/{iid}/recheck 的 payload 值字段（OpenAPI 已定义，含 boolean） */
+export interface RecheckValueInput {
+  value_text?: string | null
+  value_number?: number | null
+  value_bool?: boolean | null
+  value_unit?: string | null
+}
+
+/** POST /items/{iid}/recheck 的 split 单侧内容；name 仅兄弟项使用 */
+export interface RecheckSplitSideInput extends RecheckValueInput {
+  condition_label: string
+  name?: string | null
+}
+
+/** POST /items/{iid}/recheck 的 split payload（原项 + 兄弟项） */
+export interface RecheckSplitPayload {
+  original: RecheckSplitSideInput
+  sibling: RecheckSplitSideInput
+}
+
 /* ---------------------------------------------------------------------------
  * 历史
  * ------------------------------------------------------------------------- */
@@ -497,6 +577,18 @@ export interface Claim {
   available_for_verification: boolean
 }
 
+/** POST /claims/{clid}/dispose 的五档动作（OpenAPI API-CLAIM-01） */
+export type ClaimDisposeAction = "archive" | "create_issue" | "link_issue" | "keep" | "ignore"
+
+/** POST /claims/{clid}/dispose 请求体；content 用于修改后入档/建问题，issue_id 仅 link_issue */
+export interface ClaimDisposeInput {
+  action: ClaimDisposeAction
+  content?: string | null
+  /** 契约声明为空 Schema {}；本页不使用结构化 value */
+  value?: unknown
+  issue_id?: Uuid | null
+}
+
 /* ---------------------------------------------------------------------------
  * 看房与沟通
  * ------------------------------------------------------------------------- */
@@ -551,6 +643,20 @@ export interface Communication {
   attachments?: Material[]
 }
 
+/** POST /properties/{pid}/communications 请求体（附件为已上传材料的 id 引用） */
+export interface CommunicationCreateInput {
+  occurred_at: string
+  content: string
+  counterparty?: string | null
+  channel?: CommunicationChannel | null
+  attachment_material_ids?: Uuid[]
+}
+
+/** POST /communications/{cid}/versions 请求体（生成不可变新版本） */
+export interface CommunicationVersionInput {
+  content: string
+}
+
 /* ---------------------------------------------------------------------------
  * 问题
  * ------------------------------------------------------------------------- */
@@ -569,13 +675,15 @@ export interface IssueLog {
   created_at?: string
 }
 
-/** 问题（schema: Issue） */
+/** 问题（schema: Issue；required: id/property_id/title/status/created_at） */
 export interface Issue {
   id: Uuid
   property_id: Uuid
   title: string
   description?: string | null
   status: IssueStatus
+  /** 契约必填；历史 Mock fixture 未提供该字段，页面按缺失兜底展示 */
+  created_at: string
   links?: IssueLink[]
   logs?: IssueLog[]
 }

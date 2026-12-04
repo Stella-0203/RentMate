@@ -4,6 +4,7 @@ import {
   ElAlert,
   ElButton,
   ElCard,
+  ElCheckbox,
   ElConfigProvider,
   ElDialog,
   ElDrawer,
@@ -16,12 +17,14 @@ import {
   ElOption,
   ElPagination,
   ElRadio,
+  ElRadioButton,
   ElRadioGroup,
   ElSelect,
 } from "element-plus"
 import "element-plus/es/components/alert/style/css"
 import "element-plus/es/components/button/style/css"
 import "element-plus/es/components/card/style/css"
+import "element-plus/es/components/checkbox/style/css"
 import "element-plus/es/components/config-provider/style/css"
 import "element-plus/es/components/dialog/style/css"
 import "element-plus/es/components/drawer/style/css"
@@ -38,6 +41,7 @@ import "element-plus/es/components/message-box/style/css"
 import "element-plus/es/components/option/style/css"
 import "element-plus/es/components/pagination/style/css"
 import "element-plus/es/components/radio/style/css"
+import "element-plus/es/components/radio-button/style/css"
 import "element-plus/es/components/radio-group/style/css"
 import "element-plus/es/components/select/style/css"
 
@@ -52,6 +56,7 @@ const pinia = createPinia()
 app.use(pinia)
 app.use(router)
 app.use(ElCard)
+app.use(ElCheckbox)
 app.use(ElAlert)
 app.use(ElButton)
 app.use(ElDialog)
@@ -65,6 +70,7 @@ app.use(ElInput)
 app.use(ElOption)
 app.use(ElPagination)
 app.use(ElRadio)
+app.use(ElRadioButton)
 app.use(ElRadioGroup)
 app.use(ElSelect)
 

@@ -1,9 +1,10 @@
 import { createRouter, createWebHistory } from "vue-router"
-import RouteShell from "../views/RouteShell.vue"
 import AuthPage from "../views/auth/AuthPage.vue"
 import PlansListPage from "../views/plans/PlansListPage.vue"
 import PlanWorkbenchPage from "../views/plans/PlanWorkbenchPage.vue"
 import PropertyWorkbenchPage from "../views/properties/PropertyWorkbenchPage.vue"
+import ComparisonPage from "../views/comparisons/ComparisonPage.vue"
+import AdminPage from "../views/admin/AdminPage.vue"
 import NotFoundPage from "../views/NotFoundPage.vue"
 import ServiceUnavailablePage from "../views/ServiceUnavailablePage.vue"
 import { useAuthStore } from "../stores/auth"
@@ -16,8 +17,8 @@ declare module "vue-router" {
     /** 已登录用户不可访问（如 /auth；守卫重定向到 /plans） */
     guestOnly?: boolean
     /**
-     * 需要管理员角色（预留扩展点）。A01 后台接入时在 /admin 路由启用；
-     * 未启用前守卫分支不生效，不影响当前前台页面。
+     * 需要管理员角色。`/admin` 已启用；Mock 未提供管理员账号，普通用户会被
+     * 守卫重定向回 /plans，不绕过权限。
      */
     requiresAdmin?: boolean
   }
@@ -53,13 +54,13 @@ export const router = createRouter({
     },
     {
       path: "/plans/:planId/comparisons/:cid",
-      component: RouteShell,
+      component: ComparisonPage,
       meta: { title: "比较方案与结果", requiresAuth: true },
     },
     {
       path: "/admin",
-      component: RouteShell,
-      meta: { title: "后台概览", requiresAuth: true },
+      component: AdminPage,
+      meta: { title: "后台概览", requiresAuth: true, requiresAdmin: true },
     },
     {
       // 初始化失败（网络等非 401）：受保护页面不白屏，提供重试与恢复原地址

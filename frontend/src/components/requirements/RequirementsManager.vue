@@ -5,16 +5,18 @@
  * 职责：
  *   - 独立拉取当前计划全部需求（size=100 循环，不假设首页含全部）；
  *   - 新增 / 编辑 / 暂搁 / 删除四条写路径，全部经契约接口：
- *       POST /plans/{planId}/requirements
- *       PATCH /requirements/{rid}（编辑仅开放 name/content/kind/importance；
- *         暂搁仅提交 status=shelved；本期不提供恢复）
+ *       POST /plans/{planId}/requirements（创建表单支持结构化需求字段）
+ *       PATCH /requirements/{rid}（编辑表单支持修改 dimension/unit/operator/
+ *         value_number/value_text；暂搁仅提交 status=shelved；本期不提供恢复）
  *       DELETE /requirements/{rid}（软删除，列表不再展示）
  *   - 422 details 映射到表单项；409/网络错误整体提示，不吞错；
  *   - 成功后重新拉取列表，计数与分组以服务端数据为准；
  *   - 返回父级计划工作台由 back 事件触发（父级负责刷新摘要与计划计数）。
  *
  * 边界：
- *   - 不修改 dimension/unit/operator/value_*（编辑表单中维度只读）；
+ *   - PATCH 的结构化字段使用局部临时类型 RequirementStructuredPatch，
+ *     因为 OpenAPI PATCH 请求体尚未声明这些字段；待契约同步后移除；
+ *   - 结构化条件不提供 value_bool（需求模型没有该列）；
  *   - 不展示"恢复暂搁"操作（契约 shelved→active 返回 409）；
  *   - 不计算"符合/不符合"，不调用比较接口。
  */
@@ -22,7 +24,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "v
 import { ElMessage } from "element-plus"
 import type { FormInstance, FormRules } from "element-plus"
 import { apiRequest } from "../../api/client"
-import { describeApiError, isValidationError } from "../../utils/errors"
+import {
+  describeApiError,
+  isConflictError,
+  isNotFoundError,
+  isStateIllegalError,
+  isValidationError,
+} from "../../utils/errors"
 import { applyServerFieldErrors, clearFieldErrors } from "../../utils/form-errors"
 import { confirmAction } from "../../utils/confirm"
 import { fetchAllPages } from "../../utils/paging"
@@ -139,12 +147,20 @@ const form = reactive<{
   name: string
   kind: RequirementKind | ""
   dimension: string
+  unit: string
+  operator: string
+  value_number: string
+  value_text: string
   content: string
   importance: RequirementImportance | null
 }>({
   name: "",
   kind: "",
   dimension: "",
+  unit: "",
+  operator: "",
+  value_number: "",
+  value_text: "",
   content: "",
   importance: null,
 })
@@ -163,6 +179,19 @@ const formRules: FormRules = {
     { required: true, message: "请填写需求维度", trigger: "blur" },
     { max: 32, message: "维度不能超过 32 个字符", trigger: "blur" },
   ],
+  value_number: [
+    {
+      validator: (_rule, value, callback) => {
+        const raw = typeof value === "string" ? value.trim() : ""
+        if (raw === "" || Number.isFinite(Number(raw))) {
+          callback()
+        } else {
+          callback(new Error("请输入有效数值"))
+        }
+      },
+      trigger: "blur",
+    },
+  ],
   content: [{ max: 2000, message: "补充说明不能超过 2000 个字符", trigger: "blur" }],
 }
 
@@ -172,6 +201,10 @@ const FIELD_LABELS: Record<string, string> = {
   content: "补充说明",
   kind: "需求类型",
   dimension: "维度",
+  unit: "单位",
+  operator: "比较运算符",
+  value_number: "数值",
+  value_text: "文本值",
   importance: "重要程度",
   status: "需求状态",
 }
@@ -182,10 +215,66 @@ const importanceOptions: { value: RequirementImportance; label: string }[] = [
   { value: 3, label: REQUIREMENT_IMPORTANCE_TEXT[3] },
 ]
 
+/**
+ * 临时适配：OpenAPI PATCH /requirements/{rid} 尚未声明这些结构化字段；
+ * 按负责人已确认的 B2 规则在前端与 Mock 先行支持，待契约同步后移除本类型。
+ */
+interface RequirementStructuredPatch {
+  dimension: string
+  unit: string | null
+  operator: string | null
+  value_number: number | null
+  value_text: string | null
+}
+
+function parseOptionalNumber(raw: string): number | null {
+  const text = raw.trim()
+  if (text === "") {
+    return null
+  }
+  const value = Number(text)
+  return Number.isFinite(value) ? value : null
+}
+
+/** 列表展示结构化条件；不改变任何值 */
+function conditionSummary(requirement: Requirement): string {
+  const parts: string[] = [requirement.dimension]
+  if (requirement.operator !== null && requirement.operator !== undefined && requirement.operator !== "") {
+    parts.push(requirement.operator)
+  }
+  const unitSuffix = requirement.unit ? ` ${requirement.unit}` : ""
+  if (requirement.value_number !== null && requirement.value_number !== undefined) {
+    parts.push(`${requirement.value_number}${unitSuffix}`)
+  }
+  if (
+    requirement.value_text !== null &&
+    requirement.value_text !== undefined &&
+    requirement.value_text !== ""
+  ) {
+    // 数值已展示单位时，文本值不再重复单位
+    const textUnit = requirement.value_number === null || requirement.value_number === undefined ? unitSuffix : ""
+    parts.push(`${requirement.value_text}${textUnit}`)
+  }
+  if (
+    (requirement.value_number === null || requirement.value_number === undefined) &&
+    (requirement.value_text === null || requirement.value_text === undefined || requirement.value_text === "") &&
+    requirement.unit !== null &&
+    requirement.unit !== undefined &&
+    requirement.unit !== ""
+  ) {
+    parts.push(requirement.unit)
+  }
+  return parts.join(" ")
+}
+
 function resetForm(): void {
   form.name = ""
   form.kind = ""
   form.dimension = ""
+  form.unit = ""
+  form.operator = ""
+  form.value_number = ""
+  form.value_text = ""
   form.content = ""
   form.importance = null
   formBaseline.value = JSON.stringify(form)
@@ -209,6 +298,13 @@ function openEditDialog(requirement: Requirement): void {
   form.name = requirement.name
   form.kind = requirement.kind
   form.dimension = requirement.dimension
+  form.unit = requirement.unit ?? ""
+  form.operator = requirement.operator ?? ""
+  form.value_number =
+    requirement.value_number === null || requirement.value_number === undefined
+      ? ""
+      : String(requirement.value_number)
+  form.value_text = requirement.value_text ?? ""
   form.content = requirement.content ?? ""
   form.importance = requirement.importance ?? null
   formBaseline.value = JSON.stringify(form)
@@ -269,6 +365,18 @@ async function submitForm(): Promise<void> {
   if (kind === null) {
     return
   }
+  const valueNumber = parseOptionalNumber(form.value_number)
+  if (form.value_number.trim() !== "" && valueNumber === null) {
+    formError.value = "数值必须为有效数字"
+    return
+  }
+  const structured: RequirementStructuredPatch = {
+    dimension: form.dimension,
+    unit: form.unit === "" ? null : form.unit,
+    operator: form.operator === "" ? null : form.operator,
+    value_number: valueNumber,
+    value_text: form.value_text === "" ? null : form.value_text,
+  }
   clearFieldErrors(serverErrors)
   formError.value = null
   submitting.value = true
@@ -281,7 +389,7 @@ async function submitForm(): Promise<void> {
           name: form.name,
           content: form.content === "" ? null : form.content,
           kind,
-          dimension: form.dimension,
+          ...structured,
           importance: form.importance ?? null,
         },
       })
@@ -297,11 +405,11 @@ async function submitForm(): Promise<void> {
       await apiRequest<Requirement>({
         method: "PATCH",
         path: `/requirements/${target.id}`,
-        // 只提交契约开放字段：dimension/unit/operator/value_* 不可改
         body: {
           name: form.name,
           content: form.content === "" ? null : form.content,
           kind,
+          ...structured,
           importance: form.importance ?? null,
         },
       })
@@ -319,6 +427,11 @@ async function submitForm(): Promise<void> {
     if (isValidationError(error)) {
       applyServerFieldErrors(error.payload.details, serverErrors, FIELD_LABELS)
       formError.value = error.payload.message
+    } else if (isConflictError(error) || isNotFoundError(error)) {
+      // 已删除/不存在：关闭弹窗并刷新，避免继续编辑终态数据
+      ElMessage.warning(describeApiError(error))
+      dialogVisible.value = false
+      await loadRequirements()
     } else {
       formError.value = describeApiError(error)
     }
@@ -364,7 +477,12 @@ async function shelveRequirement(requirement: Requirement): Promise<void> {
     if (disposed) {
       return
     }
-    ElMessage.error(describeApiError(error))
+    if (isConflictError(error) || isNotFoundError(error)) {
+      ElMessage.warning(describeApiError(error))
+      await loadRequirements()
+    } else {
+      ElMessage.error(describeApiError(error))
+    }
   } finally {
     if (!disposed) {
       actionBusy.value = false
@@ -400,7 +518,16 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
     if (disposed) {
       return
     }
-    ElMessage.error(describeApiError(error))
+    if (isStateIllegalError(error)) {
+      // B3：重复删除是终态冲突，刷新列表让陈旧项消失，不重试、不重复弹窗
+      ElMessage.warning("该需求已删除，列表已刷新")
+      await loadRequirements()
+    } else if (isConflictError(error) || isNotFoundError(error)) {
+      ElMessage.warning(describeApiError(error))
+      await loadRequirements()
+    } else {
+      ElMessage.error(describeApiError(error))
+    }
   } finally {
     if (!disposed) {
       actionBusy.value = false
@@ -496,7 +623,7 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
                   <StatusBadge :text="REQUIREMENT_KIND_TEXT[requirement.kind]" :tone="kindTone(requirement.kind)" />
                   <StatusBadge :text="`重要程度：${importanceText(requirement)}`" />
                   <StatusBadge :text="REQUIREMENT_STATUS_TEXT[requirement.status]" tone="success" />
-                  <span class="req-dimension">维度：{{ requirement.dimension }}</span>
+                  <span class="req-dimension">条件：{{ conditionSummary(requirement) }}</span>
                 </template>
                 <p v-if="requirement.content" class="req-content">{{ requirement.content }}</p>
               </EntryCard>
@@ -537,7 +664,7 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
                   <StatusBadge :text="REQUIREMENT_KIND_TEXT[requirement.kind]" :tone="kindTone(requirement.kind)" />
                   <StatusBadge :text="`重要程度：${importanceText(requirement)}`" />
                   <StatusBadge :text="REQUIREMENT_STATUS_TEXT[requirement.status]" tone="success" />
-                  <span class="req-dimension">维度：{{ requirement.dimension }}</span>
+                  <span class="req-dimension">条件：{{ conditionSummary(requirement) }}</span>
                 </template>
                 <p v-if="requirement.content" class="req-content">{{ requirement.content }}</p>
               </EntryCard>
@@ -584,7 +711,7 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
                 :tone="requirement.importance === 3 ? 'danger' : 'neutral'"
               />
               <StatusBadge :text="REQUIREMENT_STATUS_TEXT[requirement.status]" tone="warning" />
-              <span class="req-dimension">维度：{{ requirement.dimension }}</span>
+              <span class="req-dimension">条件：{{ conditionSummary(requirement) }}</span>
             </template>
             <p v-if="requirement.content" class="req-content">{{ requirement.content }}</p>
           </EntryCard>
@@ -592,7 +719,7 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
       </section>
     </template>
 
-    <!-- 新增 / 编辑共用表单：编辑时维度只读（PATCH 契约不开放 dimension） -->
+    <!-- 新增 / 编辑共用表单：B2 结构化字段在新增/编辑均开放；OpenAPI PATCH 声明待补 -->
     <el-dialog
       v-model="dialogVisible"
       :title="dialogMode === 'create' ? '新增需求' : '编辑需求'"
@@ -621,17 +748,32 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
 
         <el-form-item label="维度" prop="dimension" :error="serverErrors.dimension">
           <el-input
-            v-if="dialogMode === 'create'"
             v-model.trim="form.dimension"
             maxlength="32"
             show-word-limit
             placeholder="例如预算、位置"
           />
-          <template v-else>
-            <p class="readonly-value">{{ editingRequirement?.dimension ?? "" }}</p>
-            <p class="field-note">维度创建后不可修改。</p>
-          </template>
         </el-form-item>
+
+        <el-form-item label="单位（可选）" prop="unit" :error="serverErrors.unit">
+          <el-input v-model.trim="form.unit" placeholder="例如 元/月、分钟" />
+        </el-form-item>
+
+        <el-form-item label="比较运算符（可选）" prop="operator" :error="serverErrors.operator">
+          <el-input v-model.trim="form.operator" placeholder="例如 lte / gte / eq" />
+        </el-form-item>
+
+        <el-form-item label="数值（可选）" prop="value_number" :error="serverErrors.value_number">
+          <el-input v-model="form.value_number" inputmode="decimal" placeholder="例如 4500" />
+        </el-form-item>
+
+        <el-form-item label="文本值（可选）" prop="value_text" :error="serverErrors.value_text">
+          <el-input v-model.trim="form.value_text" placeholder="例如 朝南" />
+        </el-form-item>
+
+        <p class="field-note structured-note">
+          结构化条件不提供布尔值；数值与文本值可分别留空，留空提交 null。
+        </p>
 
         <el-form-item label="补充说明" prop="content" :error="serverErrors.content">
           <el-input
@@ -825,6 +967,11 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
   margin: 2px 0 0;
   font-size: 12px;
   color: #9ca3af;
+}
+
+.structured-note {
+  margin: -6px 0 12px;
+  line-height: 1.6;
 }
 
 .importance-select {

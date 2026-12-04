@@ -36,6 +36,7 @@ import type {
   JobTaskType,
   MaterialOrigin,
   MaterialParseStatus,
+  MaterialLinkTargetType,
   PropertyStatus,
   RequirementImportance,
   RequirementKind,
@@ -94,6 +95,16 @@ export const MATERIAL_PARSE_STATUS_TEXT: Record<MaterialParseStatus, string> = {
   parsed: "已解析",
   parse_failed: "解析失败",
   extraction_failed: "提取失败",
+}
+
+/* ENUM_DICTIONARY §4 material_link.target_type（仅此六值） */
+export const MATERIAL_LINK_TARGET_TYPE_TEXT: Record<MaterialLinkTargetType, string> = {
+  property: "房源",
+  communication: "沟通记录",
+  viewing_record: "看房记录",
+  viewing_observation: "看房观察",
+  verification_task: "核对任务",
+  issue: "问题",
 }
 
 /* ENUM_DICTIONARY §5 信息项（三维状态不得合并为单枚举） */

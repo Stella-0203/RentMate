@@ -1,5 +1,5 @@
 {
-  "_scenario": "待处置 / 已入档 / 已建问题 / 已关联问题 / 仅保留 / 已忽略",
+  "_scenario": "待处置 / 已入档 / 已建问题 / 已关联问题 / 仅保留 / 已忽略 / 看房观察待处置",
   "items": [
     {
       "id": "82000000-0000-4000-8000-000000000001",
@@ -83,6 +83,20 @@
       "source_id": "81000000-0000-4000-8000-000000000002",
       "resulting_item_id": null,
       "resulting_issue_id": "c0000000-0000-4000-8000-000000000001",
+      "available_for_verification": false
+    },
+    {
+      "id": "82000000-0000-4000-8000-000000000007",
+      "property_id": "20000000-0000-4000-8000-000000000001",
+      "claim_type": "open_question",
+      "content": "厨房下水是否修复",
+      "excerpt": "已修",
+      "content_modified": false,
+      "disposition": "pending",
+      "source_kind": "viewing_observation",
+      "source_id": "71000000-0000-4000-8000-000000000001",
+      "resulting_item_id": null,
+      "resulting_issue_id": null,
       "available_for_verification": false
     }
   ]

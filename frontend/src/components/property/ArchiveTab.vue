@@ -1,41 +1,43 @@
 <script setup lang="ts">
 /**
- * F12 房源档案总览 + F13 候选确认
+ * F12 房源档案总览 + F13 候选确认 + F15 来源抽屉 + F16 手动录入入口
  *
  * 业务边界：
  *   - 四分区严格按 confirm_status：pending / confirmed / recheck / excluded；
- *     pending、recheck、excluded 都不属于有效档案；只有 confirmed 显示“有效档案”。
- *   - 候选确认/修改后确认/排除、已排除恢复、待复核处置均通过契约接口提交；
- *   - 详情通过 GET /items/{iid} 按需加载，只在卡片内展示来源摘录，不进入 F15 来源历史页。
- *   - F14 差异抽屉读取 GET /items/{iid}/differences，只实现 keep/adopt/uncertain；
- *     split 的 conditions 语义未确认，不提供表单或提交。
- *   - 本批不实现 F15 三段抽屉、F16 手动录入、F17 材料页。
+ *     只有 confirmed 属于有效档案，pending/recheck/excluded 都不是有效档案；
+ *   - 列表按正式契约 GET /properties/{pid}/items 的 confirm_status/category/page/size
+ *     分区请求；GET /properties/{pid}/overview 只提供分区计数与徽标；
+ *   - category 是开放字符串（契约无闭集）：筛选项来自已加载类别与设计建议，可自行输入；
+ *   - 候选确认/修改后确认/排除、已排除恢复、待复核四出口、差异处理保留既有契约调用；
+ *   - F15 来源与历史抽屉只展示真实断言/历史/原文；F16 手动录入创建结果必为 pending。
  */
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
-import { fetchAllPages } from "../../utils/paging"
 import { describeApiError, isHttpStatus } from "../../utils/errors"
 import { confirmAction } from "../../utils/confirm"
 import { formatItemValue } from "../../utils/item-value"
+import { candidateConfirmBlockReason } from "../../utils/items"
 import EmptyState from "../EmptyState.vue"
 import EntryCard from "../EntryCard.vue"
 import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
 import CandidateCard from "./CandidateCard.vue"
 import DifferenceDrawer from "./DifferenceDrawer.vue"
+import ItemSourceDrawer from "./ItemSourceDrawer.vue"
+import ManualItemDialog from "./ManualItemDialog.vue"
 import RecheckPanel from "./RecheckPanel.vue"
-import {
-  ITEM_SOURCE_STATUS_TEXT,
-  ITEM_VALUE_TYPE_TEXT,
-} from "../../types/enums"
+import { ITEM_SOURCE_STATUS_TEXT, ITEM_VALUE_TYPE_TEXT } from "../../types/enums"
 import type {
   Difference,
   Item,
   ItemConfirmStatus,
   ItemDetail,
   ItemValueInput,
+  PageMeta,
   PropertyOverview,
+  RecheckSplitPayload,
+  RecheckValueInput,
 } from "../../types/api"
 
 type SectionKey = ItemConfirmStatus
@@ -50,6 +52,18 @@ interface SectionDef {
 interface CategoryGroup {
   category: string
   items: Item[]
+}
+
+interface SectionState {
+  items: Item[]
+  total: number
+  page: number
+  pageCount: number
+}
+
+interface SectionPayload {
+  key: SectionKey
+  body: PageMeta & { items: Item[] }
 }
 
 const SECTION_DEFS: readonly SectionDef[] = [
@@ -79,26 +93,68 @@ const SECTION_DEFS: readonly SectionDef[] = [
   },
 ]
 
+/** 分页 size 契约上限 100；默认 20 与 yaml 一致 */
+const PAGE_SIZE_OPTIONS = [5, 10, 20, 50] as const
+const DEFAULT_PAGE_SIZE = 20
+
+/** 产品设计建议类别；category 本身是开放字符串，允许自行输入 */
+const DEFAULT_CATEGORIES = [
+  "位置与交通",
+  "房屋基本情况",
+  "租金与费用",
+  "房屋设施",
+  "居住环境",
+  "租赁条件",
+  "其他",
+] as const
+
 const props = defineProps<{ pid: string }>()
 
+function emptySection(): SectionState {
+  return { items: [], total: 0, page: 1, pageCount: 1 }
+}
+
+const sections = reactive<Record<SectionKey, SectionState>>({
+  pending: emptySection(),
+  confirmed: emptySection(),
+  recheck: emptySection(),
+  excluded: emptySection(),
+})
+const sectionLoading = reactive<Record<SectionKey, boolean>>({
+  pending: false,
+  confirmed: false,
+  recheck: false,
+  excluded: false,
+})
+
 const overview = ref<PropertyOverview | null>(null)
-const items = ref<Item[]>([])
+const overviewDegraded = ref(false)
 const loading = ref(false)
 const refreshing = ref(false)
 const error = ref<string | null>(null)
+
+const categoryFilter = ref("")
+const pageSize = ref<number>(DEFAULT_PAGE_SIZE)
+const categoryOptions = ref<string[]>([...DEFAULT_CATEGORIES])
+const excludedOpen = ref(false)
 
 const detailCache = reactive<Record<string, ItemDetail>>({})
 const detailLoadingId = ref<string | null>(null)
 const recheckOpenId = ref<string | null>(null)
 const busyId = ref<string | null>(null)
-const excludedOpen = ref(false)
 
 const differenceItemId = ref<string | null>(null)
 const differenceCache = reactive<Record<string, Difference[]>>({})
 const differenceLoadingId = ref<string | null>(null)
 const differenceBusy = ref(false)
 
+const manualOpen = ref(false)
+const sourceItemId = ref<string | null>(null)
+let sourceOpenSeq = 0
+
 let requestSeq = 0
+
+const activeCategory = computed(() => (categoryFilter.value ?? "").trim())
 
 function isActive(seq: number): boolean {
   return seq === requestSeq
@@ -121,12 +177,221 @@ function clearDifferenceState(): void {
   differenceBusy.value = false
 }
 
-const differenceItem = computed<Item | null>(() => {
-  const id = differenceItemId.value
-  if (id === null) {
+function rememberCategories(list: Item[]): void {
+  const values = new Set(categoryOptions.value)
+  let changed = false
+  for (const item of list) {
+    if (item.category !== "" && !values.has(item.category)) {
+      values.add(item.category)
+      changed = true
+    }
+  }
+  if (changed) {
+    categoryOptions.value = Array.from(values).sort((left, right) =>
+      left.localeCompare(right, "zh-Hans-CN"),
+    )
+  }
+}
+
+function findItem(itemId: string): Item | null {
+  for (const section of SECTION_DEFS) {
+    const found = sections[section.key].items.find((item) => item.id === itemId)
+    if (found !== undefined) {
+      return found
+    }
+  }
+  return null
+}
+
+/* ---------------------------------------------------------------------------
+ * 列表请求（分页/筛选以正式契约为准）
+ * ------------------------------------------------------------------------- */
+
+async function requestSection(
+  key: SectionKey,
+  page: number,
+  seq: number,
+): Promise<SectionPayload | null> {
+  const query: Record<string, string> = {
+    confirm_status: key,
+    page: String(page),
+    size: String(pageSize.value),
+  }
+  if (activeCategory.value !== "") {
+    query.category = activeCategory.value
+  }
+  const response = await apiRequest<PageMeta & { items: Item[] }>({
+    path: `/properties/${props.pid}/items`,
+    query,
+  })
+  if (!isActive(seq)) {
     return null
   }
-  return items.value.find((item) => item.id === id) ?? null
+  const body = response.body
+  if (body === null || !Array.isArray(body.items)) {
+    throw new Error("档案响应数据为空，请重试")
+  }
+  return { key, body }
+}
+
+function applySection(key: SectionKey, body: PageMeta & { items: Item[] }): void {
+  const state = sections[key]
+  state.items = body.items
+  state.total = body.total
+  state.page = body.page >= 1 ? body.page : 1
+  state.pageCount = Math.max(1, Math.ceil(body.total / Math.max(1, body.size)))
+  rememberCategories(body.items)
+}
+
+async function loadArchive(silent = false): Promise<void> {
+  if (props.pid === "") {
+    error.value = "缺少房源标识，无法加载档案"
+    loading.value = false
+    refreshing.value = false
+    return
+  }
+  requestSeq += 1
+  const seq = requestSeq
+  if (!silent) {
+    loading.value = true
+  } else {
+    refreshing.value = true
+  }
+  error.value = null
+
+  const overviewTask = apiRequest<PropertyOverview>({
+    path: `/properties/${props.pid}/overview`,
+  }).then(
+    (response) => ({ ok: true as const, body: response.body }),
+    (err: unknown) => ({ ok: false as const, error: err }),
+  )
+
+  try {
+    const [sectionResults, overviewResult] = await Promise.all([
+      Promise.allSettled(
+        SECTION_DEFS.map((section) =>
+          requestSection(section.key, sections[section.key].page, seq),
+        ),
+      ),
+      overviewTask,
+    ])
+    if (!isActive(seq)) {
+      return
+    }
+
+    const failed = sectionResults.find((result) => result.status === "rejected")
+    if (failed !== undefined) {
+      throw failed.reason
+    }
+    for (const result of sectionResults) {
+      if (result.status === "fulfilled" && result.value !== null) {
+        applySection(result.value.key, result.value.body)
+      }
+    }
+
+    if (overviewResult.ok && overviewResult.body !== null) {
+      overview.value = overviewResult.body
+      overviewDegraded.value = false
+    } else {
+      overview.value = null
+      overviewDegraded.value = true
+    }
+
+    // 动作后总数减少时，当前页可能越界：收敛到最后一页并重新拉取该分区
+    const clamped: SectionKey[] = []
+    for (const section of SECTION_DEFS) {
+      const state = sections[section.key]
+      if (state.page > state.pageCount) {
+        state.page = state.pageCount
+        clamped.push(section.key)
+      }
+    }
+    if (clamped.length > 0) {
+      const retryResults = await Promise.allSettled(
+        clamped.map((key) => requestSection(key, sections[key].page, seq)),
+      )
+      if (!isActive(seq)) {
+        return
+      }
+      const retryFailed = retryResults.find((result) => result.status === "rejected")
+      if (retryFailed !== undefined) {
+        throw retryFailed.reason
+      }
+      for (const result of retryResults) {
+        if (result.status === "fulfilled" && result.value !== null) {
+          applySection(result.value.key, result.value.body)
+        }
+      }
+    }
+  } catch (err) {
+    if (isActive(seq)) {
+      if (silent) {
+        ElMessage.error(describeApiError(err))
+      } else {
+        error.value = describeApiError(err)
+      }
+    }
+  } finally {
+    if (isActive(seq)) {
+      loading.value = false
+      refreshing.value = false
+    }
+  }
+}
+
+async function reloadArchive(): Promise<void> {
+  closeSourceDrawer()
+  clearDetails()
+  await loadArchive(true)
+}
+
+function onFilterChange(): void {
+  categoryFilter.value = activeCategory.value
+  for (const section of SECTION_DEFS) {
+    sections[section.key].page = 1
+  }
+  void loadArchive(false)
+}
+
+function onPageSizeChange(): void {
+  for (const section of SECTION_DEFS) {
+    sections[section.key].page = 1
+  }
+  void loadArchive(false)
+}
+
+async function goPage(key: SectionKey, target: number): Promise<void> {
+  const state = sections[key]
+  if (sectionLoading[key] || target < 1 || target > state.pageCount) {
+    return
+  }
+  const seq = requestSeq
+  const previousPage = state.page
+  state.page = target
+  sectionLoading[key] = true
+  try {
+    const payload = await requestSection(key, target, seq)
+    if (payload === null || seq !== requestSeq) {
+      return
+    }
+    applySection(key, payload.body)
+  } catch (err) {
+    if (seq === requestSeq) {
+      state.page = previousPage
+      ElMessage.error(describeApiError(err))
+    }
+  } finally {
+    sectionLoading[key] = false
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 信息项详情 / 差异 / 待复核
+ * ------------------------------------------------------------------------- */
+
+const differenceItem = computed<Item | null>(() => {
+  const id = differenceItemId.value
+  return id === null ? null : findItem(id)
 })
 
 const activeDifferences = computed<Difference[]>(() => {
@@ -138,55 +403,6 @@ const differenceLoading = computed<boolean>(() => {
   const id = differenceItemId.value
   return id !== null && differenceLoadingId.value === id && differenceCache[id] === undefined
 })
-
-async function loadArchive(silent = false): Promise<void> {
-  requestSeq += 1
-  const seq = requestSeq
-  if (!silent) {
-    loading.value = true
-  } else {
-    refreshing.value = true
-  }
-  error.value = null
-
-  if (props.pid === "") {
-    error.value = "缺少房源标识，无法加载档案"
-    loading.value = false
-    refreshing.value = false
-    return
-  }
-
-  try {
-    const [overviewResponse, itemList] = await Promise.all([
-      apiRequest<PropertyOverview>({ path: `/properties/${props.pid}/overview` }),
-      fetchAllPages<Item>(`/properties/${props.pid}/items`, () => isActive(seq)),
-    ])
-    if (!isActive(seq)) {
-      return
-    }
-    if (overviewResponse.body === null || itemList === null) {
-      error.value = "档案响应数据为空，请重试"
-      return
-    }
-    overview.value = overviewResponse.body
-    items.value = itemList
-  } catch (err) {
-    if (!isActive(seq)) {
-      return
-    }
-    error.value = describeApiError(err)
-  } finally {
-    if (isActive(seq)) {
-      loading.value = false
-      refreshing.value = false
-    }
-  }
-}
-
-async function reloadArchive(): Promise<void> {
-  clearDetails()
-  await loadArchive(true)
-}
 
 async function loadDetail(itemId: string): Promise<ItemDetail | null> {
   const cached = detailCache[itemId]
@@ -293,10 +509,6 @@ async function resolveDifference(payload: {
       existingIndex >= 0
         ? cached.map((difference, index) => (index === existingIndex ? updated.difference : difference))
         : [...cached, updated.difference]
-    const itemIndex = items.value.findIndex((candidate) => candidate.id === updated.item.id)
-    if (itemIndex >= 0) {
-      items.value[itemIndex] = updated.item
-    }
     if (payload.outcome === "uncertain") {
       ElMessage.success("已暂存疑，差异仍待处理")
     } else {
@@ -323,8 +535,23 @@ async function handleActionError(err: unknown): Promise<void> {
   }
 }
 
+/* ---------------------------------------------------------------------------
+ * 档案操作
+ * ------------------------------------------------------------------------- */
+
 async function confirmItem(item: Item, value?: ItemValueInput): Promise<void> {
   if (busyId.value !== null) {
+    return
+  }
+  // A6：待复核只能走 recheck 四出口，普通 confirm 仅对 pending 开放
+  if (item.confirm_status !== "pending") {
+    ElMessage.error("当前状态不能确认，请使用待复核处置")
+    return
+  }
+  // A-04：来源全部失效/候选值已清除的候选不得重新确认（页面按钮与直接调用共用此守卫）
+  const blockReason = candidateConfirmBlockReason(item, value !== undefined)
+  if (blockReason !== null) {
+    ElMessage.error(blockReason)
     return
   }
   busyId.value = item.id
@@ -408,24 +635,31 @@ async function onRestore(item: Item): Promise<void> {
 }
 
 async function onResolveRecheck(payload: {
-  outcome: "keep" | "adopt" | "uncertain"
-  value?: ItemValueInput
+  outcome: "keep" | "adopt" | "split" | "uncertain"
+  value?: RecheckValueInput
+  split?: RecheckSplitPayload
 }): Promise<void> {
   const itemId = recheckOpenId.value
   if (itemId === null || busyId.value !== null) {
     return
   }
-  const item = items.value.find((candidate) => candidate.id === itemId)
-  if (item === undefined) {
+  const item = findItem(itemId)
+  if (item === null) {
     return
   }
   busyId.value = itemId
   try {
-    const body: { outcome: string; version: number; payload?: ItemValueInput } = {
+    const body: {
+      outcome: string
+      version: number
+      payload?: RecheckValueInput | RecheckSplitPayload
+    } = {
       outcome: payload.outcome,
       version: item.version,
     }
-    if (payload.value !== undefined) {
+    if (payload.split !== undefined) {
+      body.payload = payload.split
+    } else if (payload.value !== undefined) {
       body.payload = payload.value
     }
     await apiRequest<{ items: Item[] }>({
@@ -435,6 +669,8 @@ async function onResolveRecheck(payload: {
     })
     if (payload.outcome === "uncertain") {
       ElMessage.success("已标记不确定，信息仍保持待复核")
+    } else if (payload.outcome === "split") {
+      ElMessage.success("已拆分为两个条件并确认")
     } else {
       ElMessage.success(payload.outcome === "keep" ? "已保留原值" : "已采纳新值")
     }
@@ -446,18 +682,42 @@ async function onResolveRecheck(payload: {
   }
 }
 
-const itemsByStatus = computed<Record<SectionKey, Item[]>>(() => {
-  const buckets: Record<SectionKey, Item[]> = {
-    pending: [],
-    confirmed: [],
-    recheck: [],
-    excluded: [],
-  }
-  for (const item of items.value) {
-    buckets[item.confirm_status].push(item)
-  }
-  return buckets
+/* ---------------------------------------------------------------------------
+ * F15 来源抽屉 / F16 手动录入
+ * ------------------------------------------------------------------------- */
+
+const sourceItem = computed<Item | null>(() => {
+  const id = sourceItemId.value
+  return id === null ? null : findItem(id)
 })
+
+async function openSource(item: Item): Promise<void> {
+  sourceOpenSeq += 1
+  const seq = sourceOpenSeq
+  const detail = await loadDetail(item.id)
+  if (detail !== null && seq === sourceOpenSeq) {
+    sourceItemId.value = item.id
+  }
+}
+
+function closeSourceDrawer(): void {
+  sourceOpenSeq += 1
+  sourceItemId.value = null
+}
+
+function onManualCreated(item: Item): void {
+  ElMessage.success(`「${item.name}」已保存为待确认，请在待确认区确认后入档`)
+  // 清空类别筛选并回到第 1 页，避免新建项被当前筛选隐藏
+  categoryFilter.value = ""
+  for (const section of SECTION_DEFS) {
+    sections[section.key].page = 1
+  }
+  void loadArchive(true)
+}
+
+/* ---------------------------------------------------------------------------
+ * 分区/分组展示
+ * ------------------------------------------------------------------------- */
 
 function groupByCategory(list: Item[]): CategoryGroup[] {
   const groups = new Map<string, Item[]>()
@@ -476,31 +736,17 @@ function groupByCategory(list: Item[]): CategoryGroup[] {
 }
 
 const groupedItems = computed<Record<SectionKey, CategoryGroup[]>>(() => ({
-  pending: groupByCategory(itemsByStatus.value.pending),
-  confirmed: groupByCategory(itemsByStatus.value.confirmed),
-  recheck: groupByCategory(itemsByStatus.value.recheck),
-  excluded: groupByCategory(itemsByStatus.value.excluded),
+  pending: groupByCategory(sections.pending.items),
+  confirmed: groupByCategory(sections.confirmed.items),
+  recheck: groupByCategory(sections.recheck.items),
+  excluded: groupByCategory(sections.excluded.items),
 }))
 
 function sectionCount(key: SectionKey): number {
-  const sections = overview.value?.sections
-  if (sections === undefined) {
-    return itemsByStatus.value[key].length
+  if (activeCategory.value !== "") {
+    return sections[key].total
   }
-  return sections[key]
-}
-
-function valueLabel(key: SectionKey): string {
-  if (key === "pending") {
-    return "候选值"
-  }
-  if (key === "confirmed") {
-    return "有效值"
-  }
-  if (key === "recheck") {
-    return "当前值（待复核）"
-  }
-  return "已排除值"
+  return overview.value?.sections[key] ?? sections[key].total
 }
 
 function sectionNote(key: SectionKey): string {
@@ -516,6 +762,19 @@ function sectionNote(key: SectionKey): string {
   return "默认折叠，可展开恢复"
 }
 
+function valueLabel(key: SectionKey): string {
+  if (key === "pending") {
+    return "候选值"
+  }
+  if (key === "confirmed") {
+    return "有效值"
+  }
+  if (key === "recheck") {
+    return "当前值（待复核）"
+  }
+  return "已排除值"
+}
+
 function sourceStatusTone(item: Item): "warning" | "danger" {
   return item.source_status === "unavailable" ? "danger" : "warning"
 }
@@ -528,14 +787,60 @@ const recheckItem = computed<ItemDetail | null>(() => {
   return detailCache[id] ?? null
 })
 
+const recheckPanelItem = computed<ItemDetail | null>(() => {
+  const detail = recheckItem.value
+  if (detail === null) {
+    return null
+  }
+  return sections.recheck.items.some((item) => item.id === detail.id) ? detail : null
+})
+
 const badges = computed(() => overview.value?.badges ?? null)
+
+/* 分页后目标项不在当前页时关闭浮层，避免翻页返回时意外重新打开 */
+watch(sourceItem, (item) => {
+  if (item === null && sourceItemId.value !== null) {
+    closeSourceDrawer()
+  }
+})
+
+watch(differenceItem, (item) => {
+  if (item === null && differenceItemId.value !== null) {
+    differenceItemId.value = null
+  }
+})
+
+watch(recheckPanelItem, (item) => {
+  if (item === null && recheckOpenId.value !== null) {
+    recheckOpenId.value = null
+  }
+})
+
+/* ---------------------------------------------------------------------------
+ * 监听
+ * ------------------------------------------------------------------------- */
 
 watch(
   () => props.pid,
   () => {
+    requestSeq += 1
+    categoryFilter.value = ""
+    pageSize.value = DEFAULT_PAGE_SIZE
+    categoryOptions.value = [...DEFAULT_CATEGORIES]
+    for (const section of SECTION_DEFS) {
+      sections[section.key] = emptySection()
+      sectionLoading[section.key] = false
+    }
+    overview.value = null
+    overviewDegraded.value = false
+    error.value = null
+    loading.value = false
+    refreshing.value = false
+    excludedOpen.value = false
+    manualOpen.value = false
+    closeSourceDrawer()
     clearDetails()
     clearDifferenceState()
-    excludedOpen.value = false
     void loadArchive()
   },
   { immediate: true },
@@ -543,6 +848,7 @@ watch(
 
 onBeforeUnmount(() => {
   requestSeq += 1
+  sourceOpenSeq += 1
 })
 </script>
 
@@ -558,6 +864,48 @@ onBeforeUnmount(() => {
     />
 
     <template v-else>
+      <div class="archive-toolbar">
+        <div class="filter-group">
+          <el-select
+            v-model="categoryFilter"
+            class="category-select"
+            clearable
+            filterable
+            allow-create
+            default-first-option
+            placeholder="全部类别"
+            @change="onFilterChange"
+          >
+            <el-option
+              v-for="category in categoryOptions"
+              :key="category"
+              :label="category"
+              :value="category"
+            />
+          </el-select>
+          <el-select v-model="pageSize" class="page-size-select" @change="onPageSizeChange">
+            <el-option
+              v-for="size in PAGE_SIZE_OPTIONS"
+              :key="size"
+              :label="`每区 ${size} 条`"
+              :value="size"
+            />
+          </el-select>
+        </div>
+        <div class="toolbar-actions">
+          <el-button size="small" :loading="refreshing" @click="reloadArchive()">刷新</el-button>
+          <el-button size="small" type="primary" class="rm-brand-btn" @click="manualOpen = true">
+            手动录入
+          </el-button>
+        </div>
+      </div>
+      <p v-if="activeCategory !== ''" class="filter-hint">
+        当前按类别「{{ activeCategory }}」筛选；差异与来源徽标仍为全量口径。
+      </p>
+      <p v-if="overviewDegraded" class="filter-hint">
+        档案汇总暂不可用，分区计数按列表结果展示。
+      </p>
+
       <div class="archive-summary">
         <StatusBadge :text="`待确认 ${sectionCount('pending')}`" tone="warning" />
         <StatusBadge :text="`已确认 ${sectionCount('confirmed')}`" tone="success" />
@@ -578,6 +926,7 @@ onBeforeUnmount(() => {
           <h4 class="section-title">{{ section.title }}</h4>
           <span class="section-count">{{ sectionCount(section.key) }} 条</span>
           <span class="section-note">{{ sectionNote(section.key) }}</span>
+          <span v-if="sectionLoading[section.key]" class="refresh-hint">正在加载…</span>
           <el-button
             v-if="section.key === 'excluded'"
             size="small"
@@ -613,6 +962,7 @@ onBeforeUnmount(() => {
                     @load-detail="onLoadDetail"
                     @confirm="onCandidateConfirm(item, $event)"
                     @exclude="onExclude(item)"
+                    @source="openSource(item)"
                   />
 
                   <EntryCard v-else class="archive-item">
@@ -637,6 +987,7 @@ onBeforeUnmount(() => {
                     </template>
 
                     <template #actions>
+                      <el-button size="small" text @click="openSource(item)">来源与历史</el-button>
                       <el-button
                         v-if="item.has_open_difference && section.key !== 'excluded'"
                         size="small"
@@ -692,14 +1043,42 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div v-if="section.key === 'recheck' && recheckItem !== null" class="recheck-wrap">
+            <div v-if="section.key === 'recheck' && recheckPanelItem !== null" class="recheck-wrap">
               <RecheckPanel
-                :item="recheckItem"
-                :busy="busyId === recheckItem.id"
+                :item="recheckPanelItem"
+                :busy="busyId === recheckPanelItem.id"
                 @resolve="onResolveRecheck"
               />
             </div>
           </template>
+
+          <div v-if="sections[section.key].total > 0" class="section-pager">
+            <span class="pager-summary">
+              共 {{ sections[section.key].total }} 条 · 第 {{ sections[section.key].page }} /
+              {{ sections[section.key].pageCount }} 页
+            </span>
+            <div class="pager-actions">
+              <el-button
+                size="small"
+                text
+                :disabled="sections[section.key].page <= 1 || sectionLoading[section.key]"
+                @click="goPage(section.key, sections[section.key].page - 1)"
+              >
+                上一页
+              </el-button>
+              <el-button
+                size="small"
+                text
+                :disabled="
+                  sections[section.key].page >= sections[section.key].pageCount ||
+                  sectionLoading[section.key]
+                "
+                @click="goPage(section.key, sections[section.key].page + 1)"
+              >
+                下一页
+              </el-button>
+            </div>
+          </div>
         </template>
 
         <template v-else>
@@ -723,6 +1102,20 @@ onBeforeUnmount(() => {
       @close="closeDifference"
       @resolve="resolveDifference"
     />
+
+    <ItemSourceDrawer
+      :item="sourceItem"
+      :pid="pid"
+      :detail="sourceItem !== null ? detailCache[sourceItem.id] : undefined"
+      @close="closeSourceDrawer"
+    />
+
+    <ManualItemDialog
+      v-model="manualOpen"
+      :pid="pid"
+      :category-suggestions="categoryOptions"
+      @created="onManualCreated"
+    />
   </div>
 </template>
 
@@ -737,6 +1130,42 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 12px 0;
   font-size: 13px;
+  color: #6b7280;
+}
+
+.archive-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.filter-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.category-select {
+  width: 180px;
+}
+
+.page-size-select {
+  width: 130px;
+}
+
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.filter-hint {
+  margin: -6px 0 0;
+  font-size: 11px;
   color: #6b7280;
 }
 
@@ -864,6 +1293,28 @@ onBeforeUnmount(() => {
   margin-top: 12px;
 }
 
+.section-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #eef1f5;
+}
+
+.pager-summary {
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.pager-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .collapsed-hint {
   margin: 8px 0 0;
   font-size: 12px;
@@ -873,6 +1324,23 @@ onBeforeUnmount(() => {
 @media (max-width: 768px) {
   .item-grid {
     grid-template-columns: 1fr;
+  }
+
+  .archive-toolbar {
+    align-items: stretch;
+  }
+
+  .filter-group {
+    width: 100%;
+  }
+
+  .category-select,
+  .page-size-select {
+    width: 100%;
+  }
+
+  .toolbar-actions {
+    width: 100%;
   }
 }
 </style>

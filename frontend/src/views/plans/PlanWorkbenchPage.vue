@@ -25,9 +25,10 @@ import type { FormInstance, FormRules } from "element-plus"
 import { apiRequest, ApiClientError } from "../../api/client"
 import AppShell from "../../components/AppShell.vue"
 import RequirementsManager from "../../components/requirements/RequirementsManager.vue"
+import { describeApiError } from "../../utils/errors"
 import { fetchAllPages } from "../../utils/paging"
 import { PROPERTY_STATUS_TEXT } from "../../types/enums"
-import type { Plan, Property, Requirement } from "../../types/api"
+import type { ComparisonPlan, Plan, Property, Requirement } from "../../types/api"
 
 const route = useRoute()
 const router = useRouter()
@@ -54,6 +55,8 @@ const requirementsError = ref<string | null>(null)
 const properties = ref<Property[]>([])
 const propertiesLoading = ref(false)
 const propertiesError = ref<string | null>(null)
+/** 比较入口：M10 只读方案查询进行中 */
+const compareLoading = ref(false)
 
 /** F08 需求管理内嵌视图：true 时整页替换工作台主体，返回后刷新摘要 */
 const showRequirements = ref(false)
@@ -657,11 +660,35 @@ function openProperty(propertyId: string): void {
   void router.push(`/plans/${planId.value}/properties/${propertyId}`)
 }
 
-function handleCompare(): void {
-  if (!canCompare.value) {
+/**
+ * 去比较：契约 GET /plans/{planId}/comparisons。
+ * M10 暂缓，Mock 只从既有快照反推方案元数据；没有方案时不伪造生成，
+ * 明确提示创建/生成能力尚未接入。
+ */
+async function handleCompare(): Promise<void> {
+  if (!canCompare.value || compareLoading.value) {
     return
   }
-  ElMessage.info("比较功能将在后续版本开放")
+  compareLoading.value = true
+  try {
+    const response = await apiRequest<{ items: ComparisonPlan[] }>({
+      path: `/plans/${planId.value}/comparisons`,
+    })
+    if (response.body === null) {
+      ElMessage.error("比较方案响应为空，请稍后重试")
+      return
+    }
+    const first = response.body.items[0]
+    if (first === undefined) {
+      ElMessage.info("当前计划暂无预置比较方案；比较方案创建与生成暂缓（M10）")
+      return
+    }
+    await router.push(`/plans/${planId.value}/comparisons/${first.id}`)
+  } catch (error) {
+    ElMessage.error(describeApiError(error))
+  } finally {
+    compareLoading.value = false
+  }
 }
 
 function goBackToList(): void {
@@ -814,7 +841,12 @@ watch(
               <el-button size="small" type="primary" class="brand-btn" @click="openAddDialog">
                 添加房源
               </el-button>
-              <el-button size="small" :disabled="!canCompare" @click="handleCompare">
+              <el-button
+                size="small"
+                :disabled="!canCompare"
+                :loading="compareLoading"
+                @click="handleCompare"
+              >
                 去比较
               </el-button>
             </div>

@@ -1,0 +1,553 @@
+<script setup lang="ts">
+/**
+ * A01 概览 / A03 演示数据 / A04 重置确认 / A05 Agent 任务
+ *
+ * 正式定义：
+ *   - A01 GET /admin/overview：仅聚合计数与任务健康，不含材料/合同/沟通/档案正文；
+ *   - A03/A04 POST /admin/demo/reset：只重置带 is_demo 的演示计划，确认弹窗需说明
+ *     不影响非演示数据；
+ *   - A05 GET /admin/jobs：只看任务元数据，失败不表示档案已被改写，不在此重试。
+ *
+ * 当前外部状态（2026-12-02 计划 §5）：M12 后台模块未实现，管理员演示账号待确认。
+ * 本页按正式权限守卫（requiresAdmin）挂载；Mock 未提供管理员账号，普通用户会被
+ * 重定向。A03/A04 的重置写接口未接入，页面不提供可执行按钮，避免伪造“已重置”。
+ */
+import { computed, onMounted, ref } from "vue"
+import { useRouter } from "vue-router"
+import { ElMessage } from "element-plus"
+import { apiRequest } from "../../api/client"
+import { describeApiError } from "../../utils/errors"
+import { useAuthStore } from "../../stores/auth"
+import EmptyState from "../../components/EmptyState.vue"
+import ErrorState from "../../components/ErrorState.vue"
+import StatusBadge from "../../components/StatusBadge.vue"
+import { JOB_STATUS_TEXT, JOB_TASK_TYPE_TEXT } from "../../types/enums"
+import type { AdminOverview, Job, JobStatus } from "../../types/api"
+
+type AdminTab = "overview" | "demo" | "jobs"
+
+const ADMIN_TABS: readonly { key: AdminTab; label: string }[] = [
+  { key: "overview", label: "概览" },
+  { key: "demo", label: "演示数据" },
+  { key: "jobs", label: "任务监控" },
+]
+
+const router = useRouter()
+const auth = useAuthStore()
+
+const activeTab = ref<AdminTab>("overview")
+
+const overview = ref<AdminOverview | null>(null)
+const overviewLoading = ref(false)
+const overviewError = ref<string | null>(null)
+
+const jobs = ref<Job[]>([])
+const jobsLoading = ref(false)
+const jobsError = ref<string | null>(null)
+const jobsLoaded = ref(false)
+const loggingOut = ref(false)
+
+const displayName = computed(() => {
+  const name = auth.user?.display_name.trim() ?? ""
+  if (name !== "") {
+    return name
+  }
+  return auth.user?.email ?? "管理员"
+})
+
+const materialPending = computed(() => overview.value?.materials.pending ?? 0)
+const materialFailed = computed(() => overview.value?.materials.failed ?? 0)
+const jobCounts = computed(() => overview.value?.jobs ?? {})
+
+function jobStatusTone(status: JobStatus): "neutral" | "brand" | "success" | "warning" | "danger" {
+  switch (status) {
+    case "queued":
+      return "neutral"
+    case "running":
+      return "brand"
+    case "succeeded":
+      return "success"
+    case "failed":
+      return "danger"
+    case "needs_manual":
+      return "warning"
+    case "cancelled":
+      return "neutral"
+  }
+}
+
+function formatDateTime(iso: string | null | undefined): string {
+  if (iso === undefined || iso === null || iso === "") {
+    return "—"
+  }
+  return iso.replace("T", " ").slice(0, 16)
+}
+
+function resultSummaryText(job: Job): string {
+  const summary = job.result_summary
+  if (summary === null || summary === undefined) {
+    return "—"
+  }
+  if (typeof summary !== "object") {
+    return String(summary)
+  }
+  const record = summary as Record<string, unknown>
+  const parts = Object.entries(record).map(([key, value]) => `${key}: ${String(value)}`)
+  return parts.length === 0 ? "—" : parts.join(" · ")
+}
+
+async function loadOverview(): Promise<void> {
+  overviewLoading.value = true
+  overviewError.value = null
+  try {
+    const response = await apiRequest<AdminOverview>({ path: "/admin/overview" })
+    if (response.body === null) {
+      overviewError.value = "后台概览响应为空，请重试"
+      return
+    }
+    overview.value = response.body
+  } catch (err) {
+    overviewError.value = describeApiError(err)
+  } finally {
+    overviewLoading.value = false
+  }
+}
+
+async function loadJobs(): Promise<void> {
+  jobsLoading.value = true
+  jobsError.value = null
+  try {
+    const response = await apiRequest<{ items: Job[] }>({ path: "/admin/jobs" })
+    if (response.body === null) {
+      jobsError.value = "任务列表响应为空，请重试"
+      return
+    }
+    jobs.value = response.body.items
+    jobsLoaded.value = true
+  } catch (err) {
+    jobsError.value = describeApiError(err)
+  } finally {
+    jobsLoading.value = false
+  }
+}
+
+function selectTab(tab: AdminTab): void {
+  activeTab.value = tab
+  if (tab === "jobs" && !jobsLoaded.value && !jobsLoading.value) {
+    void loadJobs()
+  }
+}
+
+async function handleLogout(): Promise<void> {
+  if (loggingOut.value) {
+    return
+  }
+  loggingOut.value = true
+  try {
+    await auth.logout()
+    await router.replace("/auth")
+  } catch {
+    ElMessage.error("退出未完成，请再试一次")
+  } finally {
+    loggingOut.value = false
+  }
+}
+
+onMounted(() => {
+  void loadOverview()
+})
+</script>
+
+<template>
+  <div class="admin-page">
+    <header class="admin-header">
+      <div class="admin-brand">
+        <h1 class="admin-title">RentMate 管理后台</h1>
+        <p class="admin-sub">概览 / 演示数据 / Agent 任务</p>
+      </div>
+      <div class="admin-user">
+        <span class="admin-user-name">{{ displayName }}</span>
+        <el-button size="small" :loading="loggingOut" @click="handleLogout">退出登录</el-button>
+      </div>
+    </header>
+
+    <nav class="admin-tabs" aria-label="后台页签">
+      <button
+        v-for="tab in ADMIN_TABS"
+        :key="tab.key"
+        type="button"
+        class="admin-tab"
+        :class="{ 'admin-tab-active': activeTab === tab.key }"
+        :aria-selected="activeTab === tab.key"
+        @click="selectTab(tab.key)"
+      >
+        {{ tab.label }}
+      </button>
+    </nav>
+
+    <main class="admin-main">
+      <!-- A01 -->
+      <section v-if="activeTab === 'overview'" class="rm-panel" aria-label="后台概览">
+        <header class="section-head">
+          <div>
+            <h2 class="section-title">概览</h2>
+            <p class="section-desc">仅聚合计数与任务健康，不打开用户材料、合同、沟通或档案正文。</p>
+          </div>
+          <el-button size="small" :loading="overviewLoading" @click="loadOverview">刷新</el-button>
+        </header>
+
+        <p v-if="overviewLoading" class="state-loading">正在加载后台概览…</p>
+        <ErrorState
+          v-else-if="overviewError !== null"
+          :message="overviewError"
+          hint="后台概览加载失败，请重试。"
+          @retry="loadOverview"
+        />
+        <template v-else-if="overview !== null">
+          <div class="metric-grid">
+            <article class="metric-card">
+              <span class="metric-label">计划</span>
+              <strong class="metric-value">{{ overview.plans }}</strong>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">房源</span>
+              <strong class="metric-value">{{ overview.properties }}</strong>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">材料待处理</span>
+              <strong class="metric-value">{{ materialPending }}</strong>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">材料失败</span>
+              <strong class="metric-value">{{ materialFailed }}</strong>
+            </article>
+          </div>
+
+          <h3 class="sub-title">任务健康</h3>
+          <ul class="job-count-list">
+            <li><span>排队</span><strong>{{ jobCounts.queued ?? 0 }}</strong></li>
+            <li><span>执行中</span><strong>{{ jobCounts.running ?? 0 }}</strong></li>
+            <li><span>失败</span><strong>{{ jobCounts.failed ?? 0 }}</strong></li>
+            <li><span>需人工</span><strong>{{ jobCounts.needs_manual ?? 0 }}</strong></li>
+          </ul>
+          <p class="section-note">失败只表示任务未完成，不代表档案已被改写。</p>
+        </template>
+      </section>
+
+      <!-- A03/A04 -->
+      <section v-else-if="activeTab === 'demo'" class="rm-panel" aria-label="演示数据重置">
+        <header class="section-head">
+          <div>
+            <h2 class="section-title">演示数据重置</h2>
+            <p class="section-desc">把虚构演示数据恢复到可演示状态；不影响非演示数据。</p>
+          </div>
+        </header>
+
+        <el-alert type="info" :closable="false" show-icon title="M12 演示重置后端暂缓">
+          <p class="deferred-note">
+            重置接口 POST /admin/demo/reset 尚未接入正式后端，管理员演示账号也待确认。
+            本页不提供可执行的重置按钮，避免把未发生的重置误认为已完成。
+          </p>
+        </el-alert>
+
+        <section class="demo-scope" aria-label="重置范围说明">
+          <h3 class="sub-title">正式重置范围（仅说明）</h3>
+          <ul class="scope-list">
+            <li>只重置带 is_demo 标记的演示计划及其演示数据。</li>
+            <li>真实计划、房源、材料、档案与问题不受影响。</li>
+            <li>确认动作应说明“不影响非演示数据”，并再次确认后才执行。</li>
+          </ul>
+          <p class="section-note">
+            可执行确认弹窗（A04）待 M12 接口与管理员账号确认后接入；当前不伪造成功反馈。
+          </p>
+        </section>
+      </section>
+
+      <!-- A05 -->
+      <section v-else class="rm-panel" aria-label="Agent 任务监控">
+        <header class="section-head">
+          <div>
+            <h2 class="section-title">Agent 任务</h2>
+            <p class="section-desc">只看任务元数据、错误与需人工处理的记录；不在这里重试用户确认。</p>
+          </div>
+          <el-button size="small" :loading="jobsLoading" @click="loadJobs">刷新</el-button>
+        </header>
+
+        <p v-if="jobsLoading" class="state-loading">正在加载任务…</p>
+        <ErrorState
+          v-else-if="jobsError !== null"
+          :message="jobsError"
+          hint="任务列表加载失败，请重试。"
+          @retry="loadJobs"
+        />
+        <EmptyState
+          v-else-if="jobs.length === 0"
+          title="暂无任务"
+          description="当前没有可展示的 Agent 任务元数据。"
+          compact
+        />
+        <ul v-else class="job-list">
+          <li v-for="job in jobs" :key="job.id" class="job-item">
+            <div class="job-head">
+              <span class="job-type">{{ JOB_TASK_TYPE_TEXT[job.task_type] }}</span>
+              <StatusBadge :text="JOB_STATUS_TEXT[job.status]" :tone="jobStatusTone(job.status)" />
+            </div>
+            <p class="job-meta">
+              目标：{{ job.target_type ?? "—" }} {{ job.target_id ? job.target_id.slice(0, 8) : "" }}
+              · 尝试 {{ job.attempt }}/{{ job.max_attempts }}
+            </p>
+            <p v-if="job.error_code || job.error_message" class="job-error">
+              {{ job.error_code ?? "" }} {{ job.error_message ?? "" }}
+            </p>
+            <p class="job-meta">
+              排队 {{ formatDateTime(job.queued_at) }} · 开始 {{ formatDateTime(job.started_at) }}
+              · 结束 {{ formatDateTime(job.finished_at) }}
+            </p>
+            <p class="job-meta">结果摘要：{{ resultSummaryText(job) }}</p>
+          </li>
+        </ul>
+
+        <p class="section-note">任务失败不表示档案已被改写；本页不提供重试或打开用户材料的入口。</p>
+      </section>
+    </main>
+  </div>
+</template>
+
+<style scoped>
+.admin-page {
+  min-height: 100vh;
+  background: #f5f7fa;
+  padding: 0 16px 32px;
+  box-sizing: border-box;
+}
+
+.admin-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 18px 0 12px;
+}
+
+.admin-title {
+  margin: 0;
+  font-size: 20px;
+  color: #111827;
+}
+
+.admin-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.admin-user {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-user-name {
+  font-size: 13px;
+  color: #374151;
+}
+
+.admin-tabs {
+  display: flex;
+  gap: 4px;
+  max-width: 1120px;
+  margin: 0 auto;
+  border-bottom: 1px solid #e4e7ed;
+  overflow-x: auto;
+}
+
+.admin-tab {
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: #6b7280;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.admin-tab-active {
+  color: #2e6cc5;
+  border-bottom-color: #3987f6;
+  font-weight: 600;
+}
+
+.admin-main {
+  max-width: 1120px;
+  margin: 16px auto 0;
+}
+
+.section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.section-title {
+  margin: 0;
+  font-size: 16px;
+  color: #111827;
+}
+
+.section-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.6;
+}
+
+.state-loading {
+  margin: 0;
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  background: #fbfcfe;
+}
+
+.metric-label {
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.metric-value {
+  font-size: 22px;
+  color: #111827;
+}
+
+.sub-title {
+  margin: 16px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #374151;
+}
+
+.job-count-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.job-count-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  font-size: 13px;
+  color: #374151;
+}
+
+.section-note,
+.deferred-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.6;
+}
+
+.demo-scope {
+  margin-top: 12px;
+}
+
+.scope-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: #374151;
+  line-height: 1.8;
+}
+
+.job-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.job-item {
+  padding: 10px 12px;
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.job-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.job-type {
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.job-meta {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.job-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #b91c1c;
+  line-height: 1.6;
+}
+
+@media (max-width: 900px) {
+  .metric-grid,
+  .job-count-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .admin-header {
+    align-items: flex-start;
+  }
+
+  .metric-grid,
+  .job-count-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

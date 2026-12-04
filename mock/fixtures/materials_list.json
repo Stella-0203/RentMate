@@ -1,5 +1,5 @@
 {
-  "_scenario": "已解析 / 解析失败 / 合同 / 已墓碑。最新任务与 jobs.json 一致",
+  "_scenario": "已解析 / 解析失败 / 合同 / 已墓碑 / 图片（只保存不解析）。最新任务与 jobs.json 一致",
   "items": [
     {
       "id": "40000000-0000-4000-8000-000000000001",
@@ -70,9 +70,22 @@
       "is_deleted": true,
       "latest_job": null,
       "created_at": "2026-11-24T15:00:00+08:00"
+    },
+    {
+      "id": "40000000-0000-4000-8000-000000000005",
+      "plan_id": "9f8e7d6c-0000-4000-8000-000000000001",
+      "origin": "upload",
+      "original_filename": "房源照片.jpg",
+      "mime_type": "image/jpeg",
+      "byte_size": 345678,
+      "parse_status": "pending",
+      "parse_error": null,
+      "is_deleted": false,
+      "latest_job": null,
+      "created_at": "2026-11-26T12:30:00+08:00"
     }
   ],
   "page": 1,
   "size": 20,
-  "total": 4
+  "total": 5
 }
