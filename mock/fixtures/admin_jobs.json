@@ -1,0 +1,36 @@
+{
+  "_scenario": "管理员任务监控安全摘要；不含 payload/result_json/result_summary/last_error/用户标识",
+  "items": [
+    {
+      "id": "50000000-0000-4000-8000-000000000001",
+      "task_type": "extract_material",
+      "status": "running",
+      "target_type": "material",
+      "target_id": "40000000-0000-4000-8000-000000000001",
+      "attempt": 1,
+      "max_attempts": 3,
+      "error_code": null,
+      "error_summary": null,
+      "queued_at": "2026-11-26T10:00:02+08:00",
+      "started_at": "2026-11-26T10:00:03+08:00",
+      "finished_at": null
+    },
+    {
+      "id": "50000000-0000-4000-8000-000000000002",
+      "task_type": "extract_contract_items",
+      "status": "failed",
+      "target_type": "verification_task",
+      "target_id": "a0000000-0000-4000-8000-000000000001",
+      "attempt": 3,
+      "max_attempts": 3,
+      "error_code": "schema",
+      "error_summary": "模型输出格式无效",
+      "queued_at": "2026-11-26T11:05:00+08:00",
+      "started_at": "2026-11-26T11:05:01+08:00",
+      "finished_at": "2026-11-26T11:06:40+08:00"
+    }
+  ],
+  "page": 1,
+  "size": 20,
+  "total": 2
+}

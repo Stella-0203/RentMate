@@ -201,6 +201,15 @@
       ]
     },
     {
+      "endpoint": "API-ADM-03 GET /admin/jobs",
+      "fixture": "admin_jobs.json",
+      "scenarios": [
+        "running/failed 安全摘要",
+        "status/task_type 筛选",
+        "分页 page/size"
+      ]
+    },
+    {
       "endpoint": "API-CLAIM-01 POST /claims/{clid}/dispose（archive 成功）",
       "fixture": "claims_dispose_archive_success.json",
       "scenarios": [
@@ -240,7 +249,7 @@
     "API-MAT-02 文件上传（multipart 需真实存储）",
     "API-VER-02 的 multipart 与 API-VIEW-06 / API-CMP-07 的首次受理（返回固定 job 结构即可，未单独出文件）",
     "API-CMP-10 摘要（P1 暂缓）",
-    "API-ADM-04/05/06（本期不实现）"
+    "API-ADM-02/04/05/06（D-111：本期不实现）"
   ],
   "empty_states": {
     "说明": "空列表用 items=[]。Mock 可用 ?_empty=1 触发，不改变响应结构"

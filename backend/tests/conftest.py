@@ -41,6 +41,7 @@ _DB_TEST_MODULES = frozenset(
     {
         "test_agent_execution.py",
         "test_agent_jobs.py",
+        "test_admin_api.py",
         "test_archive_claim.py",
         "test_archive_files.py",
         "test_claim_dispose.py",

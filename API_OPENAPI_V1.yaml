@@ -712,18 +712,49 @@ components:
         properties: { type: integer }
         materials:
           type: object
-          description: "D-103：待处理数与失败数，不含正文。pending 仅计 parse_status='pending'，不含 stored 图片；failed = parse_failed + extraction_failed"
+          description: "D-111：待处理数与失败数，不含正文。pending 仅计未墓碑的 parse_status='pending'，不含 stored 图片；failed = 未墓碑的 parse_failed + extraction_failed"
           required: [pending, failed]
           properties:
             pending: { type: integer }
             failed: { type: integer }
         jobs:
           type: object
+          description: "当前快照；failed/needs_manual 为当前累计，不设时间窗口"
           properties:
             queued: { type: integer }
             running: { type: integer }
             failed: { type: integer }
             needs_manual: { type: integer }
+
+    AdminJobSummary:
+      type: object
+      required:
+        [id, task_type, status, target_type, target_id, attempt, max_attempts,
+         error_code, error_summary, queued_at, started_at, finished_at]
+      properties:
+        id: { type: string, format: uuid }
+        task_type:
+          type: string
+          enum: [extract_material, extract_commitments, organize_observation, extract_contract_items, summarize_comparison, cleanup_material_file, suggest_issues]
+        status: { type: string, enum: [queued, running, succeeded, failed, needs_manual, cancelled] }
+        target_type: { type: string }
+        target_id: { type: string, format: uuid }
+        attempt: { type: integer }
+        max_attempts: { type: integer }
+        error_code: { type: [string, "null"] }
+        error_summary: { type: [string, "null"] }
+        queued_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+
+    AdminJobPage:
+      type: object
+      required: [items, page, size, total]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AdminJobSummary' } }
+        page: { type: integer, minimum: 1 }
+        size: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
 
 paths:
   /auth/register:
@@ -2203,50 +2234,27 @@ paths:
   /admin/overview:
     get:
       tags: [admin]
-      summary: 后台概览（聚合计数，不含正文）
+      summary: 后台概览（聚合计数，不含正文；查询失败整体 500）
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminOverview' } } } }
         '404': { description: 非 admin 一律 404 }
-
-  /admin/demo/reset:
-    post:
-      tags: [admin]
-      summary: 重置演示数据（不影响真实数据）
-      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                scope: { type: string, enum: [demo_only], default: demo_only }
-      responses:
-        '200':
-          description: 已重置
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  reset: { type: boolean }
-                  plans: { type: integer }
-        '404': { description: 非 admin 一律 404 }
+        '500': { description: 任一计数查询失败，整体失败，不返回部分统计或伪造 0 }
 
   /admin/jobs:
     get:
       tags: [admin]
-      summary: 任务监控（仅元数据）
+      summary: 任务监控（安全元数据；D-111）
       parameters:
         - { name: status, in: query, schema: { type: string, enum: [queued, running, succeeded, failed, needs_manual, cancelled] } }
+        - { name: task_type, in: query, schema: { type: string, enum: [extract_material, extract_commitments, organize_observation, extract_contract_items, summarize_comparison, cleanup_material_file, suggest_issues] } }
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/Size' }
       responses:
         '200':
-          description: OK
+          description: OK；固定 created_at DESC, id DESC
           content:
             application/json:
-              schema:
-                allOf:
-                  - { $ref: '#/components/schemas/PageMeta' }
-                  - { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Job' } } } }
+              schema: { $ref: '#/components/schemas/AdminJobPage' }
         '404': { description: 非 admin 一律 404 }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '500': { $ref: '#/components/responses/InternalError' }

@@ -154,6 +154,8 @@
 | DemoService.seed / reset | (user_id) | tx（顺序删除） | `is_demo=true` 范围；migrator 权限执行 DELETE |
 | AdminQuery.overview / jobs / users / audit | 聚合 | 只读 | 不看用户材料内容 |
 
+> **D-111（2026-12-04）：** 本阶段不启用 `DemoService.seed/reset`，不执行真实重置；`AdminQuery.overview/jobs` 按 M12 冻结稿实现，`users/audit` 仍不实现。设计保留，不删除。
+
 ---
 
 ## 4. 前后端 API 设计
@@ -272,6 +274,8 @@
 | POST /admin/demo/reset；GET /admin/overview；GET /admin/jobs；GET /admin/users；PATCH /admin/users/{id} | admin 角色；聚合/元数据，不含用户材料内容 |
 
 > **后台接口实现范围（D-103，2026-11-26）**：Alpha 阶段实现 `GET /admin/overview`（A01）、`POST /admin/demo/reset`（A03＋A04 确认）、`GET /admin/jobs`（A05）三个入口。`GET /admin/users`、`PATCH /admin/users/{id}`（A02）与审计查询**保留设计但不实现**，不得删除。审计查询目前仅有服务层 `AdminQuery.audit`（§3.12），**尚无 HTTP 路由**，随 A06 一并转 v1.1；本轮不新增该路由。
+
+> **M12 范围收敛（D-111，2026-12-04）**：本阶段实际实现 `GET /admin/overview`（A01）与 `GET /admin/jobs`（A05，安全任务摘要）；**不实现 `POST /admin/demo/reset`**，A03/A04 仅保留前端页面与确认交互；`GET /admin/users`、`PATCH /admin/users/{id}`、`GET /admin/audit` 仍不实现。D-111 保留 D-103/D-110 原文，不覆盖旧决策；详见 `_review/M12_final_design_freeze.md`。
 
 ---
 

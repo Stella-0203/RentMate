@@ -77,9 +77,13 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/verification-items/{viid}",
         "/api/v1/verification-items/{viid}/disposition",
         "/api/v1/verification-items/{viid}/archive-link",
+        "/api/v1/admin/overview",
+        "/api/v1/admin/jobs",
         "/api/v1/jobs/{job_id}",
         "/api/v1/jobs",
     }
+    assert set(paths["/api/v1/admin/overview"]) == {"get"}
+    assert set(paths["/api/v1/admin/jobs"]) == {"get"}
     assert {"get", "post"} <= set(paths["/api/v1/properties/{pid}/communications"])
     assert "get" in paths["/api/v1/communications/{cid}"]
     assert "post" in paths["/api/v1/communications/{cid}/versions"]

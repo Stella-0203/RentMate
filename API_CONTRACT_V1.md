@@ -219,12 +219,14 @@ POST /auth/logout → 204；服务端置 revoked_at
 |---|---|---|---|---|---|---|
 | API-JOB-01 | GET `/jobs/{job_id}` | 任务状态 | 归属 | 各宿主页 | 阶段五 §4.11 | 已有 |
 | API-JOB-02 | GET `/jobs?target_type=&target_id=` | 目标相关任务 | 归属 | 各宿主页 | 同上 | 已有 |
-| API-ADM-01 | GET `/admin/overview` | 聚合计数。材料分 `pending` 与 `failed`（解析失败+提取失败），无正文；`pending` 只计 `parse_status='pending'`，不含 `stored` 图片 | admin | A01 | 阶段五 §4.11 + D-103 | 已有 |
-| API-ADM-02 | POST `/admin/demo/reset` | 重置演示数据 | admin | A03/A04 | 同上 | 已有 |
-| API-ADM-03 | GET `/admin/jobs` | 任务监控列表 | admin | A05 | 同上 | 已有 |
+| API-ADM-01 | GET `/admin/overview` | 聚合计数。材料分 `pending` 与 `failed`（解析失败+提取失败），无正文；`pending` 只计 `parse_status='pending'`，不含 `stored` 图片；`pending/failed` 均排除 `deleted_at` 墓碑。查询失败整体 500，不返回部分统计或伪造 0 | admin | A01 | 阶段五 §4.11 + D-103/D-111 | 已有 |
+| API-ADM-02 | POST `/admin/demo/reset` | 真实重置演示数据 | admin | A03/A04 | 阶段五 §4.11 | **不实现**（D-111：A03/A04 仅前端交互，无重置 API） |
+| API-ADM-03 | GET `/admin/jobs` | 安全任务监控列表：`status/task_type/page/size`；固定 `created_at DESC, id DESC`；响应为 `AdminJobSummary`/`AdminJobPage`，不含 `payload`/`result_json`/`result_summary`/`last_error`/`error_message`/用户标识；无详情/取消/重试 | admin | A05 | 阶段五 §4.11 + D-111 | 已有 |
 | API-ADM-04 | GET `/admin/users` | 用户管理 | admin | A02 | D-103 | **不实现** |
 | API-ADM-05 | PATCH `/admin/users/{id}` | 启停用户 | admin | A02 | D-103 | **不实现** |
 | **API-ADM-06** | GET `/admin/audit` | 审计日志 | admin | A06 | 阶段五 §3.12 有服务无路由 | **不实现**（D-103，转 v1.1） |
+
+> **D-111（2026-12-04）**：ADM-02 不实现；A03/A04 仅保留前端页面与确认交互，不调用重置 API、不产生数据变更。ADM-03 使用独立 `AdminJobSummary`/`AdminJobPage`，不复用用户端 `Job` Schema；`error_summary` 由后端按 `error_code` 白名单映射，禁止透传原始异常；`target_type/target_id` 仅排障、不提供跳转；不返回任何用户标识。详见 `_review/M12_final_design_freeze.md`。
 
 ### 2.12 待业务确认的接口
 
@@ -443,6 +445,22 @@ POST /auth/logout → 204；服务端置 revoked_at
 | `replayed` | bool | 幂等重放标记 |
 | `queued_at`/`started_at`/`finished_at` | datetime | |
 | `PageMeta` | `{page,size,total}` | |
+
+### 3.13 `AdminJobSummary` / `AdminJobPage`（D-111）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | uuid | Job ID |
+| `task_type` | string | 现有七种任务类型 |
+| `status` | string | 现有六种 Job 状态 |
+| `target_type` / `target_id` | string/uuid | 仅排障定位；不提供用户资料/材料/业务详情跳转 |
+| `attempt` / `max_attempts` | int | 总执行次数语义 |
+| `error_code` | string/null | 机器错误码；不返回 `last_error` |
+| `error_summary` | string/null | 后端按 `error_code` 白名单映射的固定安全摘要；未知码为“任务失败” |
+| `queued_at`/`started_at`/`finished_at` | datetime | +08:00 |
+| `AdminJobPage` | `{items: AdminJobSummary[], page, size, total}` | `page` 默认 1；`size` 默认 20，上限 100 |
+
+> 不返回 `payload`/`result_json`/`result_summary`/`last_error`/`error_message`/堆栈/模型原始响应/用户标识；不提供详情、取消、重试。
 
 ---
 

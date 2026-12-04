@@ -8,6 +8,7 @@ from app.core.logging import configure_logging
 from app.core.settings import Settings, get_settings
 from app.db.session import create_db_engine, create_session_factory, database_url_or_raise
 from app.health import router as health_router
+from app.modules.admin.api import router as admin_router
 from app.modules.agent.api import router as job_router
 from app.modules.archive.api import router as archive_router
 from app.modules.archive.items_api import router as items_router
@@ -58,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(viewing_router, prefix="/api/v1")
     app.include_router(verification_router, prefix="/api/v1")
     app.include_router(job_router, prefix="/api/v1")
+    app.include_router(admin_router, prefix="/api/v1")
     return app
 
 
