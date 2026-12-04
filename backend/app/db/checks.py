@@ -164,6 +164,52 @@ CLAIM_DISPOSED_CHECK = (
 )
 CLAIM_CONFIDENCE_CHECK = "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)"
 
+VERIFICATION_ITEM_CODES = (
+    "rent",
+    "deposit",
+    "payment_cycle",
+    "other_fees",
+    "lease_term",
+    "handover",
+    "repair",
+    "usage_limit",
+    "early_exit",
+    "deposit_refund",
+)
+VERIFICATION_ARCHIVE_LINK_STATUSES = ("unlinked", "linked")
+VERIFICATION_TEXT_MATCHES = ("match", "mismatch", "undetermined")
+VERIFICATION_DISPOSITIONS = ("pending", "accepted", "modified", "ignored")
+VERIFICATION_CLOSED_REASONS = ("user_recheck",)
+
+VERIFICATION_TASK_CLOSED_PAIR_CHECK = "(closed_at IS NULL) = (closed_reason IS NULL)"
+VERIFICATION_TASK_COMPLETED_CLOSED_CHECK = "completed_at IS NULL OR closed_at IS NULL"
+VERIFICATION_TASK_CLOSED_REASON_CHECK = _sql_in(
+    "closed_reason", VERIFICATION_CLOSED_REASONS
+)
+VERIFICATION_TASK_SUPERSEDES_SELF_CHECK = (
+    "supersedes_task_id IS NULL OR supersedes_task_id <> id"
+)
+
+VERIFICATION_ITEM_CODE_CHECK = _sql_in("item_code", VERIFICATION_ITEM_CODES)
+VERIFICATION_ARCHIVE_LINK_STATUS_CHECK = _sql_in(
+    "archive_link_status", VERIFICATION_ARCHIVE_LINK_STATUSES
+)
+VERIFICATION_ARCHIVE_LINK_ID_CHECK = (
+    "(archive_link_status = 'unlinked') = (archive_item_id IS NULL)"
+)
+VERIFICATION_ARCHIVE_LINK_SNAPSHOT_CHECK = (
+    "(archive_link_status = 'unlinked') = (archive_value_snapshot IS NULL)"
+)
+VERIFICATION_UNLINKED_TEXT_MATCH_CHECK = (
+    "archive_link_status = 'linked' OR text_match IS NULL"
+)
+VERIFICATION_TEXT_MATCH_CHECK = _sql_in("text_match", VERIFICATION_TEXT_MATCHES)
+VERIFICATION_DISPOSITION_CHECK = _sql_in("disposition", VERIFICATION_DISPOSITIONS)
+VERIFICATION_FOUND_EXCERPT_CHECK = "found = false OR excerpt IS NOT NULL"
+VERIFICATION_DISPOSED_CHECK = (
+    "disposition = 'pending' OR (disposed_by IS NOT NULL AND disposed_at IS NOT NULL)"
+)
+
 ITEM_CONFIRM_STATUSES = ("pending", "confirmed", "recheck", "excluded")
 ITEM_EXCLUSION_STATUSES = ("pending", "confirmed")
 ASSERTION_SOURCE_TYPES = ("material", "communication", "viewing_observation", "manual")

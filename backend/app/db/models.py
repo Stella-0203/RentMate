@@ -10,6 +10,7 @@ def import_all_models() -> None:
     from app.modules.property import models as property_models
     from app.modules.archive import models as archive_models
     from app.modules.extraction import models as extraction_models
+    from app.modules.verification import models as verification_models
     from app.modules.viewing import models as viewing_models
 
     _ = (
@@ -21,5 +22,6 @@ def import_all_models() -> None:
         property_models,
         archive_models,
         extraction_models,
+        verification_models,
         viewing_models,
     )
