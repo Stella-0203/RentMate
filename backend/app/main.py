@@ -8,6 +8,7 @@ from app.core.logging import configure_logging
 from app.core.settings import Settings, get_settings
 from app.db.session import create_db_engine, create_session_factory, database_url_or_raise
 from app.health import router as health_router
+from app.modules.agent.api import router as job_router
 from app.modules.archive.api import router as archive_router
 from app.modules.archive.items_api import router as items_router
 from app.modules.communication.api import router as communication_router
@@ -16,6 +17,7 @@ from app.modules.identity.api import router as auth_router
 from app.modules.issue.api import router as issue_router
 from app.modules.planning.api import router as planning_router
 from app.modules.property.api import router as property_router
+from app.modules.verification.api import router as verification_router
 from app.modules.viewing.api import router as viewing_router
 from app.shared.errors import register_exception_handlers
 from app.shared.request_context import RequestContextMiddleware
@@ -54,6 +56,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(extraction_router, prefix="/api/v1")
     app.include_router(issue_router, prefix="/api/v1")
     app.include_router(viewing_router, prefix="/api/v1")
+    app.include_router(verification_router, prefix="/api/v1")
+    app.include_router(job_router, prefix="/api/v1")
     return app
 
 

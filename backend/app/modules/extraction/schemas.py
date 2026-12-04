@@ -196,6 +196,17 @@ class ClaimEligibilityView(BaseModel):
     display_hint: str | None = None
 
 
+class AvailableClaimView(BaseModel):
+    """Current-round Claim plus its D-100 eligibility for downstream assembly.
+
+    This reuses ClaimView and ClaimEligibilityView; it introduces no new
+    eligibility or evidence-role enum.
+    """
+
+    claim: ClaimView
+    eligibility: ClaimEligibilityView
+
+
 class AlignmentCandidate(BaseModel):
     """One read-only Item suggestion; never an association decision."""
 

@@ -293,6 +293,61 @@ def create_link(
     )
 
 
+def link_verification_material(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    material_id: uuid.UUID,
+    property_id: uuid.UUID,
+    verification_task_id: uuid.UUID,
+) -> MaterialLink:
+    """Trusted M08 link from a contract material to a verification task.
+
+    M04 validates only the material side: the material is owned by the user,
+    not tombstoned, and belongs to the same plan as the property. The caller
+    (M08) must already have validated that ``verification_task_id`` exists,
+    belongs to ``property_id``, and was created by ``user_id``. M04 does not
+    import M08 or fabricate a verification-task row; the public M04 link API
+    remains fail-closed for this target type.
+
+    The caller owns the transaction. A repeated call returns the existing
+    active link; a concurrent duplicate is reduced to the same active link.
+    """
+
+    material = _owned_material_for_user(db, user_id, material_id)
+    if material.deleted_at is not None:
+        raise AppError("OVERREACH", _MISSING)
+    found = property_record(db, property_id)
+    if found is None or found[2] != user_id:
+        raise AppError("OVERREACH", _MISSING)
+    if material.plan_id != found[1]:
+        raise AppError("OVERREACH", _MISSING)
+
+    existing = get_active_link(
+        db, material.id, "verification_task", verification_task_id
+    )
+    if existing is not None:
+        return existing
+    try:
+        with db.begin_nested():
+            return insert_link(
+                db,
+                MaterialLink(
+                    material_id=material.id,
+                    target_type="verification_task",
+                    target_id=verification_task_id,
+                    linked_by=user_id,
+                ),
+            )
+    except IntegrityError as exc:
+        existing = get_active_link(
+            db, material.id, "verification_task", verification_task_id
+        )
+        if existing is not None:
+            return existing
+        raise AppError("STATE_ILLEGAL", "该引用已存在") from exc
+
+
 def remove_link(
     db: Session,
     user: CurrentUser,

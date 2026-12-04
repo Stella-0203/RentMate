@@ -1,6 +1,7 @@
 """ExtractedClaim persistence queries. Callers own the transaction."""
 
 import uuid
+from collections.abc import Sequence
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -43,6 +44,39 @@ def jobs_for_source(
                 AgentJob.target_type == target_type,
                 AgentJob.target_id == target_id,
             )
+        )
+    )
+
+
+def jobs_for_targets(
+    db: Session,
+    *,
+    task_type: str,
+    target_type: str,
+    target_ids: Sequence[uuid.UUID],
+) -> list[AgentJob]:
+    """Jobs for many source targets in one query; empty input returns []."""
+
+    if not target_ids:
+        return []
+    return list(
+        db.scalars(
+            select(AgentJob).where(
+                AgentJob.task_type == task_type,
+                AgentJob.target_type == target_type,
+                AgentJob.target_id.in_(tuple(target_ids)),
+            )
+        )
+    )
+
+
+def claims_for_property(db: Session, property_id: uuid.UUID) -> list[ExtractedClaim]:
+    """All claims for one property, oldest first. Uses the property indexes."""
+    return list(
+        db.scalars(
+            select(ExtractedClaim)
+            .where(ExtractedClaim.property_id == property_id)
+            .order_by(ExtractedClaim.created_at.asc(), ExtractedClaim.id.asc())
         )
     )
 

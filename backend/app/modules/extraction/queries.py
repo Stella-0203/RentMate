@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.modules.agent.models import AgentJob
 from app.modules.archive import items_service as archive_items
 from app.modules.communication.queries import CommunicationQuery
+from app.modules.communication.schemas import CommunicationVersionView
 from app.modules.extraction.alignment import (
     AlignmentClaim,
     AlignmentItem,
@@ -22,17 +23,21 @@ from app.modules.extraction.models import ExtractedClaim
 from app.modules.extraction.repo import (
     claims_for_communication_record,
     claims_for_job,
+    claims_for_property,
     claims_for_viewing_record,
     jobs_for_source,
+    jobs_for_targets,
 )
 from app.modules.extraction.schemas import (
+    AvailableClaimView,
     ClaimAlignmentView,
     ClaimEligibilityView,
     ClaimPage,
     ClaimView,
 )
 from app.modules.identity.schemas import CurrentUser
-from app.modules.viewing.queries import ViewingQuery
+from app.modules.property.service import get_owned_property
+from app.modules.viewing.queries import ViewingObservationContext, ViewingQuery
 from app.shared.errors import AppError
 
 _TASK_TYPE = {
@@ -83,6 +88,108 @@ class ClaimQuery:
         if job is None:
             return []
         return claims_for_job(db, job.id)
+
+    @staticmethod
+    def list_available(
+        db: Session,
+        user: CurrentUser,
+        property_id: uuid.UUID,
+    ) -> list[AvailableClaimView]:
+        """Current-round Claims participating in D-100 for one owned property.
+
+        Only ``archive`` and ``communication_claim`` roles are returned;
+        ``none`` is excluded. Archived Claims are not duplicated as Claim
+        evidence: the downstream consumer uses their Item as archive identity.
+        The caller owns the transaction; this method never writes.
+        """
+
+        get_owned_property(db, property_id, user.id)
+        claims = claims_for_property(db, property_id)
+        if not claims:
+            return []
+
+        sources: dict[tuple[str, uuid.UUID], ClaimSource] = {}
+        by_source: dict[tuple[str, uuid.UUID], list[ExtractedClaim]] = {}
+        _group_communication_claims(db, user, property_id, claims, sources, by_source)
+        _group_viewing_claims(db, user, property_id, claims, sources, by_source)
+        if not sources:
+            return []
+
+        communication_targets = tuple(
+            {
+                source.current_version_id
+                for key, source in sources.items()
+                if key[0] == "communication" and source.current_version_id is not None
+            }
+        )
+        viewing_targets = tuple(
+            {
+                source.source_id
+                for key, source in sources.items()
+                if key[0] == "viewing_observation"
+            }
+        )
+        job_rows = [
+            *jobs_for_targets(
+                db,
+                task_type=_TASK_TYPE["communication"],
+                target_type=_TARGET_TYPE["communication"],
+                target_ids=communication_targets,
+            ),
+            *jobs_for_targets(
+                db,
+                task_type=_TASK_TYPE["viewing_observation"],
+                target_type=_TARGET_TYPE["viewing_observation"],
+                target_ids=viewing_targets,
+            ),
+        ]
+        rounds_by_target = _rounds_by_target(job_rows, property_id)
+        item_statuses = (
+            _item_statuses(db, user, property_id)
+            if any(claim.disposition == "archived" for claim in claims)
+            else {}
+        )
+
+        result: list[AvailableClaimView] = []
+        for key, source in sources.items():
+            target_id = (
+                source.current_version_id
+                if source.source_type == "communication"
+                else source.source_id
+            )
+            current_job = ClaimRoundQuery.current_job(
+                source, rounds_by_target.get(target_id, [])
+            )
+            if current_job is None:
+                continue
+            for claim in by_source.get(key, []):
+                if claim.agent_job_id != current_job.id:
+                    continue
+                item_status = (
+                    item_statuses.get(claim.resulting_item_id)
+                    if claim.disposition == "archived"
+                    and claim.resulting_item_id is not None
+                    else None
+                )
+                eligibility = derive_claim_eligibility(
+                    claim_id=claim.id,
+                    disposition=claim.disposition,
+                    claim_type=claim.claim_type,
+                    resulting_item_id=claim.resulting_item_id,
+                    item_status=item_status,
+                )
+                if eligibility.participation == "none":
+                    continue
+                result.append(
+                    AvailableClaimView(
+                        claim=_claim_view(
+                            db, user, claim, current_job, eligibility=eligibility
+                        ),
+                        eligibility=eligibility,
+                    )
+                )
+        result.sort(key=lambda row: (row.claim.created_at, row.claim.id))
+        return result
 
     @staticmethod
     def eligibility_for_claim(
@@ -239,6 +346,134 @@ class ClaimQuery:
         )
 
 
+def _group_communication_claims(
+    db: Session,
+    user: CurrentUser,
+    property_id: uuid.UUID,
+    claims: list[ExtractedClaim],
+    sources: dict[tuple[str, uuid.UUID], ClaimSource],
+    by_source: dict[tuple[str, uuid.UUID], list[ExtractedClaim]],
+) -> None:
+    """Group current-version claims by communication record.
+
+    Version/current-version reads go through M06; no M06 table is queried
+    directly. Missing or foreign versions fail closed by skipping that claim.
+    """
+
+    versions: dict[uuid.UUID, CommunicationVersionView] = {}
+    current_versions: dict[uuid.UUID, CommunicationVersionView] = {}
+    for claim in claims:
+        if claim.source_type != "communication" or claim.communication_version_id is None:
+            continue
+        version_id = claim.communication_version_id
+        try:
+            version = versions.get(version_id)
+            if version is None:
+                version = CommunicationQuery.get_version(db, user.id, version_id)
+                versions[version_id] = version
+            current = current_versions.get(version.record_id)
+            if current is None:
+                current = CommunicationQuery.get_current_version(
+                    db, user.id, version.record_id
+                )
+                current_versions[version.record_id] = current
+        except AppError:
+            continue
+        if version.property_id != property_id or current.property_id != property_id:
+            continue
+        if version.id != current.id:
+            continue
+        key = ("communication", current.record_id)
+        sources[key] = ClaimSource(
+            source_type="communication",
+            property_id=property_id,
+            source_id=current.record_id,
+            current_version_id=current.id,
+        )
+        by_source.setdefault(key, []).append(claim)
+
+
+def _group_viewing_claims(
+    db: Session,
+    user: CurrentUser,
+    property_id: uuid.UUID,
+    claims: list[ExtractedClaim],
+    sources: dict[tuple[str, uuid.UUID], ClaimSource],
+    by_source: dict[tuple[str, uuid.UUID], list[ExtractedClaim]],
+) -> None:
+    """Group claims by viewing record; observations are read through M05."""
+
+    observations: dict[uuid.UUID, ViewingObservationContext] = {}
+    for claim in claims:
+        if claim.source_type != "viewing_observation" or claim.viewing_observation_id is None:
+            continue
+        observation_id = claim.viewing_observation_id
+        try:
+            context = observations.get(observation_id)
+            if context is None:
+                context = ViewingQuery.get_observation_context(
+                    db, user.id, observation_id
+                )
+                observations[observation_id] = context
+        except AppError:
+            continue
+        if context.property_id != property_id:
+            continue
+        key = ("viewing_observation", context.viewing_record_id)
+        sources[key] = ClaimSource(
+            source_type="viewing_observation",
+            property_id=property_id,
+            source_id=context.viewing_record_id,
+        )
+        by_source.setdefault(key, []).append(claim)
+
+
+def _rounds_by_target(rows: list[AgentJob], property_id: uuid.UUID) -> dict[uuid.UUID, list[JobRound]]:
+    grouped: dict[uuid.UUID, list[JobRound]] = {}
+    for row in rows:
+        grouped.setdefault(row.target_id, []).append(
+            JobRound(
+                id=row.id,
+                property_id=property_id,
+                task_type=row.task_type,
+                target_type=row.target_type,
+                target_id=row.target_id,
+                status=row.status,
+                created_at=row.created_at,
+                finished_at=row.finished_at,
+            )
+        )
+    return grouped
+
+
+def _item_statuses(
+    db: Session,
+    user: CurrentUser,
+    property_id: uuid.UUID,
+) -> dict[uuid.UUID, str]:
+    """Read all item statuses through M04 once; no per-Claim item query."""
+
+    statuses: dict[uuid.UUID, str] = {}
+    page = 1
+    size = 500
+    while True:
+        rows, total = archive_items.list_items(
+            db,
+            user,
+            property_id,
+            confirm_status=None,
+            category=None,
+            page=page,
+            size=size,
+        )
+        for row in rows:
+            statuses[row.id] = row.confirm_status
+        if page * size >= total:
+            break
+        page += 1
+    return statuses
+
+
 def _check_disposition(disposition: str | None) -> None:
     if disposition is not None and disposition not in _DISPOSITIONS:
         raise AppError(
@@ -279,8 +514,11 @@ def _claim_view(
     user: CurrentUser,
     claim: ExtractedClaim,
     current_job: JobRound | None,
+    *,
+    eligibility: ClaimEligibilityView | None = None,
 ) -> ClaimView:
-    eligibility = ClaimQuery.eligibility_for_claim(db, user, claim)
+    if eligibility is None:
+        eligibility = ClaimQuery.eligibility_for_claim(db, user, claim)
     source_id = claim.communication_version_id or claim.viewing_observation_id
     if source_id is None:
         raise AppError("STATE_ILLEGAL", "历史提取轮次只读")
