@@ -71,6 +71,14 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/viewings/{vid}/observations",
         "/api/v1/viewings/{vid}/organize",
         "/api/v1/viewings/{vid}/claims",
+        "/api/v1/properties/{pid}/verifications",
+        "/api/v1/verifications/{vid}",
+        "/api/v1/verifications/{vid}/recheck",
+        "/api/v1/verification-items/{viid}",
+        "/api/v1/verification-items/{viid}/disposition",
+        "/api/v1/verification-items/{viid}/archive-link",
+        "/api/v1/jobs/{job_id}",
+        "/api/v1/jobs",
     }
     assert {"get", "post"} <= set(paths["/api/v1/properties/{pid}/communications"])
     assert "get" in paths["/api/v1/communications/{cid}"]
@@ -91,3 +99,11 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         communication_claims["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
         == "#/components/schemas/ClaimPage"
     )
+    assert {"get", "post"} <= set(paths["/api/v1/properties/{pid}/verifications"])
+    assert "get" in paths["/api/v1/verifications/{vid}"]
+    assert "get" in paths["/api/v1/verification-items/{viid}"]
+    assert "post" in paths["/api/v1/verification-items/{viid}/disposition"]
+    assert {"post", "delete"} <= set(paths["/api/v1/verification-items/{viid}/archive-link"])
+    assert "post" in paths["/api/v1/verifications/{vid}/recheck"]
+    assert "get" in paths["/api/v1/jobs/{job_id}"]
+    assert "get" in paths["/api/v1/jobs"]

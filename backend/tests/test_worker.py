@@ -100,6 +100,7 @@ def test_worker_registers_extract_handler_when_model_is_configured() -> None:
         "extract_material",
         "extract_commitments",
         "organize_observation",
+        "extract_contract_items",
     }
 
 

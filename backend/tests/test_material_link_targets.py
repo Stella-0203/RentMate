@@ -7,8 +7,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.modules.archive import service as archive_service
+from app.modules.archive.repo import list_active_links
 from app.modules.issue.models import Issue
 from app.modules.viewing.models import ViewingObservation, ViewingRecord
+from app.shared.errors import AppError
 from tests.test_materials import (
     _api,
     _csrf,
@@ -153,3 +156,149 @@ def test_three_targets_missing_cross_plan_and_other_user_are_404(tmp_path: Path)
         )
         assert unsupported.status_code == 404
         assert unsupported.json()["code"] == "OVERREACH"
+
+
+def _trusted_material(client: TestClient, property_id: uuid.UUID, headers) -> uuid.UUID:
+    uploaded = client.post(
+        f"/api/v1/properties/{property_id}/materials",
+        json={"content_text": "trusted contract"},
+        headers=headers,
+    )
+    assert uploaded.status_code == 202, uploaded.text
+    return uuid.UUID(uploaded.json()["material"]["id"])
+
+
+def _trusted_link(session, *, owner, material_id, property_id, task_id):
+    return archive_service.link_verification_material(
+        session,
+        user_id=owner,
+        material_id=material_id,
+        property_id=property_id,
+        verification_task_id=task_id,
+    )
+
+
+def test_trusted_verification_link_is_idempotent_and_public_api_stays_closed(
+    tmp_path: Path,
+) -> None:
+    with _api(tmp_path) as client:
+        owner = _register(client)
+        _plan_id, property_id = _seed_app(client.app, owner)
+        headers = _csrf(client, owner)
+        material_id = _trusted_material(client, property_id, headers)
+        task_id = uuid.uuid4()
+
+        with _open(client.app) as session:
+            first = _trusted_link(
+                session,
+                owner=owner,
+                material_id=material_id,
+                property_id=property_id,
+                task_id=task_id,
+            )
+            session.commit()
+            first_id = first.id
+
+        with _open(client.app) as session:
+            second = _trusted_link(
+                session,
+                owner=owner,
+                material_id=material_id,
+                property_id=property_id,
+                task_id=task_id,
+            )
+            assert second.id == first_id
+            active = [
+                link
+                for link in list_active_links(session, material_id)
+                if link.target_type == "verification_task"
+            ]
+            assert len(active) == 1
+
+        public = _link(client, material_id, "verification_task", task_id, headers)
+        assert public.status_code == 404
+        assert public.json()["code"] == "OVERREACH"
+
+
+def test_trusted_verification_link_rejects_cross_plan_and_foreign_owner(
+    tmp_path: Path,
+) -> None:
+    with _api(tmp_path) as client:
+        owner = _register(client)
+        other = _register(client)
+        _plan_id, property_id = _seed_app(client.app, owner)
+        _cross_plan, cross_property = _seed_app(client.app, owner)
+        _other_plan, other_property = _seed_app(client.app, other)
+        headers = _csrf(client, owner)
+        material_id = _trusted_material(client, property_id, headers)
+
+        with _open(client.app) as session:
+            with pytest.raises(AppError) as cross:
+                _trusted_link(
+                    session,
+                    owner=owner,
+                    material_id=material_id,
+                    property_id=cross_property,
+                    task_id=uuid.uuid4(),
+                )
+            assert cross.value.code == "OVERREACH"
+
+            with pytest.raises(AppError) as foreign_property:
+                _trusted_link(
+                    session,
+                    owner=owner,
+                    material_id=material_id,
+                    property_id=other_property,
+                    task_id=uuid.uuid4(),
+                )
+            assert foreign_property.value.code == "OVERREACH"
+
+            with pytest.raises(AppError) as foreign_material:
+                _trusted_link(
+                    session,
+                    owner=other,
+                    material_id=material_id,
+                    property_id=property_id,
+                    task_id=uuid.uuid4(),
+                )
+            assert foreign_material.value.code == "OVERREACH"
+
+
+def test_trusted_verification_link_rejects_tombstone_and_unlinks_on_delete(
+    tmp_path: Path,
+) -> None:
+    with _api(tmp_path) as client:
+        owner = _register(client)
+        _plan_id, property_id = _seed_app(client.app, owner)
+        headers = _csrf(client, owner)
+        material_id = _trusted_material(client, property_id, headers)
+        task_id = uuid.uuid4()
+
+        with _open(client.app) as session:
+            _trusted_link(
+                session,
+                owner=owner,
+                material_id=material_id,
+                property_id=property_id,
+                task_id=task_id,
+            )
+            session.commit()
+
+        deleted = client.delete(f"/api/v1/materials/{material_id}", headers=headers)
+        assert deleted.status_code == 204, deleted.text
+        with _open(client.app) as session:
+            remaining = [
+                link
+                for link in list_active_links(session, material_id)
+                if link.target_type == "verification_task"
+            ]
+            assert remaining == []
+            with pytest.raises(AppError) as tombstoned:
+                _trusted_link(
+                    session,
+                    owner=owner,
+                    material_id=material_id,
+                    property_id=property_id,
+                    task_id=uuid.uuid4(),
+                )
+            assert tombstoned.value.code == "OVERREACH"

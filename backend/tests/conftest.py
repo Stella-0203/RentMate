@@ -32,8 +32,11 @@ _REVISION_ORDER = (
     "0008_issues",
     "0009_material_stored_status",
     "0010_extracted_claims",
+    "0011_verification",
+    "0012_verification_recheck",
+    "0013_contract_job_unique",
 )
-_DEFAULT_DB_REVISION = "0010_extracted_claims"
+_DEFAULT_DB_REVISION = "0013_contract_job_unique"
 _DB_TEST_MODULES = frozenset(
     {
         "test_agent_execution.py",
@@ -42,6 +45,7 @@ _DB_TEST_MODULES = frozenset(
         "test_archive_files.py",
         "test_claim_dispose.py",
         "test_claim_dispose_auth_api.py",
+        "test_claim_available.py",
         "test_auth.py",
         "test_communication_api.py",
         "test_communication_material_links.py",
@@ -72,6 +76,16 @@ _DB_TEST_MODULES = frozenset(
         "test_viewing_observations.py",
         "test_viewing_organize.py",
         "test_viewing_service.py",
+        "test_verification_data.py",
+        "test_verification_migration.py",
+        "test_verification_create_service.py",
+        "test_verification_read_service.py",
+        "test_verification_state_service.py",
+        "test_verification_api.py",
+        "test_verification_recheck.py",
+        "test_verification_recheck_concurrency.py",
+        "test_verification_worker.py",
+        "test_verification_agent.py",
         # M09 DB tests require 0008 (default minimum below).
         "test_issue_api.py",
         "test_issue_integration.py",
@@ -92,6 +106,16 @@ _DB_TEST_MIN_REVISION = {
     "test_claim_dispose.py": "0010_extracted_claims",
     "test_claim_dispose_auth_api.py": "0010_extracted_claims",
     "test_extraction_migration.py": "0010_extracted_claims",
+    "test_verification_data.py": "0012_verification_recheck",
+    "test_verification_migration.py": "0012_verification_recheck",
+    "test_verification_create_service.py": "0012_verification_recheck",
+    "test_verification_read_service.py": "0012_verification_recheck",
+    "test_verification_state_service.py": "0012_verification_recheck",
+    "test_verification_api.py": "0012_verification_recheck",
+    "test_verification_recheck.py": "0013_contract_job_unique",
+    "test_verification_recheck_concurrency.py": "0013_contract_job_unique",
+    "test_verification_worker.py": "0013_contract_job_unique",
+    "test_verification_agent.py": "0012_verification_recheck",
 }
 _DB_TEST_NODE_NAMES = frozenset(
     {("test_sprint2_models.py", "test_material_content_checks_reject_unknown_in_postgresql")}

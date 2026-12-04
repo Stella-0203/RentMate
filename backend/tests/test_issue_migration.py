@@ -24,7 +24,7 @@ def engine():
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
     if database != "rentmate_test":
         pytest.fail(f"M09 tests must run on rentmate_test, got {database}")
-    if version not in {"0008_issues", "0009_material_stored_status", "0010_extracted_claims"}:
+    if version not in {"0008_issues", "0009_material_stored_status", "0010_extracted_claims", "0011_verification", "0012_verification_recheck", "0013_contract_job_unique"}:
         pytest.fail(f"M09 tests require 0008_issues or newer, got {version}")
     try:
         yield engine

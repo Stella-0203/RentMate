@@ -60,7 +60,7 @@ def verify_m09_tables() -> None:
             missing = {"issues", "issue_links", "issue_logs"} - present
             if database != "rentmate_test":
                 raise RuntimeError(f"M09 tests must run on rentmate_test, got {database}")
-            if version not in {"0008_issues", "0009_material_stored_status", "0010_extracted_claims"}:
+            if version not in {"0008_issues", "0009_material_stored_status", "0010_extracted_claims", "0011_verification", "0012_verification_recheck", "0013_contract_job_unique"}:
                 raise RuntimeError(
                     f"M09 tests require 0008_issues or newer, got {version}; "
                     "run 'alembic upgrade head' on the test DB first"

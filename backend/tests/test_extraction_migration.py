@@ -46,8 +46,8 @@ def engine():
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
     if database != "rentmate_test":
         pytest.fail(f"M07-A tests must run on rentmate_test, got {database}")
-    if version != "0010_extracted_claims":
-        pytest.fail(f"M07-A tests require 0010_extracted_claims, got {version}")
+    if version not in {"0010_extracted_claims", "0011_verification", "0012_verification_recheck", "0013_contract_job_unique"}:
+        pytest.fail(f"M07-A tests require 0010_extracted_claims or newer, got {version}")
     try:
         yield engine
     finally:
@@ -245,7 +245,7 @@ def _insert_claim(engine, values):
 
 def test_migration_head_and_schema(engine) -> None:
     config = Config("alembic.ini")
-    assert ScriptDirectory.from_config(config).get_heads() == ["0010_extracted_claims"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["0013_contract_job_unique"]
     inspector = inspect(engine)
     assert "extracted_claims" in inspector.get_table_names()
     columns = {column["name"] for column in inspector.get_columns("extracted_claims")}
