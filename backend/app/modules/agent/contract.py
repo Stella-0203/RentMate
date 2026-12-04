@@ -47,9 +47,13 @@ class ContractTaskContext:
 
 
 class ContractSource(Protocol):
-    """Read a verification task. Missing tasks return None."""
+    """Read one verification task for a user. Missing/foreign tasks return None."""
 
-    def load(self, task_id: uuid.UUID) -> ContractTaskContext | None: ...
+    def load(
+        self,
+        user_id: uuid.UUID,
+        task_id: uuid.UUID,
+    ) -> ContractTaskContext | None: ...
 
 
 class ContractCallback(Protocol):
@@ -61,7 +65,7 @@ class ContractCallback(Protocol):
 FORMAL_CONTRACT_DEFINITIONS: tuple[ContractItemDefinition, ...] = (
     ContractItemDefinition("rent", "租金", "合同约定的租金金额或计算方式。"),
     ContractItemDefinition("deposit", "押金", "合同约定的押金数额及支付条件。"),
-    ContractItemDefinition("payment_cycle", "付款周期", "租金的支付周期和支付时间。"),
+    ContractItemDefinition("payment_cycle", "支付周期", "租金的支付周期和支付时间。"),
     ContractItemDefinition("other_fees", "其他费用", "租金和押金以外需要支付的费用。"),
     ContractItemDefinition("lease_term", "租期", "租赁起止时间或租期长度。"),
     ContractItemDefinition("handover", "交付条件", "房屋交付时的条件和标准。"),
@@ -78,7 +82,11 @@ class FakeContractSource:
     def __init__(self, tasks: Mapping[uuid.UUID, ContractTaskContext]) -> None:
         self._tasks = dict(tasks)
 
-    def load(self, task_id: uuid.UUID) -> ContractTaskContext | None:
+    def load(
+        self,
+        _user_id: uuid.UUID,
+        task_id: uuid.UUID,
+    ) -> ContractTaskContext | None:
         return self._tasks.get(task_id)
 
 
@@ -103,7 +111,7 @@ def make_extract_contract_items_handler(source: ContractSource, gateway: AgentGa
         task_id = _agreed_task_id(job, payload)
         if task_id is None:
             return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
-        loaded = source.load(task_id)
+        loaded = source.load(job.user_id, task_id)
         if loaded is None:
             return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
         evidence = loaded.contract_text

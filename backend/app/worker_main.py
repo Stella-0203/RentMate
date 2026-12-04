@@ -58,6 +58,8 @@ from app.modules.agent.jobs import (
     registered_task_types,
     utc_now,
 )
+from app.modules.verification.agent_callback import persist_contract_items
+from app.modules.verification.agent_source import M08ContractSource
 from app.ports.storage import LocalStorage
 
 logger = logging.getLogger("rentmate.worker")
@@ -137,6 +139,7 @@ def register_agent_handlers(
     register_extract_material_handler(factory, gateway)
     register_extract_commitments_handler(M06CommunicationSource(factory), gateway)
     register_organize_observation_handler(factory, gateway)
+    register_extract_contract_items_handler(M08ContractSource(factory), gateway)
     logger.info(
         "agent handlers enabled model=%s tasks=%s",
         settings.llm_model,
@@ -454,18 +457,20 @@ def run_worker_round(
     now: datetime,
     *,
     claim_callback: ResultCallback | None = None,
+    contract_callback: ContractCallback | None = None,
 ) -> None:
-    """Run cleanup, material extraction, and (when wired) claim extraction.
+    """Run cleanup, material extraction, and wired claim/contract jobs.
 
-    ``claim_callback`` is the M07 persistFromJob boundary. Until M07-B supplies
-    it, claim jobs stay queued rather than being marked succeeded without
-    persistence; the daemon never substitutes a fake/result_json callback.
+    A callback is required before claiming its task type. Without it those
+    jobs stay queued rather than being marked succeeded without persistence.
     """
 
     run_iteration(factory, worker_id, now, ("cleanup_material_file",))
     run_extract_iteration(factory, worker_id, now)
     if claim_callback is not None:
         run_claim_iteration(factory, worker_id, now, callback=claim_callback)
+    if contract_callback is not None:
+        run_contract_iteration(factory, worker_id, now, callback=contract_callback)
 
 
 async def _run_until_stopped(factory: sessionmaker[Session], worker_id: str) -> None:
@@ -476,6 +481,7 @@ async def _run_until_stopped(factory: sessionmaker[Session], worker_id: str) -> 
                 worker_id,
                 utc_now(),
                 claim_callback=persist_from_job,
+                contract_callback=persist_contract_items,
             )
         except Exception as exc:
             logger.error("worker iteration failed: %s", type(exc).__name__)
