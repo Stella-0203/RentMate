@@ -311,6 +311,8 @@ def _open_difference(db: Session, item: InformationItem, now: datetime) -> tuple
     try:
         with db.begin_nested():
             add(db, row)
+            # P-4: opening a difference is a comparison-visible state change.
+            item.updated_at = now
             return row, True
     except IntegrityError as exc:
         _detach(db, row)

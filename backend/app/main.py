@@ -13,6 +13,7 @@ from app.modules.agent.api import router as job_router
 from app.modules.archive.api import router as archive_router
 from app.modules.archive.items_api import router as items_router
 from app.modules.communication.api import router as communication_router
+from app.modules.comparison.api import router as comparison_router
 from app.modules.extraction.api import router as extraction_router
 from app.modules.identity.api import router as auth_router
 from app.modules.issue.api import router as issue_router
@@ -54,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(archive_router, prefix="/api/v1")
     app.include_router(items_router, prefix="/api/v1")
     app.include_router(communication_router, prefix="/api/v1")
+    app.include_router(comparison_router, prefix="/api/v1")
     app.include_router(extraction_router, prefix="/api/v1")
     app.include_router(issue_router, prefix="/api/v1")
     app.include_router(viewing_router, prefix="/api/v1")

@@ -1,8 +1,8 @@
 """Formal information item catalog constants.
 
-The catalog is an application constant, not a database table. The two codes
-below are the confirmed formal entries used by extract_material. Custom item
-codes remain allowed and are appended to the catalog at context-build time.
+The catalog is an application constant, not a database table. The three codes
+below are the frozen formal entries for M10 Alpha. Custom item codes remain
+allowed and are appended to the catalog at context-build time.
 """
 
 from dataclasses import dataclass
@@ -21,6 +21,13 @@ FORMAL_ITEM_CATALOG: tuple[FormalItemDefinition, ...] = (
     FormalItemDefinition(
         item_code="rent_monthly",
         name="月租金",
+        category="cost",
+        nature="fact",
+        value_type="number",
+    ),
+    FormalItemDefinition(
+        item_code="deposit_amount",
+        name="押金",
         category="cost",
         nature="fact",
         value_type="number",

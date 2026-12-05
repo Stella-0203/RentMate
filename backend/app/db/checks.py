@@ -272,3 +272,9 @@ DIFFERENCE_OPEN_CHECK = (
     " OR (status = 'resolved' AND resolved_at IS NOT NULL AND resolution_type IS NOT NULL)"
 )
 DIFFERENCE_ROLE_CHECK = _sql_in("role", DIFFERENCE_ROLES)
+
+COMPARISON_DIMENSION_SOURCES = ("default", "custom")
+COMPARISON_DIMENSION_SOURCE_CHECK = _sql_in("source", COMPARISON_DIMENSION_SOURCES)
+COMPARISON_SORT_ORDER_CHECK = "sort_order >= 0"
+COMPARISON_SNAPSHOT_CHECK = "jsonb_typeof(snapshot) = 'object'"
+COMPARISON_IDEMPOTENCY_PAIR_CHECK = "(idempotency_key IS NULL) = (request_hash IS NULL)"

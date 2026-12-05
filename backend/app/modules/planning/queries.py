@@ -6,6 +6,7 @@ the query neither commits nor writes.
 """
 
 import uuid
+from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -16,6 +17,34 @@ from app.modules.planning.schemas import RequirementDTO, requirement_dto
 from app.shared.errors import AppError
 
 _MISSING = "资源不存在"
+
+
+@dataclass(frozen=True)
+class PlanSummary:
+    """Owned-plan identity for cross-module read-only callers."""
+
+    id: uuid.UUID
+    name: str
+
+
+class PlanQuery:
+    """Read-only plan ownership checks for other modules."""
+
+    @staticmethod
+    def owned_summary(
+        db: Session,
+        plan_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> PlanSummary:
+        """Return the plan summary or raise 404 OVERREACH.
+
+        Callers own the transaction; this method never writes or commits.
+        """
+
+        row = repo.get_plan(db, plan_id, user_id)
+        if row is None:
+            raise AppError("OVERREACH", _MISSING)
+        return PlanSummary(id=row.id, name=row.name)
 
 
 class RequirementQuery:

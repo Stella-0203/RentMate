@@ -356,3 +356,16 @@ def _validate_target(
         details=[{"field": "target_type", "issue": "not_supported"}],
     )
 
+
+class IssueQuery:
+    """Read-only issue queries for other modules."""
+
+    @staticmethod
+    def open_count(db, property_id: UUID, user_id: UUID) -> int:
+        """Return the tracking issue count for an owned property.
+
+        The caller owns the transaction; this query never writes or commits.
+        """
+
+        _owned_property(db, property_id, user_id)
+        return repo.count_open(db, property_id)

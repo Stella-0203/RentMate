@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, NamedTuple
 
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -40,6 +41,7 @@ from app.modules.archive.item_schemas import (
     ArchiveClaimInput,
     ArchiveClaimResult,
     AssertionDTO,
+    ComparisonInputState,
     ConfirmValue,
     DifferenceAssertionDTO,
     DifferenceDTO,
@@ -487,6 +489,53 @@ def effective_values(
     return views
 
 
+def comparison_input_state(
+    db: Session,
+    user: CurrentUser,
+    property_ids: Sequence[uuid.UUID],
+) -> list[ComparisonInputState]:
+    """Return the non-excluded item count and max ``updated_at`` per property.
+
+    This is the read-only M04 boundary used by comparison stale detection. It
+    never writes, commits, or returns item content. Excluded items are ignored;
+    a property with no non-excluded item reports count=0 and max=None.
+    """
+
+    ordered: list[uuid.UUID] = []
+    for property_id in property_ids:
+        if property_id in ordered:
+            continue
+        _owned_property(db, user, property_id)
+        ordered.append(property_id)
+    if not ordered:
+        return []
+
+    rows = db.execute(
+        select(
+            InformationItem.property_id,
+            func.count(),
+            func.max(InformationItem.updated_at),
+        )
+        .where(
+            InformationItem.property_id.in_(ordered),
+            InformationItem.confirm_status != "excluded",
+        )
+        .group_by(InformationItem.property_id)
+    ).all()
+    by_property = {
+        property_id: (int(count), max_updated_at)
+        for property_id, count, max_updated_at in rows
+    }
+    return [
+        ComparisonInputState(
+            property_id=property_id,
+            item_count=by_property.get(property_id, (0, None))[0],
+            max_updated_at=by_property.get(property_id, (0, None))[1],
+        )
+        for property_id in ordered
+    ]
+
+
 def list_history(db: Session, user: CurrentUser, item_id: uuid.UUID) -> list[HistoryDTO]:
     _visible(db, user, item_id)
     return [_history_dto(row) for row in history_for(db, item_id)]
@@ -510,7 +559,13 @@ def add_material_assertion(
     content_text: str | None = None,
     content_num: Decimal | None = None,
 ) -> SourceAssertion:
-    """Record one material statement. This does not confirm the item."""
+    """Record one material statement. This does not confirm the item.
+
+    P-4: a new assertion that changes the item's aggregate ``source_status``
+    (for example unavailable -> available) bumps ``updated_at`` so comparison
+    stale checks see the source-validity change. Adding same-value evidence
+    while the source status stays the same does not bump it.
+    """
 
     item = _visible(db, user, item_id)
     material = get_material(db, material_id)
@@ -522,6 +577,8 @@ def add_material_assertion(
         raise AppError("VALIDATION_FAILED", _INVALID, details=[{"field": "excerpt", "issue": "required"}])
     if content_text is not None and content_num is not None:
         raise AppError("VALIDATION_FAILED", _INVALID, details=[{"field": "content_text", "issue": "invalid"}])
+    before_total, before_available = assertion_stats(db, [item.id]).get(item.id, (0, 0))
+    before_status = _source_status(before_total, before_available)
     now = _now()
     row = SourceAssertion(
         item_id=item.id,
@@ -536,6 +593,10 @@ def add_material_assertion(
         created_at=now,
     )
     add(db, row)
+    db.flush()
+    after_total, after_available = assertion_stats(db, [item.id]).get(item.id, (0, 0))
+    if _source_status(after_total, after_available) != before_status:
+        item.updated_at = now
     return row
 
 
@@ -658,7 +719,12 @@ def apply_material_deletion(db: Session, material_id: uuid.UUID, actor_user_id: 
     now = _now()
     for item_id in sorted(locked):
         item = db.get(InformationItem, item_id)
-        if item is None or not _pending_candidate_is_exclusive(db, item, material_id):
+        if item is None:
+            continue
+        # P-4: a retired source changes source_status for every affected item,
+        # not only the exclusive pending candidates whose value is cleared.
+        item.updated_at = now
+        if not _pending_candidate_is_exclusive(db, item, material_id):
             continue
         before = _snapshot(item, None)
         item.value_text = None
@@ -666,7 +732,6 @@ def apply_material_deletion(db: Session, material_id: uuid.UUID, actor_user_id: 
         item.value_bool = None
         item.unit = None
         item.version += 1
-        item.updated_at = now
         _history(
             db,
             item,
@@ -682,10 +747,16 @@ def apply_material_deletion(db: Session, material_id: uuid.UUID, actor_user_id: 
 
 
 def retire_material_sources(db: Session, material_id: uuid.UUID, actor_user_id: uuid.UUID) -> None:
-    """Mark material assertions deleted and clear excerpts. Item values stay."""
+    """Mark material assertions deleted and clear excerpts. Item values stay.
+
+    P-4: every affected item gets a comparison-visible ``updated_at`` change,
+    even when its stored value is not cleared.
+    """
 
     now = _now()
+    affected: set[uuid.UUID] = set()
     for row in available_material_assertions(db, material_id):
+        affected.add(row.item_id)
         before = {
             "excerpt": row.excerpt,
             "value_text": row.content_text,
@@ -708,6 +779,10 @@ def retire_material_sources(db: Session, material_id: uuid.UUID, actor_user_id: 
                 created_at=now,
             ),
         )
+    for item_id in sorted(affected):
+        item = db.get(InformationItem, item_id)
+        if item is not None:
+            item.updated_at = now
 
 
 def _validate_archive_target(payload: ArchiveClaimInput) -> None:

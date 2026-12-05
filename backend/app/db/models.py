@@ -4,6 +4,7 @@
 def import_all_models() -> None:
     from app.modules.agent import models as agent_models
     from app.modules.communication import models as communication_models
+    from app.modules.comparison import models as comparison_models
     from app.modules.identity import models as identity_models
     from app.modules.issue import models as issue_models
     from app.modules.planning import models as planning_models
@@ -16,6 +17,7 @@ def import_all_models() -> None:
     _ = (
         agent_models,
         communication_models,
+        comparison_models,
         identity_models,
         issue_models,
         planning_models,

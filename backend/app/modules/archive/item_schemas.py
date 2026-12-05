@@ -320,6 +320,17 @@ class EffectiveValueView(ItemDTO):
     effective: bool
 
 
+class ComparisonInputState(BaseModel):
+    """Read-only summary used by comparison stale checks.
+
+    Count and maximum ``updated_at`` are computed over non-excluded items only.
+    """
+
+    property_id: uuid.UUID
+    item_count: int
+    max_updated_at: datetime | None = None
+
+
 class CatalogEntry(BaseModel):
     """Open catalog fields already stored on an information item."""
 

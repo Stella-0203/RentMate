@@ -35,8 +35,10 @@ _REVISION_ORDER = (
     "0011_verification",
     "0012_verification_recheck",
     "0013_contract_job_unique",
+    "0014_comparison",
+    "0015_comparison_idempotency",
 )
-_DEFAULT_DB_REVISION = "0013_contract_job_unique"
+_DEFAULT_DB_REVISION = "0015_comparison_idempotency"
 _DB_TEST_MODULES = frozenset(
     {
         "test_agent_execution.py",
@@ -52,6 +54,13 @@ _DB_TEST_MODULES = frozenset(
         "test_communication_material_links.py",
         "test_communication_queries.py",
         "test_communication_transactions.py",
+        "test_comparison_api.py",
+        "test_comparison_generate.py",
+        "test_comparison_idempotency.py",
+        "test_comparison_migration.py",
+        "test_comparison_results.py",
+        "test_comparison_service.py",
+        "test_comparison_stale.py",
         "test_differences.py",
         "test_extract_commitments_handler.py",
         "test_extract_contract_items_handler.py",
@@ -92,6 +101,7 @@ _DB_TEST_MODULES = frozenset(
         "test_issue_integration.py",
         "test_issue_migration.py",
         "test_issue_transactions.py",
+        "test_m10_a_roles.py",
     }
 )
 # Minimum schema revision each module actually needs. M06/M04 communication
