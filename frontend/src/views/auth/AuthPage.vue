@@ -15,11 +15,24 @@ import { useRoute, useRouter } from "vue-router"
 import type { FormInstance, FormRules } from "element-plus"
 import { useAuthStore } from "../../stores/auth"
 import { ApiClientError } from "../../api/client"
+import { useMock } from "../../config"
 import PrivacyDialog from "../../components/PrivacyDialog.vue"
 
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
+
+/** 管理员测试身份仅在开发 + Mock + 显式环境变量下展示；凭据不写入源码 */
+const devAdminEmail =
+  import.meta.env.DEV && typeof import.meta.env.VITE_DEV_ADMIN_EMAIL === "string"
+    ? import.meta.env.VITE_DEV_ADMIN_EMAIL.trim()
+    : ""
+const devAdminPassword =
+  import.meta.env.DEV && typeof import.meta.env.VITE_DEV_ADMIN_PASSWORD === "string"
+    ? import.meta.env.VITE_DEV_ADMIN_PASSWORD
+    : ""
+const showAdminTestAccount =
+  useMock && devAdminEmail !== "" && devAdminPassword !== ""
 
 const mode = ref<"login" | "register">("login")
 const privacyVisible = ref(false)
@@ -85,6 +98,12 @@ function fillDemoAccount(): void {
   // Mock 演示规则：邮箱为 fixture 用户，密码任意非空（见登录提示）
   loginForm.email = "stella@example.com"
   loginForm.password = "demo-password"
+}
+
+function fillAdminTestAccount(): void {
+  // 仅开发 Mock：凭据来自 VITE_DEV_ADMIN_EMAIL / VITE_DEV_ADMIN_PASSWORD
+  loginForm.email = devAdminEmail
+  loginForm.password = devAdminPassword
 }
 
 /* ---------------------------------------------------------------------------
@@ -264,7 +283,22 @@ async function retryInit(): Promise<void> {
           <template #title>
             开发演示登录规则：邮箱 stella@example.com，密码任意非空字符串。仅适用于 Mock 演示环境，不代表真实生产环境的认证方式。
           </template>
-          <el-button link type="primary" size="small" @click="fillDemoAccount">填入演示账号</el-button>
+          <div class="demo-actions">
+            <el-button link type="primary" size="small" @click="fillDemoAccount">填入演示账号</el-button>
+            <el-button
+              v-if="showAdminTestAccount"
+              link
+              type="primary"
+              size="small"
+              @click="fillAdminTestAccount"
+            >
+              填入管理员测试账号（仅开发 Mock）
+            </el-button>
+          </div>
+          <p v-if="showAdminTestAccount" class="admin-test-hint">
+            管理员测试账号由开发环境变量 VITE_DEV_ADMIN_EMAIL / VITE_DEV_ADMIN_PASSWORD 提供；
+            仅用于开发环境验证后台页与演示数据重置，不会进入生产构建，也不会改变普通用户角色。
+          </p>
         </el-alert>
 
         <el-form ref="loginFormRef" :model="loginForm" :rules="loginRules" label-position="top">
@@ -382,6 +416,20 @@ async function retryInit(): Promise<void> {
 
 .demo-hint {
   margin-bottom: 16px;
+}
+
+.demo-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.admin-test-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.6;
 }
 
 .submit-button {

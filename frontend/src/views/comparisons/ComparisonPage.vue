@@ -1,22 +1,25 @@
 <script setup lang="ts">
 /**
- * F09 比较方案 / F10 比较结果（同一路由的两个只读阶段）
+ * F09 比较方案 / F10 比较结果（同一路由的两个阶段）
  *
  * 正式定义：F09 决定比哪些房、按哪些维度比并生成；F10 展示不可变快照，
  * 过期只标记 stale，不改快照，来源复用 F15。
  *
- * 当前外部状态（2026-12-02 计划 §5）：M10 比较模块未实现，比较方案创建、
- * 维度编辑、房源增删、生成快照与摘要均暂缓。Mock 仅从既有 comparison_result
- * 快照反推方案元数据；本页因此只做只读展示：
- *   - 不提供创建、编辑、加入/移除房源、生成、摘要按钮；
- *   - 不根据缺失信息推断匹配结论，只渲染 `info_status` / `match_status`；
- *   - `stale` 与原因只渲染接口字段，不自行计算过期。
+ * 2026-12-05：已接入创建方案（计划工作台入口）、编辑维度（整体替换）、
+ * 加入/移除参与房源、生成快照。只渲染 info_status/match_status，不自行计算
+ * 匹配结论；不增加评分权重或推荐；stale 与原因只读接口字段。
  */
 import { computed, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
-import { describeApiError, isNotFoundError } from "../../utils/errors"
+import { fetchAllPages } from "../../utils/paging"
+import {
+  describeApiError,
+  isNotFoundError,
+  isValidationError,
+} from "../../utils/errors"
+import { confirmAction } from "../../utils/confirm"
 import AppShell from "../../components/AppShell.vue"
 import EmptyState from "../../components/EmptyState.vue"
 import ErrorState from "../../components/ErrorState.vue"
@@ -36,6 +39,7 @@ import {
 } from "../../utils/comparisons"
 import type {
   ComparisonDimension,
+  ComparisonDimensionSource,
   ComparisonPlan,
   ItemDetail,
   Plan,
@@ -77,6 +81,33 @@ const notFoundKind = ref<"plan" | "comparison" | "result" | null>(null)
 const sourceItem = ref<ItemDetail | null>(null)
 const sourcePid = ref("")
 const sourceLoadingId = ref<string | null>(null)
+
+interface DimensionDraft {
+  name: string
+  item_code: string
+  note: string
+  source: ComparisonDimensionSource
+  sort_order: number
+}
+
+/** F08 编辑维度 / 增删房源 / 生成快照 */
+const dimensionDialogOpen = ref(false)
+const dimensionDrafts = ref<DimensionDraft[]>([])
+const dimensionSaving = ref(false)
+const dimensionError = ref<string | null>(null)
+
+const addPropertyDialogOpen = ref(false)
+const planProperties = ref<Property[]>([])
+const addPropertyLoading = ref(false)
+const addPropertyError = ref<string | null>(null)
+const addPropertyId = ref("")
+const addPropertySaving = ref(false)
+
+const removingPropertyId = ref<string | null>(null)
+const propertyActionError = ref<string | null>(null)
+
+const generating = ref(false)
+const generateError = ref<string | null>(null)
 
 let requestSeq = 0
 
@@ -142,6 +173,27 @@ const displayCards = computed(() =>
   })),
 )
 
+/**
+ * 结果摘要：仅按矩阵单元格的 info_status 做客观计数。
+ * 不计算评分、权重、推荐或“更好”的结论；no_info 不推断为 false，
+ * pending 不计入 confirmed。
+ */
+const resultStatusCounts = computed<Record<ResultCell["info_status"], number>>(() => {
+  const counts: Record<ResultCell["info_status"], number> = {
+    confirmed: 0,
+    pending: 0,
+    no_info: 0,
+    difference: 0,
+    not_applicable: 0,
+  }
+  for (const row of result.value?.rows ?? []) {
+    for (const cell of row.cells) {
+      counts[cell.info_status] += 1
+    }
+  }
+  return counts
+})
+
 function propertyById(id: string): Property | undefined {
   return properties.value.find((property) => property.id === id)
 }
@@ -202,6 +254,7 @@ async function loadPage(): Promise<void> {
   results.value = []
   result.value = null
   sourceItem.value = null
+  planProperties.value = []
 
   if (planId.value === "" || comparisonId.value === "") {
     notFoundKind.value = "comparison"
@@ -307,6 +360,281 @@ async function openSource(cell: ResultCell): Promise<void> {
   }
 }
 
+/* ---------------------------------------------------------------------------
+ * F08 方案编辑：维度整体替换 / 加入房源 / 移除房源 / 生成快照
+ * ------------------------------------------------------------------------- */
+
+function openDimensionEditor(): void {
+  if (comparison.value === null) {
+    return
+  }
+  dimensionDrafts.value = sortedDimensions().map((dimension, index) => ({
+    name: dimension.name,
+    item_code: dimension.item_code ?? "",
+    note: dimension.note ?? "",
+    source: dimension.source,
+    sort_order: index + 1,
+  }))
+  dimensionError.value = null
+  dimensionDialogOpen.value = true
+}
+
+function addDimensionRow(): void {
+  dimensionDrafts.value = [
+    ...dimensionDrafts.value,
+    {
+      name: "",
+      item_code: "",
+      note: "",
+      source: "custom",
+      sort_order: dimensionDrafts.value.length + 1,
+    },
+  ]
+}
+
+function removeDimensionRow(index: number): void {
+  dimensionDrafts.value = dimensionDrafts.value
+    .filter((_, position) => position !== index)
+    .map((dimension, position) => ({ ...dimension, sort_order: position + 1 }))
+}
+
+function moveDimensionRow(index: number, offset: number): void {
+  const target = index + offset
+  if (target < 0 || target >= dimensionDrafts.value.length) {
+    return
+  }
+  const next = [...dimensionDrafts.value]
+  const [moved] = next.splice(index, 1)
+  if (moved === undefined) {
+    return
+  }
+  next.splice(target, 0, moved)
+  dimensionDrafts.value = next.map((dimension, position) => ({
+    ...dimension,
+    sort_order: position + 1,
+  }))
+}
+
+async function saveDimensions(): Promise<void> {
+  const current = comparison.value
+  if (current === null || dimensionSaving.value) {
+    return
+  }
+  for (const [index, dimension] of dimensionDrafts.value.entries()) {
+    if (dimension.name.trim() === "") {
+      dimensionError.value = `第 ${index + 1} 个维度缺少名称`
+      return
+    }
+  }
+  dimensionSaving.value = true
+  dimensionError.value = null
+  try {
+    const response = await apiRequest<ComparisonPlan>({
+      method: "PATCH",
+      path: `/comparisons/${current.id}`,
+      body: {
+        dimensions: dimensionDrafts.value.map((dimension) => ({
+          name: dimension.name.trim(),
+          item_code:
+            dimension.item_code.trim() === "" ? null : dimension.item_code.trim(),
+          note: dimension.note.trim() === "" ? null : dimension.note.trim(),
+          source: dimension.source,
+          sort_order: dimension.sort_order,
+        })),
+      },
+    })
+    if (response.body === null) {
+      dimensionError.value = "维度保存响应为空，请重试"
+      return
+    }
+    comparison.value = response.body
+    dimensionDialogOpen.value = false
+    ElMessage.success("比较维度已保存；已有快照不会被改写")
+    await reloadResults()
+  } catch (error) {
+    dimensionError.value = isValidationError(error)
+      ? describeApiError(error)
+      : describeApiError(error)
+  } finally {
+    dimensionSaving.value = false
+  }
+}
+
+async function reloadResults(): Promise<void> {
+  if (comparison.value === null) {
+    return
+  }
+  const response = await apiRequest<{
+    items: { id: string; created_at: string; stale: boolean }[]
+  }>({ path: `/comparisons/${comparison.value.id}/results` })
+  if (response.body !== null) {
+    results.value = response.body.items
+  }
+}
+
+async function openAddProperty(): Promise<void> {
+  const current = comparison.value
+  if (current === null) {
+    return
+  }
+  addPropertyDialogOpen.value = true
+  addPropertyError.value = null
+  addPropertyId.value = ""
+  if (planProperties.value.length > 0) {
+    return
+  }
+  addPropertyLoading.value = true
+  try {
+    const list = await fetchAllPages<Property>(
+      `/plans/${planId.value}/properties`,
+      () => addPropertyDialogOpen.value,
+    )
+    if (list === null) {
+      return
+    }
+    planProperties.value = list
+  } catch (error) {
+    addPropertyError.value = describeApiError(error)
+  } finally {
+    addPropertyLoading.value = false
+  }
+}
+
+function addableProperties(): Property[] {
+  const current = comparison.value
+  if (current === null) {
+    return []
+  }
+  return planProperties.value.filter(
+    (property) => !current.property_ids.includes(property.id),
+  )
+}
+
+async function addProperty(): Promise<void> {
+  const current = comparison.value
+  if (current === null || addPropertyId.value === "" || addPropertySaving.value) {
+    return
+  }
+  addPropertySaving.value = true
+  addPropertyError.value = null
+  try {
+    const response = await apiRequest<ComparisonPlan>({
+      method: "POST",
+      path: `/comparisons/${current.id}/properties`,
+      body: { property_id: addPropertyId.value },
+    })
+    if (response.body === null) {
+      addPropertyError.value = "加入房源响应为空，请重试"
+      return
+    }
+    comparison.value = response.body
+    const added = planProperties.value.find(
+      (property) => property.id === addPropertyId.value,
+    )
+    if (added !== undefined && !properties.value.some((property) => property.id === added.id)) {
+      properties.value = [...properties.value, added]
+    }
+    addPropertyDialogOpen.value = false
+    ElMessage.success("已加入比较方案；已有快照不会被改写")
+  } catch (error) {
+    addPropertyError.value = isValidationError(error)
+      ? describeApiError(error)
+      : describeApiError(error)
+  } finally {
+    addPropertySaving.value = false
+  }
+}
+
+async function removeProperty(propertyId: string): Promise<void> {
+  const current = comparison.value
+  if (current === null || removingPropertyId.value !== null) {
+    return
+  }
+  const name = propertyName(propertyId)
+  const confirmed = await confirmAction({
+    title: "移除参与房源",
+    message:
+      `将从比较方案中移除「${name}」。已生成的快照不会被修改，也不会删除房源本身。` +
+      "移除后少于两套房源将无法生成新快照。",
+    confirmText: "移除",
+    cancelText: "取消",
+  })
+  if (!confirmed) {
+    return
+  }
+  removingPropertyId.value = propertyId
+  propertyActionError.value = null
+  try {
+    const response = await apiRequest<null>({
+      method: "DELETE",
+      path: `/comparisons/${current.id}/properties/${propertyId}`,
+    })
+    if (response.status !== 204) {
+      propertyActionError.value = "移除房源响应异常，请刷新确认。"
+      return
+    }
+    comparison.value = {
+      ...current,
+      property_ids: current.property_ids.filter((id) => id !== propertyId),
+    }
+    ElMessage.success("已从比较方案移除房源")
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      await loadPage()
+    } else {
+      propertyActionError.value = describeApiError(error)
+    }
+  } finally {
+    removingPropertyId.value = null
+  }
+}
+
+async function generateSnapshot(): Promise<void> {
+  const current = comparison.value
+  if (current === null || generating.value) {
+    return
+  }
+  if (current.property_ids.length < 2) {
+    generateError.value = "参与房源不足两套，无法生成快照。"
+    return
+  }
+  const confirmed = await confirmAction({
+    title: "生成比较快照",
+    message:
+      "将按当前维度与参与房源生成一份不可变快照。快照只展示已确认、待确认、差异与暂无信息等状态，" +
+      "不自动判定哪套更好，也不会修改档案。是否继续？",
+    confirmText: "生成快照",
+    cancelText: "取消",
+  })
+  if (!confirmed) {
+    return
+  }
+  generating.value = true
+  generateError.value = null
+  try {
+    const response = await apiRequest<Result & { replayed: boolean }>({
+      method: "POST",
+      path: `/comparisons/${current.id}/generate`,
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+    })
+    if (response.body === null) {
+      generateError.value = "生成快照响应为空，请重试"
+      return
+    }
+    ElMessage.success(response.body.replayed ? "已返回同一份快照（重复提交）" : "比较快照已生成")
+    await reloadResults()
+    openResult(response.body.id)
+  } catch (error) {
+    if (isValidationError(error)) {
+      generateError.value = describeApiError(error)
+    } else {
+      generateError.value = describeApiError(error)
+    }
+  } finally {
+    generating.value = false
+  }
+}
+
 function retry(): void {
   void loadPage()
 }
@@ -337,7 +665,7 @@ watch(
     <PageError
       v-else-if="notFoundKind === 'comparison'"
       title="比较方案不存在或不可访问"
-      hint="当前地址没有可展示的比较方案；比较方案创建与生成暂缓（M10）。"
+      hint="当前地址没有可展示的比较方案；请返回计划工作台重新选择或创建方案。"
     >
       <el-button type="primary" class="rm-brand-btn" @click="router.push(backTo)">
         返回计划工作台
@@ -408,9 +736,18 @@ watch(
           <section class="rm-panel result-summary" aria-label="结果摘要">
             <span>参与房源 {{ result.columns.length }} 套</span>
             <span>比较维度 {{ result.rows.length }} 项</span>
+            <span>已确认 {{ resultStatusCounts.confirmed }} 格</span>
+            <span>待确认 {{ resultStatusCounts.pending }} 格</span>
+            <span>存在差异 {{ resultStatusCounts.difference }} 格</span>
+            <span>暂无信息 {{ resultStatusCounts.no_info }} 格</span>
+            <span>不适用 {{ resultStatusCounts.not_applicable }} 格</span>
             <span v-if="result.open_issue_count !== undefined">
               未处理问题 {{ result.open_issue_count }} 个（仅参考）
             </span>
+            <p class="result-count-note">
+              统计按结果矩阵单元格计算：待确认不计入已确认，暂无信息不代表不存在或不符合；
+              本页不提供综合评分或最优房源推荐。
+            </p>
           </section>
 
           <!-- 桌面矩阵 -->
@@ -533,31 +870,36 @@ watch(
         </template>
       </template>
 
-      <!-- F09 方案态（只读） -->
+      <!-- F09 方案态 -->
       <template v-else>
         <section class="rm-panel plan-head" aria-label="比较方案信息">
           <div>
             <h1 class="plan-title">{{ comparison.name }}</h1>
             <p class="plan-meta">所属计划：{{ plan.name }} · 参与房源 {{ comparison.property_ids.length }} 套</p>
           </div>
+          <div class="plan-actions">
+            <el-button size="small" @click="openAddProperty">加入房源</el-button>
+            <el-button size="small" @click="openDimensionEditor">编辑维度</el-button>
+            <el-button
+              size="small"
+              type="primary"
+              class="rm-brand-btn"
+              :loading="generating"
+              :disabled="comparison.property_ids.length < 2"
+              @click="generateSnapshot"
+            >
+              生成快照
+            </el-button>
+          </div>
         </section>
 
-        <el-alert
-          type="info"
-          :closable="false"
-          show-icon
-          title="M10 比较方案配置与生成暂缓"
-        >
-          <p class="deferred-note">
-            创建方案、增删房源、编辑维度与生成快照尚未接入正式后端；本页只展示预置方案的只读信息。
-            已有结果快照可直接查看，不提供新的匹配结论或“一键生成”。
-          </p>
-        </el-alert>
+        <p v-if="generateError !== null" class="field-error">{{ generateError }}</p>
+        <p v-if="propertyActionError !== null" class="field-error">{{ propertyActionError }}</p>
 
         <section class="rm-panel" aria-label="比较维度">
           <header class="section-head">
             <h2 class="section-title">比较维度（{{ sortedDimensions().length }}）</h2>
-            <span class="section-hint">只读</span>
+            <span class="section-hint">编辑时整体替换，不改变已有快照</span>
           </header>
           <EmptyState v-if="sortedDimensions().length === 0" title="暂无比较维度" compact />
           <ul v-else class="dimension-list">
@@ -575,7 +917,13 @@ watch(
           <header class="section-head">
             <h2 class="section-title">参与房源（{{ comparison.property_ids.length }}）</h2>
           </header>
-          <ul class="property-list">
+          <EmptyState
+            v-if="comparison.property_ids.length === 0"
+            title="暂无参与房源"
+            description="点击“加入房源”选择当前计划内的房源；至少两套才能生成快照。"
+            compact
+          />
+          <ul v-else class="property-list">
             <li v-for="id in comparison.property_ids" :key="id" class="property-item">
               <router-link class="property-link" :to="`/plans/${planId}/properties/${id}`">
                 {{ propertyName(id) }}
@@ -587,6 +935,16 @@ watch(
               <span v-if="propertyById(id)?.status === 'abandoned' || propertyById(id)?.status === 'signed'" class="property-note">
                 默认不进入新的比较
               </span>
+              <el-button
+                size="small"
+                text
+                type="danger"
+                :loading="removingPropertyId === id"
+                :disabled="removingPropertyId !== null"
+                @click="removeProperty(id)"
+              >
+                移除
+              </el-button>
             </li>
           </ul>
         </section>
@@ -599,7 +957,7 @@ watch(
           <EmptyState
             v-if="results.length === 0"
             title="暂无比较结果"
-            description="生成快照能力暂缓（M10）；当前没有可查看的预置结果。"
+            description="点击“生成快照”按当前维度与房源生成第一份结果。"
             compact
           />
           <ul v-else class="result-list">
@@ -617,6 +975,155 @@ watch(
         </section>
       </template>
     </template>
+
+    <!-- F08 编辑维度：整体替换（含排序） -->
+    <el-dialog
+      v-model="dimensionDialogOpen"
+      title="编辑比较维度"
+      :width="'min(94vw, 680px)'"
+      :top="'6vh'"
+    >
+      <div class="dimension-editor">
+        <p class="dialog-desc">
+          维度按顺序整体替换；已生成的快照不会被改写。维度只决定展示哪些信息项，不产生评分或推荐。
+        </p>
+        <EmptyState
+          v-if="dimensionDrafts.length === 0"
+          title="暂无维度"
+          description="添加至少一个维度后才能生成有意义的比较快照。"
+          compact
+        />
+        <ul v-else class="dimension-edit-list">
+          <li
+            v-for="(dimension, index) in dimensionDrafts"
+            :key="`${index}-${dimension.sort_order}`"
+            class="dimension-edit-item"
+          >
+            <div class="dimension-edit-row">
+              <span class="dimension-order">{{ index + 1 }}</span>
+              <el-input
+                v-model="dimension.name"
+                size="small"
+                maxlength="40"
+                placeholder="维度名称，例如租金"
+                class="dimension-name-input"
+              />
+              <el-select v-model="dimension.source" size="small" class="dimension-source">
+                <el-option label="系统默认" value="default" />
+                <el-option label="用户自定义" value="custom" />
+              </el-select>
+              <el-button
+                size="small"
+                text
+                :disabled="index === 0"
+                @click="moveDimensionRow(index, -1)"
+              >
+                上移
+              </el-button>
+              <el-button
+                size="small"
+                text
+                :disabled="index === dimensionDrafts.length - 1"
+                @click="moveDimensionRow(index, 1)"
+              >
+                下移
+              </el-button>
+              <el-button size="small" text type="danger" @click="removeDimensionRow(index)">
+                删除
+              </el-button>
+            </div>
+            <div class="dimension-edit-row secondary">
+              <el-input
+                v-model="dimension.item_code"
+                size="small"
+                maxlength="32"
+                placeholder="item_code（可选，用于匹配信息项）"
+                class="dimension-code-input"
+              />
+              <el-input
+                v-model="dimension.note"
+                size="small"
+                maxlength="80"
+                placeholder="说明（可选）"
+                class="dimension-note-input"
+              />
+            </div>
+          </li>
+        </ul>
+        <div class="dimension-add">
+          <el-button size="small" @click="addDimensionRow">添加维度</el-button>
+        </div>
+        <p v-if="dimensionError !== null" class="field-error">{{ dimensionError }}</p>
+      </div>
+      <template #footer>
+        <el-button :disabled="dimensionSaving" @click="dimensionDialogOpen = false">取消</el-button>
+        <el-button
+          type="primary"
+          class="rm-brand-btn"
+          :loading="dimensionSaving"
+          @click="saveDimensions"
+        >
+          保存维度
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- F08 加入房源 -->
+    <el-dialog
+      v-model="addPropertyDialogOpen"
+      title="加入参与房源"
+      :width="'min(92vw, 520px)'"
+      :top="'8vh'"
+    >
+      <div class="add-property">
+        <p class="dialog-desc">只列出当前计划内、尚未加入本方案的房源。</p>
+        <p v-if="addPropertyLoading" class="state-loading">正在加载计划房源…</p>
+        <el-alert
+          v-else-if="addPropertyError !== null"
+          type="error"
+          :title="addPropertyError"
+          show-icon
+          :closable="false"
+        />
+        <EmptyState
+          v-else-if="addableProperties().length === 0"
+          title="没有可加入的房源"
+          description="当前计划的房源都已在本方案中，或计划内暂无房源。"
+          compact
+        />
+        <el-select
+          v-else
+          v-model="addPropertyId"
+          class="full-select"
+          filterable
+          placeholder="选择要加入的房源"
+        >
+          <el-option
+            v-for="property in addableProperties()"
+            :key="property.id"
+            :label="property.name"
+            :value="property.id"
+          >
+            <span>{{ property.name }}</span>
+            <span class="option-desc">{{ PROPERTY_STATUS_TEXT[property.status] }}</span>
+          </el-option>
+        </el-select>
+      </div>
+      <template #footer>
+        <el-button :disabled="addPropertySaving" @click="addPropertyDialogOpen = false">
+          取消
+        </el-button>
+        <el-button
+          type="primary"
+          class="rm-brand-btn"
+          :loading="addPropertySaving"
+          :disabled="addPropertyId === ''"
+          @click="addProperty"
+        >
+          加入
+        </el-button>
+      </template>
+    </el-dialog>
 
     <ItemSourceDrawer
       :item="sourceItem"
@@ -686,6 +1193,14 @@ watch(
   margin-top: 12px;
   font-size: 13px;
   color: #374151;
+}
+
+.result-count-note {
+  width: 100%;
+  margin: 0;
+  font-size: 11px;
+  color: #6b7280;
+  line-height: 1.6;
 }
 
 .comparison-table-wrap {
@@ -781,6 +1296,93 @@ watch(
   margin: 4px 0 0;
   font-size: 12px;
   line-height: 1.6;
+}
+
+.plan-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.field-error {
+  margin: 0;
+  font-size: 12px;
+  color: #b91c1c;
+}
+
+.dialog-desc {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.6;
+}
+
+.dimension-editor,
+.add-property {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dimension-edit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dimension-edit-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  background: #fafafa;
+}
+
+.dimension-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dimension-edit-row.secondary {
+  padding-left: 24px;
+}
+
+.dimension-name-input {
+  flex: 1;
+  min-width: 140px;
+}
+
+.dimension-source {
+  width: 110px;
+}
+
+.dimension-code-input,
+.dimension-note-input {
+  flex: 1;
+  min-width: 140px;
+}
+
+.dimension-add {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.full-select {
+  width: 100%;
+}
+
+.option-desc {
+  margin-left: 8px;
+  font-size: 11px;
+  color: #9ca3af;
 }
 
 .section-head {

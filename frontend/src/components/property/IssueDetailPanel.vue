@@ -38,6 +38,7 @@ import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
 import ItemSourceDrawer from "./ItemSourceDrawer.vue"
 import MaterialDetailDrawer from "./MaterialDetailDrawer.vue"
+import IssueLinkDialog from "./IssueLinkDialog.vue"
 import type {
   Issue,
   IssueLink,
@@ -65,6 +66,7 @@ const logDraft = ref("")
 const logError = ref<string | null>(null)
 const logSubmitting = ref(false)
 const evidenceBusyKey = ref<string | null>(null)
+const linkDialogOpen = ref(false)
 
 const itemEvidence = ref<ItemDetail | null>(null)
 const materialEvidence = ref<Material | null>(null)
@@ -298,6 +300,13 @@ async function openEvidence(link: IssueLink, index: number): Promise<void> {
   }
 }
 
+async function onEvidenceLinked(): Promise<void> {
+  await loadIssue(true)
+  if (issue.value !== null) {
+    emit("updated", issue.value)
+  }
+}
+
 watch(
   () => [props.issueId, props.pid],
   () => {
@@ -306,6 +315,7 @@ watch(
     actionError.value = null
     logDraft.value = ""
     logError.value = null
+    linkDialogOpen.value = false
     itemEvidence.value = null
     materialEvidence.value = null
     void loadIssue()
@@ -389,9 +399,13 @@ watch(
       <section class="detail-section" aria-label="问题依据">
         <div class="section-head">
           <h5 class="section-title">依据（{{ links.length }}）</h5>
+          <el-button size="small" type="primary" plain @click="linkDialogOpen = true">
+            新增依据
+          </el-button>
         </div>
         <p class="section-desc">
-          依据可能来自信息项、材料、看房记录、提取条目或核对项；这里只展示已保存的关联，不修改来源。
+          依据可能来自信息项、材料、看房记录、提取条目或核对项；新增时只关联真实来源，
+          不修改来源本身，也不自动将候选内容当作已确认事实。
         </p>
         <EmptyState
           v-if="links.length === 0"
@@ -480,6 +494,15 @@ watch(
       @close="itemEvidence = null"
     />
     <MaterialDetailDrawer :material="materialEvidence" @close="materialEvidence = null" />
+
+    <IssueLinkDialog
+      :open="linkDialogOpen"
+      :issue-id="issueId"
+      :pid="pid"
+      :existing-links="links"
+      @close="linkDialogOpen = false"
+      @linked="onEvidenceLinked"
+    />
   </section>
 </template>
 

@@ -8,7 +8,8 @@
  *   - archive    写入档案：直接创建已确认信息项，不经过 F13 待确认区；
  *   - create_issue 转为问题：新建问题并以该条目为依据；
  *   - keep       仅保留：保留候选、不进入档案，明确其未确认性质。
- * 不提供 link_issue / ignore；历史轮次处置不在本页（B12）。
+ * 不提供 link_issue / ignore。历史轮次只读：仍可查看候选，但不能整理观察或执行
+ * 三种处置；历史处置结果不可修改（B-05-2）。
  * 三种处置都不删除原始看房观察，也不把处置结果伪装成观察原文。
  */
 import { computed, onBeforeUnmount, ref, watch } from "vue"
@@ -27,7 +28,14 @@ import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
 import type { Claim, ClaimDisposeAction, Job, Viewing } from "../../types/api"
 
-const props = defineProps<{ viewing: Viewing | null }>()
+const props = withDefaults(
+  defineProps<{
+    viewing: Viewing | null
+    /** 历史轮次只读：允许查看候选，不允许整理或处置 */
+    readOnly?: boolean
+  }>(),
+  { readOnly: false },
+)
 
 const claims = ref<Claim[]>([])
 const loading = ref(false)
@@ -160,6 +168,10 @@ async function pollOrganizeJob(jobId: string, viewingId: string, token: number):
 async function organizeObservations(): Promise<void> {
   const viewing = props.viewing
   if (viewing === null || organizing.value) {
+    return
+  }
+  if (props.readOnly) {
+    organizeError.value = "历史轮次只读，不能整理观察；请开始新的看房记录。"
     return
   }
   if ((viewing.observations ?? []).length === 0) {
@@ -335,6 +347,10 @@ async function requestDispose(claim: Claim, action: ClaimDisposeAction): Promise
   if (!isPending(claim) || isInteractionLocked() || !F21_DISPOSE_ACTIONS.includes(action)) {
     return
   }
+  if (props.readOnly) {
+    actionError.value = "历史轮次只读，不能执行写入档案、转为问题或仅保留。"
+    return
+  }
   const confirmed = await confirmAction({
     title: disposeTitle(action),
     message: disposeMessage(action),
@@ -387,8 +403,13 @@ onBeforeUnmount(() => {
       <div>
         <h4 class="section-title">观察整理与候选条目</h4>
         <p class="section-desc">
-          整理只把观察转成待处置候选；候选不是档案事实。当前轮可写入档案、转为问题或仅保留，
-          三种处置都不删除原始观察。
+          <template v-if="props.readOnly">
+            历史轮次只读：可查看候选条目，但不能整理观察或执行处置；历史处置结果不可修改。
+          </template>
+          <template v-else>
+            整理只把观察转成待处置候选；候选不是档案事实。当前轮可写入档案、转为问题或仅保留，
+            三种处置都不删除原始观察。
+          </template>
         </p>
       </div>
       <div class="section-actions">
@@ -399,7 +420,11 @@ onBeforeUnmount(() => {
           type="primary"
           class="rm-brand-btn"
           :loading="organizing"
-          :disabled="props.viewing === null || (props.viewing.observations ?? []).length === 0"
+          :disabled="
+            props.readOnly ||
+            props.viewing === null ||
+            (props.viewing.observations ?? []).length === 0
+          "
           @click="organizeObservations"
         >
           整理观察
@@ -407,8 +432,24 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <el-alert
+      v-if="props.readOnly"
+      type="info"
+      title="历史轮次只读"
+      show-icon
+      :closable="false"
+    >
+      <p class="readonly-note">
+        可查看观察、图片材料与候选条目；不能写入档案、转为问题或仅保留。如需重新核实，
+        请开始新的看房记录或补充新的材料。
+      </p>
+    </el-alert>
+
     <p v-if="organizeMessage !== null" class="organize-status">{{ organizeMessage }}</p>
-    <p v-if="!loading && error === null && unorganizedCount > 0" class="organize-status">
+    <p
+      v-if="!props.readOnly && !loading && error === null && unorganizedCount > 0"
+      class="organize-status"
+    >
       还有 {{ unorganizedCount }} 条观察未整理；点击“整理观察”生成候选。
     </p>
     <el-alert
@@ -478,7 +519,7 @@ onBeforeUnmount(() => {
           问题依据：<code>{{ claim.resulting_issue_id }}</code>
         </p>
 
-        <div v-if="isPending(claim)" class="claim-actions">
+        <div v-if="isPending(claim) && !props.readOnly" class="claim-actions">
           <el-button
             size="small"
             type="primary"
@@ -512,7 +553,11 @@ onBeforeUnmount(() => {
 
     <el-alert
       type="info"
-      title="当前轮只提供写入档案、转为问题、仅保留三种处置；不提供关联已有问题与忽略。写入档案直接成为已确认信息项，不经过待确认区。"
+      :title="
+        props.readOnly
+          ? '历史轮次只读：候选仅用于查看，不能处置；历史处置结果不可修改。'
+          : '当前轮只提供写入档案、转为问题、仅保留三种处置；不提供关联已有问题与忽略。写入档案直接成为已确认信息项，不经过待确认区。'
+      "
       show-icon
       :closable="false"
     />
@@ -566,6 +611,12 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 12px;
   color: #4b5563;
+}
+
+.readonly-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .section-loading {

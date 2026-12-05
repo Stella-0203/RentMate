@@ -31,7 +31,7 @@ export function candidateConfirmBlockReason(
   hasProvidedValue = false,
 ): string | null {
   if (item.source_status === "unavailable") {
-    return "该候选的来源已全部失效，候选值已按删除规则清除，不能确认。"
+    return "该候选的来源已删除或全部失效，候选值已按删除规则清除，不能确认。"
   }
   if (!hasProvidedValue && !itemHasCandidateValue(item)) {
     return "候选值为空，不能直接确认；请使用“修改后确认”填写值。"

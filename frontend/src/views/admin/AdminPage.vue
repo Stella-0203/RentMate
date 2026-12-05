@@ -8,9 +8,9 @@
  *     不影响非演示数据；
  *   - A05 GET /admin/jobs：只看任务元数据，失败不表示档案已被改写，不在此重试。
  *
- * 当前外部状态（2026-12-02 计划 §5）：M12 后台模块未实现，管理员演示账号待确认。
- * 本页按正式权限守卫（requiresAdmin）挂载；Mock 未提供管理员账号，普通用户会被
- * 重定向。A03/A04 的重置写接口未接入，页面不提供可执行按钮，避免伪造“已重置”。
+ * 当前状态（2026-12-05）：A03/A04 已接入正式契约 POST /admin/demo/reset（确认弹窗 +
+ * 服务端结果反馈）。Mock 未提供管理员账号，普通用户仍会被 requiresAdmin 守卫重定向，
+ * 因此本页只保证管理员可用路径的代码完整，不绕过权限做演示。
  */
 import { computed, onMounted, ref } from "vue"
 import { useRouter } from "vue-router"
@@ -21,6 +21,7 @@ import { useAuthStore } from "../../stores/auth"
 import EmptyState from "../../components/EmptyState.vue"
 import ErrorState from "../../components/ErrorState.vue"
 import StatusBadge from "../../components/StatusBadge.vue"
+import DemoResetDialog from "./DemoResetDialog.vue"
 import { JOB_STATUS_TEXT, JOB_TASK_TYPE_TEXT } from "../../types/enums"
 import type { AdminOverview, Job, JobStatus } from "../../types/api"
 
@@ -46,6 +47,7 @@ const jobsLoading = ref(false)
 const jobsError = ref<string | null>(null)
 const jobsLoaded = ref(false)
 const loggingOut = ref(false)
+const demoResetOpen = ref(false)
 
 const displayName = computed(() => {
   const name = auth.user?.display_name.trim() ?? ""
@@ -134,6 +136,14 @@ async function loadJobs(): Promise<void> {
 function selectTab(tab: AdminTab): void {
   activeTab.value = tab
   if (tab === "jobs" && !jobsLoaded.value && !jobsLoading.value) {
+    void loadJobs()
+  }
+}
+
+/** 演示数据重置成功后刷新后台聚合计数与任务监控 */
+function onDemoReset(): void {
+  void loadOverview()
+  if (jobsLoaded.value) {
     void loadJobs()
   }
 }
@@ -241,25 +251,17 @@ onMounted(() => {
             <h2 class="section-title">演示数据重置</h2>
             <p class="section-desc">把虚构演示数据恢复到可演示状态；不影响非演示数据。</p>
           </div>
+          <el-button type="danger" plain @click="demoResetOpen = true">重置演示数据</el-button>
         </header>
 
-        <el-alert type="info" :closable="false" show-icon title="M12 演示重置后端暂缓">
-          <p class="deferred-note">
-            重置接口 POST /admin/demo/reset 尚未接入正式后端，管理员演示账号也待确认。
-            本页不提供可执行的重置按钮，避免把未发生的重置误认为已完成。
-          </p>
-        </el-alert>
-
         <section class="demo-scope" aria-label="重置范围说明">
-          <h3 class="sub-title">正式重置范围（仅说明）</h3>
+          <h3 class="sub-title">正式重置范围</h3>
           <ul class="scope-list">
             <li>只重置带 is_demo 标记的演示计划及其演示数据。</li>
             <li>真实计划、房源、材料、档案与问题不受影响。</li>
-            <li>确认动作应说明“不影响非演示数据”，并再次确认后才执行。</li>
+            <li>点击“重置演示数据”后需要在确认弹窗中勾选确认，服务端返回成功后才算完成。</li>
+            <li>重置结果与涉及计划数来自 POST /admin/demo/reset 的正式响应，不使用前端本地清空冒充成功。</li>
           </ul>
-          <p class="section-note">
-            可执行确认弹窗（A04）待 M12 接口与管理员账号确认后接入；当前不伪造成功反馈。
-          </p>
         </section>
       </section>
 
@@ -310,6 +312,12 @@ onMounted(() => {
         <p class="section-note">任务失败不表示档案已被改写；本页不提供重试或打开用户材料的入口。</p>
       </section>
     </main>
+
+    <DemoResetDialog
+      :open="demoResetOpen"
+      @close="demoResetOpen = false"
+      @reset="onDemoReset"
+    />
   </div>
 </template>
 

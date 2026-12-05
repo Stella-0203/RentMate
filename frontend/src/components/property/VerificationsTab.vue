@@ -1,15 +1,14 @@
 <script setup lang="ts">
 /**
- * F24 核对任务与发起 / F25 十项核对（房源工作台「核对」页签）
+ * F24 核对任务与发起 / F25 十项核对（房源工作台「核对」页签）+ F07 创建与逐项处置
  *
  * 正式定义：
- *   - F24：GET /properties/{pid}/verifications；合同材料作为 Material 关联任务；
+ *   - F24：GET/POST /properties/{pid}/verifications；合同材料作为 Material 关联任务；
  *   - F25：GET /verifications/{vid}、GET /verification-items/{viid}，
  *     逐项查看合同摘录、档案值和有资格条目；处置不改档案，不给法律结论。
  *
- * 外部状态（M08 暂缓）：发起核对、上传/指定合同、逐项处置（接受/修改/忽略/手填）
- * 均未接入正式后端。本页只读展示已有任务与十项，不伪造处置成功、不推断任务完成，
- * 不展示“签约安全/合同有效”等结论。
+ * F07：发起核对使用 JSON material_id 分支；逐项处置由 VerificationItemDrawer 提交
+ * POST /verification-items/{viid}/disposition。固定十项，不扩展核对项。
  */
 import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
@@ -32,6 +31,7 @@ import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
 import MaterialDetailDrawer from "./MaterialDetailDrawer.vue"
 import MaterialStatusBadge from "./MaterialStatusBadge.vue"
+import VerificationCreateDialog from "./VerificationCreateDialog.vue"
 import VerificationItemDrawer from "./VerificationItemDrawer.vue"
 import type {
   Material,
@@ -61,6 +61,8 @@ const materialError = ref<string | null>(null)
 const materialDrawer = ref<Material | null>(null)
 
 const itemId = ref<string | null>(null)
+const createOpen = ref(false)
+const createdJobId = ref<string | null>(null)
 
 let tasksSeq = 0
 let taskSeq = 0
@@ -217,6 +219,26 @@ function itemEvidenceCount(item: VerificationItem): number {
   return item.evidence.length
 }
 
+async function onVerificationCreated(verificationId: string, jobId: string): Promise<void> {
+  createOpen.value = false
+  createdJobId.value = jobId
+  await loadTasks(true)
+  await selectTask(verificationId)
+}
+
+/** 处置成功后同步任务内单项，避免整页重载丢失展开状态 */
+function onItemUpdated(updated: VerificationItem): void {
+  if (task.value === null) {
+    return
+  }
+  task.value = {
+    ...task.value,
+    items: task.value.items.map((candidate) =>
+      candidate.id === updated.id ? { ...updated } : candidate,
+    ),
+  }
+}
+
 watch(
   () => props.pid,
   () => {
@@ -232,6 +254,8 @@ watch(
     materialError.value = null
     itemId.value = null
     materialDrawer.value = null
+    createOpen.value = false
+    createdJobId.value = null
     void loadTasks()
   },
   { immediate: true },
@@ -270,15 +294,17 @@ onBeforeUnmount(() => {
         <el-button size="small" :loading="refreshing" :disabled="loading" @click="loadTasks(true)">
           刷新
         </el-button>
+        <el-button
+          size="small"
+          type="primary"
+          class="rm-brand-btn"
+          :disabled="loading"
+          @click="createOpen = true"
+        >
+          发起核对
+        </el-button>
       </div>
     </header>
-
-    <el-alert type="info" :closable="false" show-icon title="M08 合同核对后端暂缓">
-      <p class="deferred-note">
-        发起核对、上传/指定合同、逐项处置（接受/修改/忽略/手填摘录）尚未接入正式后端。
-        本页只读展示已有核对任务；不伪造处置结果，也不提供“合同有效/签约安全”判断。
-      </p>
-    </el-alert>
 
     <p v-if="loading" class="state-loading">正在加载核对任务…</p>
 
@@ -293,7 +319,7 @@ onBeforeUnmount(() => {
       <EmptyState
         v-if="tasks.length === 0"
         title="暂无核对任务"
-        description="M08 发起核对与合同材料关联未接入；当前没有可展示的核对任务。"
+        description="可点击“发起核对”，从当前房源已有材料中选择合同材料，生成固定十项核对。"
         compact
       />
 
@@ -343,7 +369,7 @@ onBeforeUnmount(() => {
                   任务 {{ shortId(task.id) }} · 共 {{ taskItemCount }} 项
                 </p>
               </div>
-              <span class="detail-readonly">只读</span>
+              <span class="detail-readonly">逐项可处置</span>
             </header>
 
             <section class="material-card" aria-label="合同材料">
@@ -408,23 +434,27 @@ onBeforeUnmount(() => {
               </li>
             </ul>
 
-            <el-alert
-              type="info"
-              :closable="false"
-              show-icon
-              title="十项处置暂缓（M08）"
-            >
-              <p class="deferred-note">
-                接受、修改、忽略、手填摘录尚未接入；已显示的处置状态来自任务数据，不代表本页执行过处置。
-              </p>
-            </el-alert>
+            <p class="section-note">
+              处置状态与备注来自核对任务；接受、修改、忽略、手填摘录只记录你的判断，
+              不修改档案，也不构成合同效力或签约安全结论。{{ createdJobId !== null ? " 本次核对任务已受理，任务详情可在“任务”入口查询。" : "" }}
+            </p>
           </template>
         </section>
       </div>
     </template>
 
-    <VerificationItemDrawer :item-id="itemId" @close="itemId = null" />
+    <VerificationItemDrawer
+      :item-id="itemId"
+      @close="itemId = null"
+      @updated="onItemUpdated"
+    />
     <MaterialDetailDrawer :material="materialDrawer" @close="materialDrawer = null" />
+    <VerificationCreateDialog
+      :open="createOpen"
+      :pid="pid"
+      @close="createOpen = false"
+      @created="onVerificationCreated"
+    />
   </div>
 </template>
 
@@ -464,6 +494,13 @@ onBeforeUnmount(() => {
 .deferred-note {
   margin: 4px 0 0;
   font-size: 12px;
+  line-height: 1.6;
+}
+
+.section-note {
+  margin: 0;
+  font-size: 12px;
+  color: #6b7280;
   line-height: 1.6;
 }
 

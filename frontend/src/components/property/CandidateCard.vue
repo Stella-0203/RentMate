@@ -6,7 +6,9 @@
  *   - 只处理 confirm_status=pending 的信息项；
  *   - 确认/修改后确认/排除均交给父组件调用契约接口，本组件不直接请求；
  *   - 原始来源摘录通过 GET /items/{iid} 的 assertions 展示，用户修改值不覆盖摘录；
- *   - Boolean 候选确认字段未在 confirm 契约中定义，本批只展示，不提供提交。
+ *   - Boolean 候选可按原值确认（confirm 省略 value 时使用候选值，无需 value_bool）；
+ *   - Boolean 的“修改后确认”需 confirm 请求体提供 value_bool，当前契约未开放，
+ *     因此只开放原值确认，修改入口保持禁用（C 类接口缺口）。
  */
 import { computed, ref } from "vue"
 import EntryCard from "../EntryCard.vue"
@@ -117,7 +119,7 @@ function submitEdit(): void {
 }
 
 function confirmOriginal(): void {
-  if (props.busy || isBoolean.value || confirmBlockReason.value !== null) {
+  if (props.busy || confirmBlockReason.value !== null) {
     return
   }
   emit("confirm", {})
@@ -161,7 +163,7 @@ function excludeItem(): void {
         type="primary"
         class="rm-brand-btn"
         :loading="props.busy"
-        :disabled="isBoolean || confirmBlockReason !== null"
+        :disabled="confirmBlockReason !== null"
         @click="confirmOriginal"
       >
         确认
@@ -199,11 +201,16 @@ function excludeItem(): void {
     </p>
 
     <p v-if="isBoolean" class="boolean-hint">
-      该候选为 Boolean 类型。确认请求体未定义 <code>value_bool</code>，本批不提供确认或修改后确认。
+      该候选为 Boolean 类型，可按原值确认“是 / 否”。修改 Boolean 值需要 confirm 请求体提供
+      <code>value_bool</code>，当前契约未开放，因此“修改后确认”暂不可用。
+    </p>
+    <p v-if="isBoolean && valueMissing" class="block-hint block-hint-warning">
+      没有明确的是 / 否候选值，不能按原值确认。
     </p>
 
     <p v-if="sourceInvalid" class="block-hint block-hint-danger">
-      {{ confirmBlockReason }}该信息项仍保留在原分区，但不能再确认为有效档案。
+      原始来源已删除，候选值已清除；该信息项仍保留在待确认区，可查看依据或排除，但不能确认。
+      如需恢复处理，请重新上传有效材料或手动录入新的信息项。
     </p>
     <p v-else-if="valueMissing && !isBoolean" class="block-hint block-hint-warning">
       {{ confirmBlockReason }}

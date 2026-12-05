@@ -1,18 +1,22 @@
 <script setup lang="ts">
 /**
- * F17 材料关联弹窗
+ * F17 材料关联弹窗 + F02 解除引用
  *
  * 当前引用：GET /materials/{mid}/impact（契约唯一暴露 links 的接口；无独立 GET links）。
  * 建立引用：POST /materials/{mid}/links（property 已由上传自动关联，不在本弹窗重复调用）。
- * 不提供解除引用按钮（本期方案）。
+ * 解除引用：DELETE /materials/{mid}/links/{target_type}/{target_id}（MAT-10）。
+ *   - 解除只断开引用，不删除材料、不删除目标对象；与墓碑删除严格区分；
+ *   - 房源引用由上传自动建立，解除后该材料不再出现在本房源材料列表，需谨慎确认。
  *
- * 删除材料能否重新关联仍待业务确认：本弹窗不增加禁止性守卫，
- * 对已删除材料给出提示，实际结果以接口响应为准。
+ * 墓碑材料不能重新建立引用（B-02）：本弹窗对已删除材料只展示提示并关闭关联表单；
+ * Mock 同步以 409 拒绝，避免旧材料墓碑重新成为有效来源。
+ * 历史看房轮次只读（B-05-2）：可关联目标只列出当前轮，历史轮不出现在选项中。
  */
-import { computed, reactive, ref, watch } from "vue"
+import { computed, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
 import { describeApiError, isConflictError, isNotFoundError, isValidationError } from "../../utils/errors"
+import { confirmAction } from "../../utils/confirm"
 import { MATERIAL_LINK_TARGET_TYPE_TEXT, ISSUE_STATUS_TEXT } from "../../types/enums"
 import StatusBadge from "../StatusBadge.vue"
 import type {
@@ -60,6 +64,8 @@ const optionsError = ref<string | null>(null)
 
 const adding = ref(false)
 const addError = ref<string | null>(null)
+const unlinkingKey = ref<string | null>(null)
+const unlinkError = ref<string | null>(null)
 
 const optionCache = new Map<MaterialLinkTargetType, LinkTargetOption[]>()
 
@@ -80,12 +86,94 @@ function snippet(text: string, length = 24): string {
   return trimmed.length > length ? `${trimmed.slice(0, length)}…` : trimmed
 }
 
+/** 当前轮 = 最新一次看房；时间相同或无法解析时，以数组中更晚创建的一条为准 */
+function latestViewing(list: Viewing[]): Viewing | null {
+  let latest: Viewing | null = null
+  let latestTime = Number.NEGATIVE_INFINITY
+  for (const viewing of list) {
+    const time = Date.parse(viewing.viewed_at)
+    if (latest === null || (Number.isFinite(time) && time >= latestTime)) {
+      latest = viewing
+      latestTime = Number.isFinite(time) ? time : latestTime
+    }
+  }
+  return latest
+}
+
 function linkLabel(link: MaterialLink): string {
   const label = link.label?.trim() ?? ""
   if (label !== "") {
     return label
   }
   return `${MATERIAL_LINK_TARGET_TYPE_TEXT[link.target_type]} #${link.target_id.slice(0, 8)}`
+}
+
+function linkKey(link: MaterialLink): string {
+  return `${link.target_type}:${link.target_id}`
+}
+
+function unlinkImpactText(link: MaterialLink): string {
+  const target = MATERIAL_LINK_TARGET_TYPE_TEXT[link.target_type]
+  if (link.target_type === "property") {
+    return (
+      `将解除本材料与房源「${linkLabel(link)}」的引用。解除后该材料不再出现在本房源材料列表，` +
+      "但材料本身不会被删除。当前契约没有按计划查询未关联材料的能力，解除后无法在本页自动找回该材料；" +
+      "如需继续使用，只能从其他仍引用该材料的入口打开，或重新上传文件。"
+    )
+  }
+  return (
+    `将解除本材料与${target}「${linkLabel(link)}」的引用。` +
+    `材料本身和${target}都不会被删除。`
+  )
+}
+
+/** 解除引用：只断开 material_link，不删除材料、不清档案值、不碰墓碑 */
+async function unlinkLink(link: MaterialLink): Promise<void> {
+  const material = props.material
+  if (
+    material === null ||
+    material.is_deleted ||
+    unlinkingKey.value !== null ||
+    adding.value
+  ) {
+    return
+  }
+  const confirmed = await confirmAction({
+    title: "解除材料引用",
+    message:
+      `${unlinkImpactText(link)}\n\n` +
+      "解除引用不是删除材料，也不会清除已确认的档案值；如需彻底移除材料，请使用材料删除入口。",
+    confirmText: "解除引用",
+    cancelText: "取消",
+  })
+  if (!confirmed) {
+    return
+  }
+  const key = linkKey(link)
+  unlinkingKey.value = key
+  unlinkError.value = null
+  try {
+    const response = await apiRequest<null>({
+      method: "DELETE",
+      path: `/materials/${material.id}/links/${link.target_type}/${link.target_id}`,
+    })
+    if (response.status !== 204) {
+      unlinkError.value = "解除引用响应异常，请刷新后确认。"
+      return
+    }
+    ElMessage.success("已解除材料引用（材料本身未删除）")
+    await loadImpact()
+    emit("changed")
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      ElMessage.warning("该引用已不存在，已刷新当前引用")
+      await loadImpact()
+    } else {
+      unlinkError.value = describeApiError(error)
+    }
+  } finally {
+    unlinkingKey.value = null
+  }
 }
 
 function resetState(): void {
@@ -99,6 +187,8 @@ function resetState(): void {
   optionsLoading.value = false
   addError.value = null
   adding.value = false
+  unlinkingKey.value = null
+  unlinkError.value = null
   optionCache.clear()
 }
 
@@ -159,24 +249,25 @@ async function fetchTargetOptions(type: MaterialLinkTargetType): Promise<LinkTar
     if (response.body === null) {
       throw new Error("看房列表响应为空，请重试")
     }
+    const current = latestViewing(response.body.items)
+    if (current === null) {
+      return []
+    }
+    // 历史轮次只读：只允许把材料关联到当前轮，历史轮不出现在可选目标中。
     if (type === "viewing_record") {
-      return response.body.items.map((viewing) => ({
-        id: viewing.id,
-        label: `看房 ${formatDateTime(viewing.viewed_at)}`,
-        description: viewing.remark?.trim() ?? "",
-      }))
+      return [
+        {
+          id: current.id,
+          label: `看房 ${formatDateTime(current.viewed_at)}`,
+          description: current.remark?.trim() ?? "",
+        },
+      ]
     }
-    const observations: LinkTargetOption[] = []
-    for (const viewing of response.body.items) {
-      for (const observation of viewing.observations ?? []) {
-        observations.push({
-          id: observation.id,
-          label: snippet(observation.content),
-          description: `看房 ${formatDateTime(viewing.viewed_at)}`,
-        })
-      }
-    }
-    return observations
+    return (current.observations ?? []).map((observation) => ({
+      id: observation.id,
+      label: snippet(observation.content),
+      description: `看房 ${formatDateTime(current.viewed_at)}`,
+    }))
   }
 
   if (type === "verification_task") {
@@ -252,6 +343,7 @@ async function addLink(): Promise<void> {
   const material = props.material
   if (
     material === null ||
+    material.is_deleted ||
     targetType.value === "" ||
     targetId.value === "" ||
     adding.value ||
@@ -324,13 +416,22 @@ watch(
       <el-alert
         v-if="isDeleted"
         type="warning"
-        title="该材料已删除；正式契约未明确禁止重新关联，提交结果以接口为准。"
+        title="该材料已删除，不能重新建立引用。"
         show-icon
         :closable="false"
-      />
+      >
+        <p class="deleted-hint">
+          旧材料只保留墓碑记录，不能恢复为有效来源。如需重新提供，请重新上传同一文件；
+          上传会创建新的材料记录，新材料的信息重新进入候选确认流程。
+        </p>
+      </el-alert>
 
       <section class="link-section" aria-label="当前引用">
         <h4 class="section-title">当前引用</h4>
+        <p class="section-desc">
+          解除引用只断开材料与目标的关联，不删除材料，也不清除已确认档案值；
+          与“删除材料（墓碑）”不是同一操作。
+        </p>
         <p v-if="impactLoading" class="section-loading">正在读取当前引用…</p>
         <el-alert
           v-else-if="impactError !== null"
@@ -348,12 +449,23 @@ watch(
               <StatusBadge :text="MATERIAL_LINK_TARGET_TYPE_TEXT[link.target_type]" />
               <span class="link-label">{{ linkLabel(link) }}</span>
               <StatusBadge v-if="link.target_type === 'property'" text="上传自动关联" tone="brand" />
+              <el-button
+                size="small"
+                text
+                type="danger"
+                :loading="unlinkingKey === linkKey(link)"
+                :disabled="unlinkingKey !== null || isDeleted"
+                @click="unlinkLink(link)"
+              >
+                解除引用
+              </el-button>
             </li>
           </ul>
+          <p v-if="unlinkError !== null" class="field-error">{{ unlinkError }}</p>
         </template>
       </section>
 
-      <section class="link-section" aria-label="建立关联">
+      <section v-if="!isDeleted" class="link-section" aria-label="建立关联">
         <h4 class="section-title">建立关联</h4>
         <p class="section-desc">
           房源关联由上传自动建立，无需重复提交；可显式关联到沟通、看房、核对任务或问题。
@@ -469,6 +581,12 @@ watch(
   margin: 6px 0 0;
   font-size: 12px;
   color: #6b7280;
+}
+
+.deleted-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .link-list {

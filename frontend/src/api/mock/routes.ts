@@ -34,6 +34,7 @@ import type {
   Communication,
   CommunicationChannel,
   CommunicationVersion,
+  ComparisonDimension,
   ComparisonPlan,
   Difference,
   ErrorCode,
@@ -58,7 +59,10 @@ import type {
   RequirementImportance,
   RequirementKind,
   Result,
+  ResultCell,
   User,
+  VerificationItem,
+  VerificationItemCode,
   VerificationTask,
   Viewing,
   ViewingObservation,
@@ -81,6 +85,7 @@ import {
   hasMockMaterialLink,
   mockClaims,
   mockCommunications,
+  mockComparisonPlans,
   mockComparisonResults,
   mockDifferences,
   mockIssues,
@@ -95,6 +100,7 @@ import {
   popMockItemPreviousStatus,
   removeMockMaterialLink,
   deleteMockMaterial,
+  resetMockDemoData,
   setMockItemPreviousStatus,
   setMockMaterialContent,
 } from "./db"
@@ -157,6 +163,15 @@ let mockRequestIdCounter = 0
 
 /** 看房整理幂等键 → job_id（页面刷新后随模块重置） */
 const mockOrganizeJobs = new Map<string, string>()
+
+/** 材料重新提取幂等键 → job_id（键含材料 id，避免不同材料互相重放） */
+const mockExtractJobs = new Map<string, string>()
+
+/** 合同核对创建幂等键 → {verification_id, job_id} */
+const mockVerificationCreates = new Map<string, { verification_id: string; job_id: string }>()
+
+/** 比较快照生成幂等键 → result_id */
+const mockComparisonGenerates = new Map<string, string>()
 
 class MockHttpError extends Error {
   readonly status: number
@@ -405,6 +420,47 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 /** 当前时间按契约输出格式生成（§1.2 输出 +08:00；Mock 简化按东八区） */
 function nowIso(): string {
   return new Date(Date.now() + 8 * 3_600_000).toISOString().replace("Z", "+08:00")
+}
+
+/* ---------------------------------------------------------------------------
+ * 开发专用管理员测试身份（F09 验收）
+ *
+ * 仅 import.meta.env.DEV 且显式配置 VITE_DEV_ADMIN_EMAIL / VITE_DEV_ADMIN_PASSWORD 时生效；
+ * 生产构建中 DEV 为 false，且未配置变量时不会创建管理员会话。凭据不写入源码，
+ * 不修改共享 fixtures，也不提升普通用户角色。
+ *
+ * 本地验收示例（Git Bash）：
+ *   VITE_DEV_ADMIN_EMAIL=admin@example.com \
+ *   VITE_DEV_ADMIN_PASSWORD=admin-demo-password npm run dev
+ * ------------------------------------------------------------------------- */
+
+interface DevAdminIdentity {
+  email: string
+  password: string
+  user: User
+}
+
+function getDevAdminIdentity(): DevAdminIdentity | null {
+  if (!import.meta.env.DEV) {
+    return null
+  }
+  const rawEmail = import.meta.env.VITE_DEV_ADMIN_EMAIL
+  const password = import.meta.env.VITE_DEV_ADMIN_PASSWORD
+  const email = typeof rawEmail === "string" ? rawEmail.trim() : ""
+  if (email === "" || typeof password !== "string" || password === "") {
+    return null
+  }
+  return {
+    email: email.toLowerCase(),
+    password,
+    user: {
+      id: "00000000-0000-4000-8000-00000000ad01",
+      email,
+      display_name: "开发管理员（Mock）",
+      role: "admin",
+      created_at: "2026-12-05T00:00:00+08:00",
+    },
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -1340,14 +1396,16 @@ function findIssueLinkTarget(
 }
 
 /* ---------------------------------------------------------------------------
- * 比较方案（M10 暂缓）
+ * 比较方案（M10）
  *
- * 契约 GET /plans/{id}/comparisons、GET /comparisons/{cid}、GET /comparisons/{cid}/results
- * 已在 OpenAPI 声明，但后端 M10 未实现，也没有方案 fixture。
- * Mock 不生成新结果：仅从既有 comparison_result.json 快照反推方案元数据，
- * 供 F09 只读展示与 F10 结果入口；创建/维度编辑/加入房源/生成快照均不提供。
+ * 契约 POST /plans/{id}/comparisons、PATCH /comparisons/{cid}、
+ * POST /comparisons/{cid}/properties、DELETE /comparisons/{cid}/properties/{property_id}、
+ * POST /comparisons/{cid}/generate 均在 OpenAPI 声明。
+ * Mock 维护可写的 comparisonPlans 集合；生成快照只按方案维度读取既有信息项，
+ * 不新增契约外字段，也不产出评分/推荐结论。缺信息一律 no_info，不推断为不符合。
  * ------------------------------------------------------------------------- */
 
+/** 兼容旧数据：从既有结果快照反推方案（初始化集合之外的后备读取） */
 function deriveComparisonPlan(comparisonId: string): ComparisonPlan | undefined {
   const result = mockComparisonResults
     .all()
@@ -1361,11 +1419,12 @@ function deriveComparisonPlan(comparisonId: string): ComparisonPlan | undefined 
   if (propertyIds.length < 2) {
     return undefined
   }
-  const properties = propertyIds.map((id) => mockProperties.byId(id))
-  if (properties.some((property) => property === undefined)) {
+  const resolved = propertyIds
+    .map((id) => mockProperties.byId(id))
+    .filter((property): property is Property => property !== undefined)
+  if (resolved.length !== propertyIds.length) {
     return undefined
   }
-  const resolved = properties.filter((property): property is Property => property !== undefined)
   const planId = resolved[0]?.plan_id
   if (planId === undefined || resolved.some((property) => property.plan_id !== planId)) {
     return undefined
@@ -1380,6 +1439,237 @@ function deriveComparisonPlan(comparisonId: string): ComparisonPlan | undefined 
     dimensions: result.rows.map((row) => row.dimension),
     property_ids: propertyIds,
   }
+}
+
+/** 新建方案的默认维度：沿用既有快照中 source=default 的维度，不新增业务维度 */
+const DEFAULT_COMPARISON_DIMENSIONS: readonly ComparisonDimension[] = [
+  {
+    name: "租金",
+    item_code: "rent_amount",
+    note: null,
+    source: "default",
+    sort_order: 1,
+  },
+  {
+    name: "押金",
+    item_code: "deposit_amount",
+    note: null,
+    source: "default",
+    sort_order: 2,
+  },
+]
+
+function findComparisonPlan(comparisonId: string): ComparisonPlan | undefined {
+  return mockComparisonPlans.byId(comparisonId) ?? deriveComparisonPlan(comparisonId)
+}
+
+function cloneDimensions(dimensions: readonly ComparisonDimension[]): ComparisonDimension[] {
+  return dimensions.map((dimension) => ({ ...dimension }))
+}
+
+function asComparisonDimensions(raw: unknown): ComparisonDimension[] | null {
+  if (!Array.isArray(raw)) {
+    return null
+  }
+  const dimensions: ComparisonDimension[] = []
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") {
+      return null
+    }
+    const record = item as Record<string, unknown>
+    const name = typeof record.name === "string" ? record.name.trim() : ""
+    const source = record.source
+    const sortOrder = record.sort_order
+    if (
+      name === "" ||
+      (source !== "default" && source !== "custom") ||
+      typeof sortOrder !== "number" ||
+      !Number.isInteger(sortOrder) ||
+      sortOrder < 1
+    ) {
+      return null
+    }
+    const itemCode = record.item_code
+    const note = record.note
+    dimensions.push({
+      name,
+      item_code:
+        typeof itemCode === "string" && itemCode.trim() !== "" ? itemCode.trim() : null,
+      note: typeof note === "string" && note.trim() !== "" ? note.trim() : null,
+      source,
+      sort_order: sortOrder,
+    })
+  }
+  return dimensions
+}
+
+/** 信息项显示值；与前端展示口径一致，但只读取契约字段 */
+function comparisonValueDisplay(item: ItemDetail): string {
+  const unit = item.value_unit !== null && item.value_unit !== undefined && item.value_unit !== ""
+    ? ` ${item.value_unit}`
+    : ""
+  if (item.value_number !== null && item.value_number !== undefined) {
+    return `${item.value_number}${unit}`
+  }
+  if (item.value_text !== null && item.value_text !== undefined && item.value_text !== "") {
+    return item.value_text
+  }
+  if (item.value_bool !== null && item.value_bool !== undefined) {
+    return item.value_bool ? "是" : "否"
+  }
+  return "—"
+}
+
+function comparisonCellFor(propertyId: string, dimension: ComparisonDimension): ResultCell {
+  const items = mockItems.all().filter((item) => item.property_id === propertyId)
+  const item =
+    dimension.item_code !== null && dimension.item_code !== undefined
+      ? items.find((candidate) => candidate.item_code === dimension.item_code)
+      : items.find((candidate) => candidate.name === dimension.name)
+
+  if (item === undefined) {
+    return {
+      property_id: propertyId,
+      info_status: "no_info",
+      match_status: null,
+      value: null,
+      value_display: "—",
+      source_item_id: null,
+      source_status: "available",
+      evidence_count: 0,
+    }
+  }
+
+  if (item.has_open_difference) {
+    return {
+      property_id: propertyId,
+      info_status: "difference",
+      match_status: null,
+      value: null,
+      value_display: "存在待处理差异",
+      source_item_id: item.id,
+      source_status: item.source_status,
+      evidence_count: item.assertion_count,
+    }
+  }
+
+  if (item.confirm_status === "excluded") {
+    return {
+      property_id: propertyId,
+      info_status: "no_info",
+      match_status: null,
+      value: null,
+      value_display: "已排除，不参与比较",
+      source_item_id: item.id,
+      source_status: item.source_status,
+      evidence_count: item.assertion_count,
+    }
+  }
+
+  if (item.confirm_status === "pending" || item.confirm_status === "recheck") {
+    return {
+      property_id: propertyId,
+      info_status: "pending",
+      match_status: null,
+      value: null,
+      value_display: item.confirm_status === "recheck" ? "待复核" : "待确认",
+      source_item_id: item.id,
+      source_status: item.source_status,
+      evidence_count: item.assertion_count,
+    }
+  }
+
+  const display = comparisonValueDisplay(item)
+  return {
+    property_id: propertyId,
+    info_status: "confirmed",
+    match_status: null,
+    value: item.value_number ?? item.value_text ?? item.value_bool ?? null,
+    value_display:
+      item.source_status === "available" ? display : `${display}（来源不可查证）`,
+    source_item_id: item.id,
+    source_status: item.source_status,
+    evidence_count: item.assertion_count,
+  }
+}
+
+/** 同步生成结果快照：只读取当前方案的房源与维度，不写回方案/信息项 */
+function buildComparisonResult(plan: ComparisonPlan): Result {
+  const columns = plan.property_ids.map((propertyId) => ({
+    property_id: propertyId,
+    property_name: mockProperties.byId(propertyId)?.name ?? "未命名房源",
+  }))
+  const rows = [...plan.dimensions]
+    .sort((left, right) => left.sort_order - right.sort_order)
+    .map((dimension) => ({
+      dimension: { ...dimension },
+      cells: plan.property_ids.map((propertyId) =>
+        comparisonCellFor(propertyId, dimension),
+      ),
+    }))
+  const openIssueCount = mockIssues
+    .all()
+    .filter(
+      (issue) =>
+        issue.status === "tracking" &&
+        plan.property_ids.some((propertyId) => {
+          const property = mockProperties.byId(propertyId)
+          return property !== undefined && issue.property_id === property.id
+        }),
+    ).length
+  return {
+    id: crypto.randomUUID(),
+    comparison_id: plan.id,
+    created_at: nowIso(),
+    stale: false,
+    columns,
+    rows,
+    open_issue_count: openIssueCount,
+  }
+}
+
+function requireComparisonPlan(comparisonId: string): ComparisonPlan {
+  const plan = findComparisonPlan(comparisonId)
+  if (plan === undefined) {
+    throw notFound()
+  }
+  return plan
+}
+
+/* ---------------------------------------------------------------------------
+ * 看房轮次（B-05-2）
+ *
+ * 当前轮 = 该房源最新一次看房；时间相同或无法解析时，以数组中更晚创建的一条为准
+ * （与 F20 前端 sortViewings 的判定口径一致）。历史轮只读：可查看观察、图片与
+ * Claims，不能修改记录、整理观察或执行 archive/create_issue/keep。
+ * ------------------------------------------------------------------------- */
+
+function currentViewingForProperty(propertyId: string): Viewing | undefined {
+  let current: Viewing | undefined
+  let currentTime = Number.NEGATIVE_INFINITY
+  for (const viewing of mockViewings.all()) {
+    if (viewing.property_id !== propertyId) {
+      continue
+    }
+    const time = Date.parse(viewing.viewed_at)
+    if (current === undefined || (Number.isFinite(time) && time >= currentTime)) {
+      current = viewing
+      currentTime = Number.isFinite(time) ? time : currentTime
+    }
+  }
+  return current
+}
+
+function isHistoricalViewing(viewing: Viewing): boolean {
+  return currentViewingForProperty(viewing.property_id)?.id !== viewing.id
+}
+
+function viewingForObservation(observationId: string): Viewing | undefined {
+  return mockViewings
+    .all()
+    .find((viewing) =>
+      (viewing.observations ?? []).some((observation) => observation.id === observationId),
+    )
 }
 
 /* ---------------------------------------------------------------------------
@@ -1441,6 +1731,15 @@ const mockRoutes: MockRoute[] = [
       const record = asRecord(body)
       const email = typeof record?.email === "string" ? record.email : ""
       const password = typeof record?.password === "string" ? record.password : ""
+      const devAdmin = getDevAdminIdentity()
+      if (
+        devAdmin !== null &&
+        email.toLowerCase() === devAdmin.email &&
+        password === devAdmin.password
+      ) {
+        setSession(devAdmin.user, crypto.randomUUID())
+        return devAdmin.user
+      }
       const fixtureUser = getMockUser()
       if (email.toLowerCase() !== fixtureUser.email.toLowerCase() || password === "") {
         throw mockError(401, "AUTH_REQUIRED", "邮箱或密码不正确")
@@ -2017,6 +2316,16 @@ const mockRoutes: MockRoute[] = [
       const valueInput = readItemValueInput(record, issues)
       const itemCode = optionalNullableText(record?.item_code, "item_code", issues)
       const conditionLabel = optionalNullableText(record?.condition_label, "condition_label", issues)
+      // B-03 V1.1：value_bool 契约补齐前，暂停手动创建新的 Boolean 信息项；
+      // 不允许用空值创建流程绕过限制，也不允许文本/数值伪装 Boolean。
+      if (valueType === "boolean") {
+        throw mockError(
+          422,
+          "VALIDATION_FAILED",
+          "Boolean 手动录入暂停：等待 value_bool 接口支持",
+          [{ field: "value_type", issue: "boolean_paused" }],
+        )
+      }
       if (
         issues.length > 0 ||
         typeof rawName !== "string" ||
@@ -2089,6 +2398,16 @@ const mockRoutes: MockRoute[] = [
       }
       if (item.confirm_status !== "pending") {
         throw mockError(409, "STATE_ILLEGAL", "当前状态不能确认")
+      }
+      // B-03：Boolean 的修改后确认需要 value_bool；confirm 契约未开放该字段，
+      // 拒绝用文本/数值覆盖 Boolean 值。按原值确认（不传 value）不受影响。
+      if (item.value_type === "boolean" && hasItemValueInput(valueInput)) {
+        throw mockError(
+          422,
+          "VALIDATION_FAILED",
+          "Boolean 信息项的修改需通过 value_bool 提交，当前契约未开放",
+          [{ field: "value", issue: "unsupported_boolean_value" }],
+        )
       }
       // A-04：来源全部失效的候选不能重新确认为有效档案；该规则同时保护页面与直接调用。
       const assertions = item.assertions ?? []
@@ -2612,6 +2931,10 @@ const mockRoutes: MockRoute[] = [
     pattern: "materials/:mid/links",
     handler: ({ params, body }) => {
       const material = requireMaterial(params.mid)
+      // B-02：墓碑材料不能重新成为有效来源；重新提供信息须上传新材料。
+      if (material.is_deleted) {
+        throw mockError(409, "STATE_ILLEGAL", "材料已删除，不能重新建立引用")
+      }
       const record = asRecord(body)
       const issues: ValidationIssue[] = []
       const targetType = asMaterialLinkTargetType(record?.target_type)
@@ -2634,6 +2957,16 @@ const mockRoutes: MockRoute[] = [
       const targetPlan = targetPlanId(targetType, rawTargetId)
       if (targetPlan === null || targetPlan !== material.plan_id) {
         throw mockError(404, "OVERREACH", "资源不存在")
+      }
+      // B-05-2：历史看房轮次只读，不能通过材料引用补充历史记录。
+      const targetViewing =
+        targetType === "viewing_record"
+          ? mockViewings.byId(rawTargetId)
+          : targetType === "viewing_observation"
+            ? viewingForObservation(rawTargetId)
+            : undefined
+      if (targetViewing !== undefined && isHistoricalViewing(targetViewing)) {
+        throw mockError(409, "STATE_ILLEGAL", "历史轮次只读，不能关联历史看房材料")
       }
       if (hasMockMaterialLink(material.id, targetType, rawTargetId)) {
         throw mockError(409, "STATE_ILLEGAL", "材料引用已存在")
@@ -2745,6 +3078,74 @@ const mockRoutes: MockRoute[] = [
     },
   },
   {
+    method: "POST",
+    pattern: "materials/:mid/extract",
+    handler: ({ params, headers }) => {
+      // F05：手动重新提取。Mock 立即成功并把最新任务挂回材料；
+      // 不伪造 Agent 结论，result_summary 保持 null。真实后端以任务为准。
+      const material = requireMaterial(params.mid)
+      if (material.is_deleted) {
+        throw mockError(409, "STATE_ILLEGAL", "已删除材料不能重新提取")
+      }
+      const idempotencyKey =
+        headers["Idempotency-Key"] ?? headers["idempotency-key"] ?? ""
+      const replayKey = `${material.id}:${idempotencyKey}`
+      if (idempotencyKey !== "") {
+        const existingId = mockExtractJobs.get(replayKey)
+        if (existingId !== undefined) {
+          return { status: 200, body: { job_id: existingId, replayed: true } }
+        }
+      }
+      const timestamp = nowIso()
+      const job: Job = {
+        id: crypto.randomUUID(),
+        task_type: "extract_material",
+        status: "succeeded",
+        attempt: 1,
+        max_attempts: 3,
+        target_type: "material",
+        target_id: material.id,
+        error_code: null,
+        error_message: null,
+        result_summary: null,
+        replayed: false,
+        queued_at: timestamp,
+        started_at: timestamp,
+        finished_at: timestamp,
+      }
+      mockJobs.add(job)
+      mockMaterials.update(material.id, {
+        parse_status: material.mime_type.toLowerCase().startsWith("image/")
+          ? material.parse_status
+          : "parsed",
+        parse_error: null,
+        latest_job: job,
+      })
+      if (idempotencyKey !== "") {
+        mockExtractJobs.set(replayKey, job.id)
+      }
+      return { status: 202, body: { job_id: job.id, replayed: false } }
+    },
+  },
+  {
+    method: "GET",
+    pattern: "materials/:mid/claims",
+    handler: ({ params }) => {
+      // 契约只返回 Item[]：候选 = 断言来源指回该材料的信息项。
+      const material = requireMaterial(params.mid)
+      const items = mockItems
+        .all()
+        .filter((item) =>
+          (item.assertions ?? []).some(
+            (assertion) =>
+              assertion.source_type === "material" && assertion.carrier_id === material.id,
+          ),
+        )
+        .map((item) => toItemListItem(item))
+      return { items }
+    },
+  },
+  {
     method: "GET",
     pattern: "properties/:pid/viewings",
     handler: ({ params }) => {
@@ -2804,6 +3205,10 @@ const mockRoutes: MockRoute[] = [
       if (viewing === undefined) {
         throw notFound()
       }
+      // B-05-2：历史轮次只读，不能覆盖清单/备注。
+      if (isHistoricalViewing(viewing)) {
+        throw mockError(409, "STATE_ILLEGAL", "历史轮次只读，不能修改看房记录")
+      }
       const record = asRecord(body)
       const issues: ValidationIssue[] = []
       const patch: Partial<Viewing> = {}
@@ -2833,6 +3238,10 @@ const mockRoutes: MockRoute[] = [
       const viewing = mockViewings.byId(params.vid)
       if (viewing === undefined) {
         throw notFound()
+      }
+      // B-05-2：历史轮次只读，不能追加观察。
+      if (isHistoricalViewing(viewing)) {
+        throw mockError(409, "STATE_ILLEGAL", "历史轮次只读，不能追加观察")
       }
       const record = asRecord(body)
       const issues: ValidationIssue[] = []
@@ -2868,6 +3277,10 @@ const mockRoutes: MockRoute[] = [
       const viewing = mockViewings.byId(params.vid)
       if (viewing === undefined) {
         throw notFound()
+      }
+      // B-05-2：历史轮次只读，不能重新整理观察生成新候选。
+      if (isHistoricalViewing(viewing)) {
+        throw mockError(409, "STATE_ILLEGAL", "历史轮次只读，不能整理观察")
       }
       const idempotencyKey = headers["Idempotency-Key"] ?? headers["idempotency-key"] ?? ""
       if (idempotencyKey !== "") {
@@ -3159,6 +3572,28 @@ const mockRoutes: MockRoute[] = [
         }
         throw mockError(409, "STATE_ILLEGAL", "条目已处置，不能再次执行其他动作")
       }
+      // B-04 V1.1：沟通 Claim 入档暂停。正式字段映射与 archive 契约完成前，
+      // 不允许把沟通原文直接写成 confirmed Item；其他处置不受影响。
+      if (action === "archive" && claim.source_kind === "communication") {
+        throw mockError(
+          409,
+          "STATE_ILLEGAL",
+          "沟通条目入档暂停：等待正式字段映射与 archive 接口支持",
+        )
+      }
+      // B-05-2：历史看房轮次的候选只读；当前轮看房候选只开放三种处置
+      // （archive/create_issue/keep），不套用沟通 Claims 的 link_issue/ignore。
+      if (claim.source_kind === "viewing_observation" && claim.source_id !== undefined) {
+        const sourceViewing = viewingForObservation(claim.source_id)
+        if (sourceViewing !== undefined && isHistoricalViewing(sourceViewing)) {
+          throw mockError(409, "STATE_ILLEGAL", "历史轮次只读，不能处置该轮候选")
+        }
+        if (action === "ignore") {
+          throw mockError(422, "VALIDATION_FAILED", "看房条目只开放写入档案、转为问题、仅保留", [
+            { field: "action", issue: "invalid" },
+          ])
+        }
+      }
       if (action === "link_issue" && claim.source_kind === "viewing_observation") {
         throw mockError(422, "VALIDATION_FAILED", "看房条目不能关联已有问题", [
           { field: "action", issue: "invalid" },
@@ -3392,6 +3827,160 @@ const mockRoutes: MockRoute[] = [
     },
   },
   {
+    method: "POST",
+    pattern: "properties/:pid/verifications",
+    handler: ({ params, body, headers }) => {
+      // F07：发起核对。正式契约支持 JSON {material_id} 与 multipart {file} 两种分支。
+      // Mock multipart 会创建一条 origin=contract 的材料记录（自动关联当前房源），
+      // 再初始化固定十项；不解析文件内容，也不伪造法律结论。
+      const property = requireProperty(params.pid)
+      const idempotencyKey =
+        headers["Idempotency-Key"] ?? headers["idempotency-key"] ?? ""
+      const replayKey = `${property.id}:${idempotencyKey}`
+      if (idempotencyKey !== "") {
+        const existing = mockVerificationCreates.get(replayKey)
+        if (existing !== undefined) {
+          return {
+            status: 200,
+            body: { ...existing, replayed: true },
+          }
+        }
+      }
+
+      let material: Material
+      const multipart = body instanceof FormData
+      if (multipart) {
+        const file = body.get("file")
+        if (!(file instanceof File)) {
+          throw mockError(422, "VALIDATION_FAILED", "核对任务校验失败", [
+            { field: "file", issue: "required" },
+          ])
+        }
+        if (file.size <= 0) {
+          throw mockError(422, "VALIDATION_FAILED", "核对任务校验失败", [
+            { field: "file", issue: "empty" },
+          ])
+        }
+        if (file.size > MAX_UPLOAD_BYTES) {
+          throw mockError(413, "PAYLOAD_TOO_LARGE", "文件不能超过 20MB")
+        }
+        const filename = file.name.trim() === "" ? "合同文件" : file.name
+        const mimeType = file.type.trim() === "" ? "application/octet-stream" : file.type
+        material = {
+          id: crypto.randomUUID(),
+          plan_id: property.plan_id,
+          origin: "contract",
+          original_filename: filename,
+          mime_type: mimeType,
+          byte_size: file.size,
+          // Mock 无法真实解析文件；任务已完成时材料标记为已解析，仅用于演示状态。
+          parse_status: "parsed",
+          parse_error: null,
+          is_deleted: false,
+          latest_job: null,
+          created_at: nowIso(),
+        }
+        mockMaterials.add(material)
+        addMockMaterialLink({
+          material_id: material.id,
+          target_type: "property",
+          target_id: property.id,
+          label: property.name,
+          created_at: nowIso(),
+        })
+      } else {
+        const record = asRecord(body)
+        const materialId =
+          typeof record?.material_id === "string" ? record.material_id : ""
+        if (materialId === "") {
+          throw mockError(422, "VALIDATION_FAILED", "核对任务校验失败", [
+            {
+              field: "material_id",
+              issue: record?.material_id === undefined ? "required" : "type",
+            },
+          ])
+        }
+        const found = mockMaterials.byId(materialId)
+        if (
+          found === undefined ||
+          found.plan_id !== property.plan_id ||
+          found.is_deleted
+        ) {
+          throw mockError(404, "OVERREACH", "资源不存在")
+        }
+        material = found
+      }
+
+      const itemCodes: readonly VerificationItemCode[] = [
+        "rent",
+        "deposit",
+        "payment_cycle",
+        "other_fees",
+        "lease_term",
+        "handover",
+        "repair",
+        "usage_limit",
+        "early_exit",
+        "deposit_refund",
+      ]
+      const items: VerificationItem[] = itemCodes.map((itemCode) => ({
+        id: crypto.randomUUID(),
+        item_code: itemCode,
+        found: false,
+        excerpt: null,
+        locator: null,
+        text_match: null,
+        archive_value: null,
+        archive_item_id: null,
+        evidence: [],
+        disposition: "pending",
+        disposition_note: null,
+        manual_excerpt: null,
+        display_hint: "未检索到相关条款",
+      }))
+      const task: VerificationTask = {
+        id: crypto.randomUUID(),
+        property_id: property.id,
+        material_id: material.id,
+        status: "completed",
+        items,
+      }
+      mockVerificationTasks.add(task)
+      const timestamp = nowIso()
+      const job: Job = {
+        id: crypto.randomUUID(),
+        task_type: "extract_contract_items",
+        status: "succeeded",
+        attempt: 1,
+        max_attempts: 3,
+        target_type: "verification_task",
+        target_id: task.id,
+        error_code: null,
+        error_message: null,
+        result_summary: null,
+        replayed: false,
+        queued_at: timestamp,
+        started_at: timestamp,
+        finished_at: timestamp,
+      }
+      mockJobs.add(job)
+      if (multipart) {
+        // 上传分支创建的材料挂上本次核对任务；JSON 分支不改动已有材料任务。
+        mockMaterials.update(material.id, { latest_job: job })
+      }
+      if (idempotencyKey !== "") {
+        mockVerificationCreates.set(replayKey, {
+          verification_id: task.id,
+          job_id: job.id,
+        })
+      }
+      return {
+        status: 202,
+        body: { verification_id: task.id, job_id: job.id, replayed: false },
+      }
+    },
+  },
+  {
     method: "GET",
     pattern: "verifications/:vid",
     handler: ({ params }) => {
@@ -3416,42 +4005,237 @@ const mockRoutes: MockRoute[] = [
     },
   },
   {
+    method: "POST",
+    pattern: "verification-items/:viid/disposition",
+    handler: ({ params, body }) => {
+      const record = asRecord(body)
+      const action = record?.action
+      const actions = ["accept", "modify", "ignore", "manual"] as const
+      if (
+        typeof action !== "string" ||
+        !actions.includes(action as (typeof actions)[number])
+      ) {
+        throw mockError(422, "VALIDATION_FAILED", "核对处置校验失败", [
+          { field: "action", issue: action === undefined ? "required" : "invalid" },
+        ])
+      }
+      const issues: ValidationIssue[] = []
+      const excerpt = optionalNullableText(record?.excerpt, "excerpt", issues)
+      const note = optionalNullableText(record?.note, "note", issues)
+      if (issues.length > 0) {
+        throw mockError(422, "VALIDATION_FAILED", "核对处置校验失败", issues)
+      }
+      for (const task of mockVerificationTasks.all()) {
+        const item = task.items.find((candidate) => candidate.id === params.viid)
+        if (item === undefined) {
+          continue
+        }
+        if (action === "manual" && (excerpt === null || excerpt.trim() === "")) {
+          throw mockError(422, "VALIDATION_FAILED", "手填摘录不能为空", [
+            { field: "excerpt", issue: "required" },
+          ])
+        }
+        if (action === "accept") {
+          item.disposition = "accepted"
+        } else if (action === "ignore") {
+          item.disposition = "ignored"
+        } else if (action === "modify") {
+          item.disposition = "modified"
+          if (excerpt !== null) {
+            item.excerpt = excerpt
+          }
+        } else {
+          item.disposition = "modified"
+          item.manual_excerpt = excerpt
+        }
+        item.disposition_note = note
+        return item
+      }
+      throw notFound()
+    },
+  },
+  {
     method: "GET",
     pattern: "plans/:planId/comparisons",
     handler: ({ params }) => {
       if (mockPlans.byId(params.planId) === undefined) {
         throw notFound()
       }
-      const ids = new Set(
-        mockComparisonResults.all().map((result) => result.comparison_id),
-      )
-      const items = Array.from(ids)
-        .map((id) => deriveComparisonPlan(id))
-        .filter(
-          (plan): plan is ComparisonPlan =>
-            plan !== undefined && plan.plan_id === params.planId,
-        )
+      const items = mockComparisonPlans
+        .all()
+        .filter((plan) => plan.plan_id === params.planId)
       return { items }
+    },
+  },
+  {
+    method: "POST",
+    pattern: "plans/:planId/comparisons",
+    handler: ({ params, body }) => {
+      const plan = mockPlans.byId(params.planId)
+      if (plan === undefined) {
+        throw notFound()
+      }
+      const record = asRecord(body)
+      const issues: ValidationIssue[] = []
+      const name = typeof record?.name === "string" ? record.name.trim() : ""
+      if (name === "") {
+        issues.push({
+          field: "name",
+          issue: record?.name === undefined ? "required" : "type",
+        })
+      }
+      const rawPropertyIds = record?.property_ids
+      let propertyIds: string[] = []
+      if (rawPropertyIds !== undefined) {
+        if (
+          !Array.isArray(rawPropertyIds) ||
+          rawPropertyIds.some((id) => typeof id !== "string")
+        ) {
+          issues.push({ field: "property_ids", issue: "type" })
+        } else {
+          propertyIds = rawPropertyIds as string[]
+        }
+      }
+      if (issues.length > 0) {
+        throw mockError(422, "VALIDATION_FAILED", "比较方案校验失败", issues)
+      }
+      for (const propertyId of propertyIds) {
+        const property = mockProperties.byId(propertyId)
+        if (property === undefined || property.plan_id !== plan.id) {
+          throw mockError(422, "VALIDATION_FAILED", "参与房源不属于当前计划", [
+            { field: "property_ids", issue: "invalid" },
+          ])
+        }
+      }
+      const comparison: ComparisonPlan = {
+        id: crypto.randomUUID(),
+        plan_id: plan.id,
+        name,
+        dimensions: cloneDimensions(DEFAULT_COMPARISON_DIMENSIONS),
+        property_ids: propertyIds,
+      }
+      mockComparisonPlans.add(comparison)
+      return { status: 201, body: comparison }
     },
   },
   {
     method: "GET",
     pattern: "comparisons/:cid",
-    handler: ({ params }) => {
-      const plan = deriveComparisonPlan(params.cid)
-      if (plan === undefined) {
+    handler: ({ params }) => requireComparisonPlan(params.cid),
+  },
+  {
+    method: "PATCH",
+    pattern: "comparisons/:cid",
+    handler: ({ params, body }) => {
+      const comparison = requireComparisonPlan(params.cid)
+      const record = asRecord(body)
+      if (record === null || record.dimensions === undefined) {
+        throw mockError(422, "VALIDATION_FAILED", "比较维度校验失败", [
+          { field: "dimensions", issue: "required" },
+        ])
+      }
+      const dimensions = asComparisonDimensions(record.dimensions)
+      if (dimensions === null) {
+        throw mockError(422, "VALIDATION_FAILED", "比较维度校验失败", [
+          { field: "dimensions", issue: "invalid" },
+        ])
+      }
+      const updated = mockComparisonPlans.update(comparison.id, { dimensions })
+      if (updated === undefined) {
         throw notFound()
       }
-      return plan
+      return updated
+    },
+  },
+  {
+    method: "POST",
+    pattern: "comparisons/:cid/properties",
+    handler: ({ params, body }) => {
+      const comparison = requireComparisonPlan(params.cid)
+      const record = asRecord(body)
+      const propertyId =
+        typeof record?.property_id === "string" ? record.property_id : ""
+      if (propertyId === "") {
+        throw mockError(422, "VALIDATION_FAILED", "参与房源校验失败", [
+          {
+            field: "property_id",
+            issue: record?.property_id === undefined ? "required" : "type",
+          },
+        ])
+      }
+      const property = mockProperties.byId(propertyId)
+      if (
+        property === undefined ||
+        property.plan_id !== comparison.plan_id
+      ) {
+        throw mockError(422, "VALIDATION_FAILED", "房源不存在或不属于当前计划", [
+          { field: "property_id", issue: "invalid" },
+        ])
+      }
+      if (comparison.property_ids.includes(propertyId)) {
+        throw mockError(422, "VALIDATION_FAILED", "房源已在比较方案中", [
+          { field: "property_id", issue: "duplicate" },
+        ])
+      }
+      const updated = mockComparisonPlans.update(comparison.id, {
+        property_ids: [...comparison.property_ids, propertyId],
+      })
+      if (updated === undefined) {
+        throw notFound()
+      }
+      return updated
+    },
+  },
+  {
+    method: "DELETE",
+    pattern: "comparisons/:cid/properties/:property_id",
+    handler: ({ params }) => {
+      const comparison = requireComparisonPlan(params.cid)
+      if (!comparison.property_ids.includes(params.property_id)) {
+        throw notFound()
+      }
+      mockComparisonPlans.update(comparison.id, {
+        property_ids: comparison.property_ids.filter(
+          (propertyId) => propertyId !== params.property_id,
+        ),
+      })
+      return { status: 204, body: null }
+    },
+  },
+  {
+    method: "POST",
+    pattern: "comparisons/:cid/generate",
+    handler: ({ params, headers }) => {
+      const comparison = requireComparisonPlan(params.cid)
+      if (comparison.property_ids.length < 2) {
+        throw mockError(422, "VALIDATION_FAILED", "参与房源不足两套", [
+          { field: "property_ids", issue: "too_few" },
+        ])
+      }
+      const idempotencyKey =
+        headers["Idempotency-Key"] ?? headers["idempotency-key"] ?? ""
+      const replayKey = `${comparison.id}:${idempotencyKey}`
+      if (idempotencyKey !== "") {
+        const existingId = mockComparisonGenerates.get(replayKey)
+        const existing =
+          existingId === undefined ? undefined : mockComparisonResults.byId(existingId)
+        if (existing !== undefined) {
+          return { status: 200, body: { ...existing, replayed: true } }
+        }
+      }
+      const result = buildComparisonResult(comparison)
+      mockComparisonResults.add(result)
+      if (idempotencyKey !== "") {
+        mockComparisonGenerates.set(replayKey, result.id)
+      }
+      return { status: 200, body: { ...result, replayed: false } }
     },
   },
   {
     method: "GET",
     pattern: "comparisons/:cid/results",
     handler: ({ params }) => {
-      if (deriveComparisonPlan(params.cid) === undefined) {
-        throw notFound()
-      }
+      requireComparisonPlan(params.cid)
       const items = mockComparisonResults
         .all()
         .filter((result) => result.comparison_id === params.cid)
@@ -3473,6 +4257,34 @@ const mockRoutes: MockRoute[] = [
         throw notFound()
       }
       return result
+    },
+  },
+  {
+    method: "GET",
+    pattern: "jobs",
+    handler: ({ query }) => {
+      // 契约要求 target_type + target_id 必填；没有“当前用户全部任务”的泛列表。
+      const targetType = query.target_type
+      const targetId = query.target_id
+      const issues: ValidationIssue[] = []
+      if (typeof targetType !== "string" || targetType === "") {
+        issues.push({ field: "target_type", issue: "required" })
+      }
+      if (typeof targetId !== "string" || targetId === "") {
+        issues.push({ field: "target_id", issue: "required" })
+      }
+      if (issues.length > 0) {
+        throw mockError(422, "VALIDATION_FAILED", "任务查询参数校验失败", issues)
+      }
+      const items = mockJobs
+        .all()
+        .filter(
+          (job) => job.target_type === targetType && job.target_id === targetId,
+        )
+        .sort((left, right) =>
+          (right.queued_at ?? "").localeCompare(left.queued_at ?? ""),
+        )
+      return { items }
     },
   },
   {
@@ -3516,6 +4328,25 @@ const mockRoutes: MockRoute[] = [
       }
       const overview: AdminOverview = getMockAdminOverview()
       return overview
+    },
+  },
+  {
+    method: "POST",
+    pattern: "admin/demo/reset",
+    handler: ({ body }) => {
+      const user = getSessionUser()
+      if (user === null || user.role !== "admin") {
+        throw mockError(404, "OVERREACH", "资源不存在")
+      }
+      const record = asRecord(body)
+      const scope = record?.scope
+      if (scope !== undefined && scope !== null && scope !== "demo_only") {
+        throw mockError(422, "VALIDATION_FAILED", "重置范围校验失败", [
+          { field: "scope", issue: "invalid" },
+        ])
+      }
+      const result = resetMockDemoData()
+      return { reset: true, plans: result.plans }
     },
   },
 ]

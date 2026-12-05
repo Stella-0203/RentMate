@@ -10,6 +10,7 @@ import EmptyState from "../EmptyState.vue"
 import StatusBadge from "../StatusBadge.vue"
 import MaterialStatusBadge from "./MaterialStatusBadge.vue"
 import MaterialContentPanel from "./MaterialContentPanel.vue"
+import MaterialClaimsPanel from "./MaterialClaimsPanel.vue"
 import { formatMaterialSize, materialStatusText } from "../../utils/materials"
 import { JOB_STATUS_TEXT, JOB_TASK_TYPE_TEXT, MATERIAL_ORIGIN_TEXT } from "../../types/enums"
 import type { Material } from "../../types/api"
@@ -107,6 +108,8 @@ const statusText = computed(() =>
           :material="props.material"
         />
       </section>
+
+      <MaterialClaimsPanel :material-id="props.material.id" />
     </div>
   </el-drawer>
 </template>

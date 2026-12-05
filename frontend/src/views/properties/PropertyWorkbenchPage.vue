@@ -33,6 +33,7 @@ import StatusBadge from "../../components/StatusBadge.vue"
 import ArchiveTab from "../../components/property/ArchiveTab.vue"
 import CommunicationsTab from "../../components/property/CommunicationsTab.vue"
 import IssuesTab from "../../components/property/IssuesTab.vue"
+import JobCenterDrawer from "../../components/property/JobCenterDrawer.vue"
 import MaterialsTab from "../../components/property/MaterialsTab.vue"
 import VerificationsTab from "../../components/property/VerificationsTab.vue"
 import ViewingsTab from "../../components/property/ViewingsTab.vue"
@@ -150,7 +151,7 @@ const TABS: readonly TabDef[] = [
     key: "verifications",
     label: "核对",
     title: "合同十项核对",
-    description: "查看已有核对任务与十项内容；发起与逐项处置待 M08 后端接入。",
+    description: "查看已有核对任务与十项内容；可从已有合同材料发起核对，并逐项处置，不判断合同法律效力。",
     emptyTitle: "核对数据尚未接入",
     emptyDescription: "当前页签为结构预览。后续版本将在此展示核对任务与十项逐项处置。",
     blocks: [
@@ -189,6 +190,8 @@ function selectTab(tab: TabKey): void {
 const plan = ref<Plan | null>(null)
 const property = ref<Property | null>(null)
 const loading = ref(false)
+/** F04 任务查询抽屉（普通用户；只查当前房源下所选目标） */
+const jobCenterOpen = ref(false)
 const pageError = ref<string | null>(null)
 const notFoundKind = ref<"plan" | "property" | null>(null)
 
@@ -447,6 +450,7 @@ watch(
     // 换房源：关闭弹窗，旧房源未保存内容不带入新页面
     editDialogVisible.value = false
     editSubmitting.value = false
+    jobCenterOpen.value = false
     void loadPage()
   },
   { immediate: true },
@@ -505,7 +509,10 @@ onBeforeUnmount(() => {
           </div>
           <SourceInfo :channel="property.source_channel" :url="property.source_url" />
         </div>
-        <el-button class="edit-property-btn" @click="openEditDialog">编辑房源</el-button>
+        <div class="head-actions">
+          <el-button @click="jobCenterOpen = true">任务</el-button>
+          <el-button class="edit-property-btn" @click="openEditDialog">编辑房源</el-button>
+        </div>
       </section>
 
       <!-- 六页签容器 -->
@@ -604,6 +611,12 @@ onBeforeUnmount(() => {
         <el-button type="primary" :loading="editSubmitting" @click="submitEdit">保存</el-button>
       </template>
     </el-dialog>
+
+    <JobCenterDrawer
+      :open="jobCenterOpen"
+      :pid="pid"
+      @close="jobCenterOpen = false"
+    />
   </AppShell>
 </template>
 
@@ -633,6 +646,13 @@ onBeforeUnmount(() => {
   gap: 10px;
   min-width: 0;
   flex: 1;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .property-name-row {

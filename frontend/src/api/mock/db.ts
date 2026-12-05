@@ -23,6 +23,7 @@ import type {
   Assertion,
   Claim,
   Communication,
+  ComparisonPlan,
   Difference,
   ErrorCode,
   History,
@@ -128,6 +129,8 @@ export interface MockDb {
   communications: Communication[]
   claims: Claim[]
   issues: Issue[]
+  /** 比较方案（Mock 从既有快照反推 + 本阶段新增可写方案；结果快照仍独立存储） */
+  comparisonPlans: ComparisonPlan[]
   comparisonResults: Result[]
   verificationTasks: VerificationTask[]
   adminOverview: AdminOverview
@@ -222,6 +225,47 @@ deepFreeze(viewingsListFixture)
 /* ---------------------------------------------------------------------------
  * 初始化（惰性单例；每次页面刷新后模块状态归零，自动回到 fixture 基线）
  * ------------------------------------------------------------------------- */
+
+/**
+ * 从既有比较结果快照反推预置比较方案。
+ * 仅使用快照中的列/行数据，不新增供应商未提供的维度或结论。
+ */
+function buildInitialComparisonPlans(
+  properties: Property[],
+  results: Result[],
+): ComparisonPlan[] {
+  const plans: ComparisonPlan[] = []
+  for (const result of results) {
+    const propertyIds = result.columns
+      .map((column) => column.property_id)
+      .filter((id): id is string => typeof id === "string" && id !== "")
+    if (propertyIds.length < 2) {
+      continue
+    }
+    const resolved = propertyIds.map((id) => properties.find((p) => p.id === id))
+    if (resolved.some((property) => property === undefined)) {
+      continue
+    }
+    const planId = resolved[0]?.plan_id
+    if (
+      planId === undefined ||
+      resolved.some((property) => property?.plan_id !== planId)
+    ) {
+      continue
+    }
+    const names = result.columns.map(
+      (column) => column.property_name?.trim() || column.property_id || "未命名房源",
+    )
+    plans.push({
+      id: result.comparison_id,
+      plan_id: planId,
+      name: `${names.join(" vs ")}（预置比较）`,
+      dimensions: result.rows.map((row) => row.dimension),
+      property_ids: propertyIds,
+    })
+  }
+  return plans
+}
 
 function createInitialDb(): MockDb {
   const conflicts: MockDataConflict[] = []
@@ -323,6 +367,7 @@ function createInitialDb(): MockDb {
   const claims = asDto<Claim[]>(claimsListFixture.items)
   const issues = asDto<Issue[]>(issuesListFixture.items)
   const comparisonResults = [asDto<Result>(comparisonResultFixture)]
+  const comparisonPlans = buildInitialComparisonPlans(properties, comparisonResults)
   const verificationTasks = [asDto<VerificationTask>(verificationTaskFixture)]
   const adminOverview = asDto<AdminOverview>(adminOverviewFixture)
   const user = asDto<User>(authMeFixture)
@@ -377,6 +422,7 @@ function createInitialDb(): MockDb {
     communications,
     claims,
     issues,
+    comparisonPlans,
     comparisonResults,
     verificationTasks,
     adminOverview,
@@ -488,6 +534,9 @@ export const mockViewings: CollectionOps<Viewing> = createCollectionOps((db) => 
 export const mockCommunications: CollectionOps<Communication> = createCollectionOps((db) => db.communications)
 export const mockClaims: CollectionOps<Claim> = createCollectionOps((db) => db.claims)
 export const mockIssues: CollectionOps<Issue> = createCollectionOps((db) => db.issues)
+export const mockComparisonPlans: CollectionOps<ComparisonPlan> = createCollectionOps(
+  (db) => db.comparisonPlans,
+)
 export const mockComparisonResults: CollectionOps<Result> = createCollectionOps((db) => db.comparisonResults)
 export const mockVerificationTasks: CollectionOps<VerificationTask> = createCollectionOps(
   (db) => db.verificationTasks,
@@ -851,6 +900,210 @@ export function deleteMockMaterial(materialId: Uuid): boolean {
 
 export function getMockAdminOverview(): AdminOverview {
   return getMockDb().adminOverview
+}
+
+/* ---------------------------------------------------------------------------
+ * 演示数据重置（A03/A04）
+ *
+ * 契约：POST /admin/demo/reset {scope: demo_only}，只重置带 is_demo 的演示计划。
+ * Mock 保留会话内新建的非演示计划及其需求/房源/材料等数据，仅把演示计划及其
+ * 依赖数据恢复为 fixture 基线；不重建无关用户数据。
+ * ------------------------------------------------------------------------- */
+
+let demoSnapshot: MockDb | null = null
+
+function demoBaseline(): MockDb {
+  if (demoSnapshot === null) {
+    demoSnapshot = createInitialDb()
+  }
+  return demoSnapshot
+}
+
+/** 深拷贝一条记录，避免恢复的数据与基线对象共享引用 */
+function cloneRecord<T>(value: T): T {
+  return structuredClone(value)
+}
+
+export function resetMockDemoData(): { plans: number } {
+  const db = getMockDb()
+  const baseline = demoBaseline()
+  const demoPlanIds = new Set(
+    baseline.plans.filter((plan) => plan.is_demo).map((plan) => plan.id),
+  )
+
+  const keptPlans = db.plans.filter((plan) => !demoPlanIds.has(plan.id))
+  const keptPlanIds = new Set(keptPlans.map((plan) => plan.id))
+  const keptProperties = db.properties.filter((property) => keptPlanIds.has(property.plan_id))
+  const keptPropertyIds = new Set(keptProperties.map((property) => property.id))
+  const keptMaterials = db.materials.filter((material) => keptPlanIds.has(material.plan_id))
+  const keptMaterialIds = new Set(keptMaterials.map((material) => material.id))
+  const keptViewings = db.viewings.filter((viewing) => keptPropertyIds.has(viewing.property_id))
+  const keptViewingIds = new Set(keptViewings.map((viewing) => viewing.id))
+  const keptCommunications = db.communications.filter((item) =>
+    keptPropertyIds.has(item.property_id),
+  )
+  const keptClaims = db.claims.filter((claim) => keptPropertyIds.has(claim.property_id))
+  const keptIssues = db.issues.filter((issue) => keptPropertyIds.has(issue.property_id))
+  const keptVerificationTasks = db.verificationTasks.filter((task) =>
+    keptPropertyIds.has(task.property_id),
+  )
+  const keptComparisonPlans = db.comparisonPlans.filter((plan) =>
+    keptPlanIds.has(plan.plan_id),
+  )
+  const keptComparisonIds = new Set(keptComparisonPlans.map((plan) => plan.id))
+  const keptItems = db.items.filter((item) => keptPropertyIds.has(item.property_id))
+  const keptItemIds = new Set(keptItems.map((item) => item.id))
+  const keptObservationIds = new Set(
+    keptViewings.flatMap((viewing) =>
+      (viewing.observations ?? []).map((observation) => observation.id),
+    ),
+  )
+  const keptTargetIds = new Set<string>([
+    ...keptPlanIds,
+    ...keptPropertyIds,
+    ...keptMaterialIds,
+    ...keptViewingIds,
+    ...keptObservationIds,
+    ...keptCommunications.map((item) => item.id),
+    ...keptClaims.map((claim) => claim.id),
+    ...keptIssues.map((issue) => issue.id),
+    ...keptVerificationTasks.map((task) => task.id),
+    ...keptComparisonIds,
+    ...keptItemIds,
+  ])
+
+  const demoProperties = baseline.properties.filter((property) =>
+    demoPlanIds.has(property.plan_id),
+  )
+  const demoPropertyIds = new Set(demoProperties.map((property) => property.id))
+  const demoMaterials = baseline.materials.filter((material) =>
+    demoPlanIds.has(material.plan_id),
+  )
+  const demoMaterialIds = new Set(demoMaterials.map((material) => material.id))
+  const demoViewings = baseline.viewings.filter((viewing) =>
+    demoPropertyIds.has(viewing.property_id),
+  )
+  const demoCommunications = baseline.communications.filter((item) =>
+    demoPropertyIds.has(item.property_id),
+  )
+  const demoClaims = baseline.claims.filter((claim) => demoPropertyIds.has(claim.property_id))
+  const demoIssues = baseline.issues.filter((issue) => demoPropertyIds.has(issue.property_id))
+  const demoVerificationTasks = baseline.verificationTasks.filter((task) =>
+    demoPropertyIds.has(task.property_id),
+  )
+  const demoComparisonPlans = baseline.comparisonPlans.filter((plan) =>
+    demoPlanIds.has(plan.plan_id),
+  )
+  const demoComparisonIds = new Set(demoComparisonPlans.map((plan) => plan.id))
+  const demoItems = baseline.items.filter((item) => demoPropertyIds.has(item.property_id))
+  const demoItemIds = new Set(demoItems.map((item) => item.id))
+  const keptDifferenceIds = new Set(
+    db.differences
+      .filter((difference) => keptItemIds.has(difference.item_id))
+      .map((difference) => difference.id),
+  )
+  const demoDifferenceIds = new Set(
+    baseline.differences
+      .filter((difference) => demoItemIds.has(difference.item_id))
+      .map((difference) => difference.id),
+  )
+
+  db.plans = [...keptPlans, ...cloneRecord(baseline.plans.filter((plan) => demoPlanIds.has(plan.id)))]
+  db.requirements = [
+    ...db.requirements.filter((requirement) => keptPlanIds.has(requirement.plan_id)),
+    ...cloneRecord(
+      baseline.requirements.filter((requirement) => demoPlanIds.has(requirement.plan_id)),
+    ),
+  ]
+  db.properties = [...keptProperties, ...cloneRecord(demoProperties)]
+  db.propertyOverviews = [
+    ...db.propertyOverviews.filter((overview) => keptPropertyIds.has(overview.property_id)),
+    ...cloneRecord(
+      baseline.propertyOverviews.filter((overview) =>
+        demoPropertyIds.has(overview.property_id),
+      ),
+    ),
+  ]
+  db.items = [...keptItems, ...cloneRecord(demoItems)]
+  db.itemHistory = [
+    ...db.itemHistory.filter((history) => keptItemIds.has(history.item_id)),
+    ...cloneRecord(baseline.itemHistory.filter((history) => demoItemIds.has(history.item_id))),
+  ]
+  db.itemPreviousStatus = Object.fromEntries(
+    Object.entries(db.itemPreviousStatus).filter(([itemId]) => keptItemIds.has(itemId)),
+  )
+  db.differences = [
+    ...db.differences.filter((difference) => keptItemIds.has(difference.item_id)),
+    ...cloneRecord(
+      baseline.differences.filter((difference) => demoItemIds.has(difference.item_id)),
+    ),
+  ]
+  db.differenceCandidateValues = {
+    ...Object.fromEntries(
+      Object.entries(db.differenceCandidateValues).filter(([differenceId]) =>
+        keptDifferenceIds.has(differenceId),
+      ),
+    ),
+    ...cloneRecord(
+      Object.fromEntries(
+        Object.entries(baseline.differenceCandidateValues).filter(([differenceId]) =>
+          demoDifferenceIds.has(differenceId),
+        ),
+      ),
+    ),
+  }
+  db.materials = [...keptMaterials, ...cloneRecord(demoMaterials)]
+  db.materialLinks = [
+    ...db.materialLinks.filter((link) => keptMaterialIds.has(link.material_id)),
+    ...cloneRecord(
+      baseline.materialLinks.filter((link) => demoMaterialIds.has(link.material_id)),
+    ),
+  ]
+  db.materialContents = Object.fromEntries(
+    Object.entries(db.materialContents).filter(([materialId]) => keptMaterialIds.has(materialId)),
+  )
+  db.jobs = [
+    ...db.jobs.filter(
+      (job) => job.target_id === undefined || keptTargetIds.has(job.target_id),
+    ),
+    ...cloneRecord(baseline.jobs),
+  ]
+  db.viewings = [...keptViewings, ...cloneRecord(demoViewings)]
+  db.communications = [...keptCommunications, ...cloneRecord(demoCommunications)]
+  db.claims = [...keptClaims, ...cloneRecord(demoClaims)]
+  db.issues = [...keptIssues, ...cloneRecord(demoIssues)]
+  db.verificationTasks = [...keptVerificationTasks, ...cloneRecord(demoVerificationTasks)]
+  db.comparisonPlans = [...keptComparisonPlans, ...cloneRecord(demoComparisonPlans)]
+  db.comparisonResults = [
+    ...db.comparisonResults.filter((result) => keptComparisonIds.has(result.comparison_id)),
+    ...cloneRecord(
+      baseline.comparisonResults.filter((result) =>
+        demoComparisonIds.has(result.comparison_id),
+      ),
+    ),
+  ]
+
+  const activeMaterials = db.materials.filter((material) => !material.is_deleted)
+  db.adminOverview = {
+    plans: db.plans.length,
+    properties: db.properties.length,
+    materials: {
+      pending: activeMaterials.filter((material) => material.parse_status === "pending").length,
+      failed: activeMaterials.filter(
+        (material) =>
+          material.parse_status === "parse_failed" ||
+          material.parse_status === "extraction_failed",
+      ).length,
+    },
+    jobs: {
+      queued: db.jobs.filter((job) => job.status === "queued").length,
+      running: db.jobs.filter((job) => job.status === "running").length,
+      failed: db.jobs.filter((job) => job.status === "failed").length,
+      needs_manual: db.jobs.filter((job) => job.status === "needs_manual").length,
+    },
+  }
+
+  return { plans: demoPlanIds.size }
 }
 
 export function getMockErrorSamples(): MockErrorSample[] {

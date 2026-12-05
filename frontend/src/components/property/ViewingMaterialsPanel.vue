@@ -20,10 +20,17 @@ import MaterialStatusBadge from "./MaterialStatusBadge.vue"
 import MaterialUploadPanel from "./MaterialUploadPanel.vue"
 import type { Material, MaterialImpact, MaterialLink, Viewing } from "../../types/api"
 
-const props = defineProps<{
-  viewing: Viewing | null
-  pid: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    viewing: Viewing | null
+    pid: string
+    /** 历史轮次只读：允许查看图片/附件，不允许新增或关联 */
+    readOnly?: boolean
+    /** 外部触发的刷新令牌（观察级材料关联成功后让列表同步） */
+    refreshToken?: number
+  }>(),
+  { readOnly: false, refreshToken: 0 },
+)
 
 interface ImpactState {
   impact: MaterialImpact | null
@@ -155,6 +162,10 @@ async function onMaterialUploaded(material: Material): Promise<void> {
   if (viewing === null) {
     return
   }
+  if (props.readOnly) {
+    uploadLinkError.value = "历史轮次只读，不能添加图片/附件；请开始新的看房记录。"
+    return
+  }
   uploadLinkError.value = null
   try {
     await apiRequest<null>({
@@ -197,6 +208,15 @@ watch(
   { immediate: true },
 )
 
+watch(
+  () => props.refreshToken,
+  () => {
+    if (props.viewing !== null) {
+      void loadMaterials()
+    }
+  },
+)
+
 onBeforeUnmount(() => {
   requestSeq += 1
 })
@@ -208,19 +228,24 @@ onBeforeUnmount(() => {
       <div>
         <h4 class="section-title">图片 / 附件</h4>
         <p class="section-desc">
-          通过材料上传添加图片或附件，并关联到本次看房；图片只保存、不解析。查看原文复用材料详情抽屉。
+          <template v-if="props.readOnly">
+            历史轮次只读：可查看本次看房已关联的图片/附件，不能新增或关联新材料。
+          </template>
+          <template v-else>
+            通过材料上传添加图片或附件，并关联到本次看房；图片只保存、不解析。查看原文复用材料详情抽屉。
+          </template>
         </p>
       </div>
       <div class="section-actions">
         <el-button size="small" :disabled="loading" @click="loadMaterials">刷新</el-button>
-        <el-button size="small" @click="showUpload = !showUpload">
+        <el-button v-if="!props.readOnly" size="small" @click="showUpload = !showUpload">
           {{ showUpload ? "收起上传" : "添加图片/附件" }}
         </el-button>
       </div>
     </header>
 
     <MaterialUploadPanel
-      v-if="showUpload && props.viewing !== null"
+      v-if="!props.readOnly && showUpload && props.viewing !== null"
       :pid="props.pid"
       @uploaded="onMaterialUploaded"
     />
@@ -256,7 +281,11 @@ onBeforeUnmount(() => {
       <EmptyState
         v-if="linkedMaterials.length === 0 && linkErrors === 0"
         title="本次看房还没有图片/附件"
-        description="可点击“添加图片/附件”上传，上传后自动关联到本次看房。"
+        :description="
+          props.readOnly
+            ? '历史轮次没有已关联的图片/附件。'
+            : '可点击“添加图片/附件”上传，上传后自动关联到本次看房。'
+        "
         compact
       />
 

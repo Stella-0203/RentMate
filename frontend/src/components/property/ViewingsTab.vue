@@ -12,15 +12,23 @@ import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router"
 import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
+import { fetchAllPages } from "../../utils/paging"
 import { describeApiError } from "../../utils/errors"
 import { confirmAction } from "../../utils/confirm"
 import { CHECKLIST_ITEM_SOURCE_TYPE_TEXT } from "../../types/enums"
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
+import ObservationMaterialLinkDialog from "./ObservationMaterialLinkDialog.vue"
 import ViewingClaimsPanel from "./ViewingClaimsPanel.vue"
 import ViewingMaterialsPanel from "./ViewingMaterialsPanel.vue"
-import type { ChecklistItem, Viewing } from "../../types/api"
+import type {
+  ChecklistItem,
+  Material,
+  MaterialImpact,
+  Viewing,
+  ViewingObservation,
+} from "../../types/api"
 
 const props = defineProps<{ pid: string }>()
 
@@ -55,6 +63,15 @@ const observationText = ref("")
 const observationError = ref<string | null>(null)
 const observationSubmitting = ref(false)
 
+/** F03 观察级材料关联：观察 id → 当前关联材料（只读取 material_link，不做推断） */
+const observationMaterials = ref<Record<string, { id: string; name: string }[]>>({})
+const observationMaterialsLoading = ref(false)
+const observationMaterialsError = ref<string | null>(null)
+const observationLinkTarget = ref<ViewingObservation | null>(null)
+const materialsRefreshToken = ref(0)
+
+let observationMaterialsSeq = 0
+
 const creating = ref(false)
 const createError = ref<string | null>(null)
 
@@ -77,15 +94,36 @@ function localIsoString(date: Date): string {
   )
 }
 
-function sortViewings(list: Viewing[]): Viewing[] {
-  return [...list].sort((left, right) => {
-    const leftTime = Date.parse(left.viewed_at)
-    const rightTime = Date.parse(right.viewed_at)
-    if (!Number.isFinite(leftTime) || !Number.isFinite(rightTime)) {
-      return 0
+/** 当前轮判定：与 Mock currentViewingForProperty 同一口径（时间相同以数组中更晚创建者为准） */
+function latestViewingId(list: Viewing[]): string | null {
+  let latest: Viewing | null = null
+  let latestTime = Number.NEGATIVE_INFINITY
+  for (const viewing of list) {
+    const time = Date.parse(viewing.viewed_at)
+    if (latest === null || (Number.isFinite(time) && time >= latestTime)) {
+      latest = viewing
+      latestTime = Number.isFinite(time) ? time : latestTime
     }
-    return rightTime - leftTime
-  })
+  }
+  return latest?.id ?? null
+}
+
+/**
+ * 看房轮次排序：按 viewed_at 倒序；时间相同或无法解析时，以接口返回顺序中
+ * 更晚创建的一条为更新。
+ */
+function sortViewings(list: Viewing[]): Viewing[] {
+  return list
+    .map((viewing, index) => ({ viewing, index }))
+    .sort((left, right) => {
+      const leftTime = Date.parse(left.viewing.viewed_at)
+      const rightTime = Date.parse(right.viewing.viewed_at)
+      if (Number.isFinite(leftTime) && Number.isFinite(rightTime) && leftTime !== rightTime) {
+        return rightTime - leftTime
+      }
+      return right.index - left.index
+    })
+    .map((entry) => entry.viewing)
 }
 
 function checklistTotal(viewing: Viewing): number {
@@ -142,6 +180,15 @@ function isDirty(): boolean {
 
 const checklistDoneCount = computed(
   () => checklistDrafts.value.filter((item) => item.checked).length,
+)
+
+/** 当前轮 = 最新一次看房；其余轮次为历史轮，只读 */
+const currentViewingId = computed(() => latestViewingId(viewings.value))
+const selectedIsHistorical = computed(
+  () =>
+    selectedViewing.value !== null &&
+    currentViewingId.value !== null &&
+    selectedViewing.value.id !== currentViewingId.value,
 )
 
 function queryViewingId(): string | null {
@@ -330,6 +377,10 @@ async function saveRecord(): Promise<void> {
   if (viewing === null || saving.value) {
     return
   }
+  if (selectedIsHistorical.value) {
+    saveError.value = "历史轮次只读，不能修改清单或备注。"
+    return
+  }
   saving.value = true
   saveError.value = null
   try {
@@ -368,6 +419,10 @@ async function addObservation(): Promise<void> {
   if (viewing === null || observationSubmitting.value) {
     return
   }
+  if (selectedIsHistorical.value) {
+    observationError.value = "历史轮次只读，不能追加观察；请开始新的看房记录。"
+    return
+  }
   const content = observationText.value.trim()
   if (content === "") {
     observationError.value = "请输入观察内容"
@@ -395,6 +450,91 @@ async function addObservation(): Promise<void> {
   }
 }
 
+/** 读取当前观察已关联的材料；单条影响读取失败不阻断整体展示 */
+async function loadObservationMaterials(viewing: Viewing): Promise<void> {
+  const observations = viewing.observations ?? []
+  observationMaterialsSeq += 1
+  const seq = observationMaterialsSeq
+  observationMaterials.value = {}
+  observationMaterialsError.value = null
+  if (observations.length === 0 || props.pid === "") {
+    observationMaterialsLoading.value = false
+    return
+  }
+  observationMaterialsLoading.value = true
+  try {
+    const materials = await fetchAllPages<Material>(
+      `/properties/${props.pid}/materials`,
+      () => seq === observationMaterialsSeq,
+    )
+    if (materials === null || seq !== observationMaterialsSeq) {
+      return
+    }
+    const observationIds = new Set(observations.map((observation) => observation.id))
+    const next: Record<string, { id: string; name: string }[]> = {}
+    await Promise.all(
+      materials
+        .filter((material) => !material.is_deleted)
+        .map(async (material) => {
+          try {
+            const response = await apiRequest<MaterialImpact>({
+              path: `/materials/${material.id}/impact`,
+            })
+            if (seq !== observationMaterialsSeq) {
+              return
+            }
+            for (const link of response.body?.links ?? []) {
+              if (
+                link.target_type === "viewing_observation" &&
+                observationIds.has(link.target_id)
+              ) {
+                const list = next[link.target_id] ?? []
+                list.push({ id: material.id, name: material.original_filename })
+                next[link.target_id] = list
+              }
+            }
+          } catch {
+            // 单个材料的引用读取失败：不伪造“未关联”，仅保持该材料不出现在摘要中
+          }
+        }),
+    )
+    if (seq === observationMaterialsSeq) {
+      observationMaterials.value = next
+    }
+  } catch (err) {
+    if (seq === observationMaterialsSeq) {
+      observationMaterialsError.value = describeApiError(err)
+    }
+  } finally {
+    if (seq === observationMaterialsSeq) {
+      observationMaterialsLoading.value = false
+    }
+  }
+}
+
+function observationMaterialNames(observationId: string): string {
+  const list = observationMaterials.value[observationId] ?? []
+  return list.map((material) => material.name).join("、")
+}
+
+function openObservationLink(observation: ViewingObservation): void {
+  if (selectedIsHistorical.value) {
+    return
+  }
+  observationLinkTarget.value = observation
+}
+
+function closeObservationLink(): void {
+  observationLinkTarget.value = null
+}
+
+function onObservationMaterialLinked(): void {
+  materialsRefreshToken.value += 1
+  if (selectedViewing.value !== null) {
+    void loadObservationMaterials(selectedViewing.value)
+  }
+}
+
 watch(
   () => props.pid,
   () => {
@@ -410,9 +550,27 @@ watch(
     saveError.value = null
     observationText.value = ""
     observationError.value = null
+    observationMaterials.value = {}
+    observationMaterialsError.value = null
+    observationLinkTarget.value = null
     void loadViewings()
   },
   { immediate: true },
+)
+
+watch(
+  () => [
+    selectedViewing.value?.id ?? "",
+    (selectedViewing.value?.observations ?? []).length,
+  ] as const,
+  () => {
+    observationMaterialsSeq += 1
+    observationMaterials.value = {}
+    observationMaterialsError.value = null
+    if (selectedViewing.value !== null) {
+      void loadObservationMaterials(selectedViewing.value)
+    }
+  },
 )
 
 watch(
@@ -533,7 +691,15 @@ onBeforeUnmount(() => {
           >
             <span class="item-top">
               <span class="item-date">{{ formatDateTime(viewing.viewed_at) }}</span>
-              <StatusBadge v-if="viewing.id === selectedId" text="当前" tone="brand" />
+              <StatusBadge
+                v-if="viewing.id === currentViewingId"
+                text="当前轮"
+                tone="brand"
+              />
+              <StatusBadge
+                v-else-if="viewing.id === selectedId"
+                text="历史轮次"
+              />
             </span>
             <span class="item-remark">{{ viewing.remark?.trim() || "无备注" }}</span>
             <span class="item-counts">
@@ -546,7 +712,9 @@ onBeforeUnmount(() => {
         <section v-if="selectedViewing !== null" class="viewing-detail" aria-label="单次看房记录">
           <header class="detail-head">
             <div class="detail-heading">
-              <h4 class="detail-title">本次看房</h4>
+              <h4 class="detail-title">
+                {{ selectedIsHistorical ? "历史看房（只读）" : "本次看房" }}
+              </h4>
               <p class="detail-date">{{ formatDateTime(selectedViewing.viewed_at) }}</p>
             </div>
             <div class="detail-actions">
@@ -556,13 +724,26 @@ onBeforeUnmount(() => {
                 type="primary"
                 class="rm-brand-btn"
                 :loading="saving"
-                :disabled="!isDirty()"
+                :disabled="!isDirty() || selectedIsHistorical"
                 @click="saveRecord"
               >
                 保存清单与备注
               </el-button>
             </div>
           </header>
+
+          <el-alert
+            v-if="selectedIsHistorical"
+            type="info"
+            title="历史轮次只读"
+            show-icon
+            :closable="false"
+          >
+            <p class="history-round-note">
+              可查看清单、观察记录、图片材料与候选条目；不能修改历史记录，也不能执行写入档案、
+              转为问题或仅保留。如需重新核实，请开始新的看房记录或补充新的材料。
+            </p>
+          </el-alert>
 
           <el-alert
             v-if="saveError !== null"
@@ -578,6 +759,7 @@ onBeforeUnmount(() => {
               v-model="remarkDraft"
               type="textarea"
               :rows="2"
+              :disabled="selectedIsHistorical"
               placeholder="本次看房的备注（可选）"
             />
           </section>
@@ -603,7 +785,7 @@ onBeforeUnmount(() => {
 
             <div v-else class="checklist">
               <div v-for="item in checklistDrafts" :key="item.id" class="checklist-row">
-                <el-checkbox v-model="item.checked" />
+                <el-checkbox v-model="item.checked" :disabled="selectedIsHistorical" />
                 <div class="checklist-main">
                   <p class="checklist-text">{{ item.text }}</p>
                   <div class="checklist-meta">
@@ -615,10 +797,12 @@ onBeforeUnmount(() => {
                   <el-input
                     v-model="item.note"
                     size="small"
+                    :disabled="selectedIsHistorical"
                     placeholder="备注（可选）"
                   />
                 </div>
                 <el-button
+                  v-if="!selectedIsHistorical"
                   size="small"
                   text
                   type="danger"
@@ -636,10 +820,18 @@ onBeforeUnmount(() => {
                 <h5 class="section-title">观察记录</h5>
                 <p class="section-desc">
                   观察只追加、不修改；未经整理和确认的观察不是客观事实，也不是有效档案。
+                  可把已有材料关联到单条观察，作为现场观察的来源；历史轮次只读。
                 </p>
               </div>
               <span class="section-count">{{ (selectedViewing.observations ?? []).length }} 条</span>
             </header>
+
+            <p v-if="observationMaterialsLoading" class="section-note">
+              正在读取观察的材料关联…
+            </p>
+            <p v-else-if="observationMaterialsError !== null" class="field-error">
+              观察材料关联读取失败：{{ observationMaterialsError }}
+            </p>
 
             <EmptyState
               v-if="(selectedViewing.observations ?? []).length === 0"
@@ -656,6 +848,26 @@ onBeforeUnmount(() => {
               >
                 <span class="observation-time">{{ formatDateTime(observation.created_at) }}</span>
                 <p class="observation-content">{{ observation.content }}</p>
+                <div class="observation-foot">
+                  <span
+                    v-if="observationMaterialNames(observation.id) !== ''"
+                    class="observation-materials"
+                  >
+                    关联材料：{{ observationMaterialNames(observation.id) }}
+                  </span>
+                  <span v-else-if="!selectedIsHistorical" class="observation-materials-empty">
+                    未关联材料
+                  </span>
+                  <el-button
+                    v-if="!selectedIsHistorical"
+                    size="small"
+                    text
+                    type="primary"
+                    @click="openObservationLink(observation)"
+                  >
+                    关联材料
+                  </el-button>
+                </div>
               </li>
             </ol>
 
@@ -665,6 +877,7 @@ onBeforeUnmount(() => {
                 type="textarea"
                 :rows="3"
                 :maxlength="2000"
+                :disabled="selectedIsHistorical"
                 show-word-limit
                 placeholder="记录一条现场观察"
               />
@@ -674,7 +887,7 @@ onBeforeUnmount(() => {
                   type="primary"
                   class="rm-brand-btn"
                   :loading="observationSubmitting"
-                  :disabled="observationText.trim() === ''"
+                  :disabled="selectedIsHistorical || observationText.trim() === ''"
                   @click="addObservation"
                 >
                   追加观察
@@ -683,9 +896,14 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <ViewingClaimsPanel :viewing="selectedViewing" />
+          <ViewingClaimsPanel :viewing="selectedViewing" :read-only="selectedIsHistorical" />
 
-          <ViewingMaterialsPanel :viewing="selectedViewing" :pid="pid" />
+          <ViewingMaterialsPanel
+            :viewing="selectedViewing"
+            :pid="pid"
+            :read-only="selectedIsHistorical"
+            :refresh-token="materialsRefreshToken"
+          />
         </section>
 
         <EmptyState
@@ -696,6 +914,16 @@ onBeforeUnmount(() => {
         />
       </div>
     </template>
+
+    <ObservationMaterialLinkDialog
+      :open="observationLinkTarget !== null"
+      :pid="pid"
+      :viewing-id="selectedViewing?.id ?? ''"
+      :observation="observationLinkTarget"
+      :read-only="selectedIsHistorical"
+      @close="closeObservationLink"
+      @linked="onObservationMaterialLinked"
+    />
   </div>
 </template>
 
@@ -846,6 +1074,12 @@ onBeforeUnmount(() => {
   color: #6b7280;
 }
 
+.history-round-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .detail-actions {
   display: flex;
   align-items: center;
@@ -965,6 +1199,31 @@ onBeforeUnmount(() => {
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.observation-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.observation-materials {
+  font-size: 12px;
+  color: #2e6cc5;
+  overflow-wrap: anywhere;
+}
+
+.observation-materials-empty {
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+.section-note {
+  margin: 0;
+  font-size: 12px;
+  color: #6b7280;
 }
 
 .observation-form {

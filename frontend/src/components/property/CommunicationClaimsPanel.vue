@@ -65,6 +65,13 @@ const pendingCount = computed(
   () => claims.value.filter((claim) => claim.disposition === "pending").length,
 )
 
+/**
+ * B-04 V1.1：沟通 Claim 入档暂停。
+ * 正式字段映射与 archive 契约完成前，不允许把沟通原文直接写成 confirmed Item；
+ * 已有入档记录仍可查看，其他四档处置（新建问题/关联已有问题/仅保留/忽略）不受影响。
+ */
+const COMMUNICATION_ARCHIVE_PAUSED = true
+
 const versionById = computed(() => {
   const map = new Map<string, number>()
   const communication = props.communication
@@ -215,6 +222,10 @@ async function performDispose(
   if (busyClaimId.value !== null) {
     return
   }
+  if (action === "archive" && COMMUNICATION_ARCHIVE_PAUSED) {
+    actionError.value = "沟通条目写入档案暂停：等待正式字段映射与 archive 接口支持。"
+    return
+  }
   const needsContent = action === "archive" || action === "create_issue" || action === "keep"
   if (needsContent && content.trim() === "") {
     actionError.value = "条目内容不能为空"
@@ -295,6 +306,12 @@ function disposeTitle(action: ClaimDisposeAction): string {
 
 function disposeMessage(claim: Claim, action: ClaimDisposeAction): string {
   if (action === "archive") {
+    if (claim.claim_type === "commitment") {
+      return "写入档案将记录该承诺或条件本身（已确认信息项），不代表承诺已经履行或已成为事实；原始摘录仍保留。请核对候选内容后再确认。"
+    }
+    if (claim.claim_type === "open_question") {
+      return "该条目是待确认事项；写入档案只记录当前表述，不代表事实已确认。若信息不明确，建议转为问题或仅保留。原始摘录仍保留。"
+    }
     return "写入档案后将创建一条已确认信息项，不再属于待处置候选。原始摘录仍保留。"
   }
   if (action === "create_issue") {
@@ -310,6 +327,10 @@ function disposeMessage(claim: Claim, action: ClaimDisposeAction): string {
 
 async function requestDispose(claim: Claim, action: ClaimDisposeAction): Promise<void> {
   if (!isPending(claim) || isInteractionLocked()) {
+    return
+  }
+  if (action === "archive" && COMMUNICATION_ARCHIVE_PAUSED) {
+    actionError.value = "沟通条目写入档案暂停：等待正式字段映射与 archive 接口支持。"
     return
   }
   if (action === "link_issue") {
@@ -401,7 +422,8 @@ onBeforeUnmount(() => {
       <div>
         <h4 class="section-title">候选承诺与条目</h4>
         <p class="section-desc">
-          Agent 提取的候选不是已确认事实；未审核不是已落实约定。写入档案直接成为已确认信息项，不经过 F13。
+          Agent 提取的候选不是已确认事实；未审核不是已落实约定。沟通条目写入档案已暂停，
+          等待正式字段映射与 archive 接口支持。
         </p>
       </div>
       <div class="section-actions">
@@ -409,6 +431,19 @@ onBeforeUnmount(() => {
         <el-button size="small" :disabled="loading" @click="refreshAll">刷新</el-button>
       </div>
     </header>
+
+    <el-alert
+      v-if="COMMUNICATION_ARCHIVE_PAUSED"
+      type="info"
+      title="沟通条目写入档案暂停"
+      show-icon
+      :closable="false"
+    >
+      <p class="archive-paused-note">
+        当前接口尚未提供 V1.1 所需的 Claim 结构化候选值与字段映射，沟通原文不能直接写成
+        confirmed Item。仍可使用新建问题、关联已有问题、仅保留或忽略；已有入档记录与原文可继续查看。
+      </p>
+    </el-alert>
 
     <el-alert
       v-if="actionError !== null"
@@ -467,10 +502,10 @@ onBeforeUnmount(() => {
             v-model="draftContents[claim.id]"
             type="textarea"
             :rows="2"
-            placeholder="条目内容（入档/建问题以修改后内容为准）"
+            placeholder="条目内容（新建问题以修改后内容为准）"
           />
           <p class="claim-note">
-            原始摘录保留；修改后入档以当前内容为准。
+            原始摘录保留；新建问题以当前内容为准。
           </p>
         </template>
         <p v-else class="claim-content">{{ claimContent(claim) }}</p>
@@ -489,6 +524,7 @@ onBeforeUnmount(() => {
 
         <div v-if="isPending(claim)" class="claim-actions">
           <el-button
+            v-if="!COMMUNICATION_ARCHIVE_PAUSED"
             size="small"
             type="primary"
             class="rm-brand-btn"
@@ -661,6 +697,12 @@ onBeforeUnmount(() => {
   margin: 4px 0 0;
   font-size: 11px;
   color: #9ca3af;
+  line-height: 1.6;
+}
+
+.archive-paused-note {
+  margin: 4px 0 0;
+  font-size: 12px;
   line-height: 1.6;
 }
 

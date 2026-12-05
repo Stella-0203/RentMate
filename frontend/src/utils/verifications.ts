@@ -4,7 +4,8 @@
  * ENUM_DICTIONARY 未提供 verification_task.status 文案（yaml 只有 processing/completed），
  * 本文件为前端临时展示映射；处置状态与证据角色文案仍使用 types/enums.ts 的字典映射。
  *
- * M08 暂缓：页面只读展示接口返回的任务与十项，不推断完成、不生成签约安全结论。
+ * 页面展示接口返回的任务与十项；逐项处置只记录用户判断，不改档案，
+ * 也不生成“合同有效/签约安全”结论。
  */
 import type {
   VerificationDisposition,

@@ -6,7 +6,8 @@
  *   - 必填 name/category/nature/value_type；值只开放 value_text/value_number/value_unit；
  *   - 创建结果一律为 pending，必须回到待确认区经 F13 确认后才进入有效档案；
  *   - 不发送 item_code：F16 方案字段表未包含该输入项；
- *   - boolean/enum 也以文本录入（契约未定义 value_bool / 枚举值）。
+ *   - enum 以文本录入；boolean 手动录入暂停，等待 value_bool 契约补齐（C 类接口缺口）。
+ *     现有 Boolean 待确认项仍可在档案中查看、按原值确认或排除。
  *
  * 本组件只负责表单与提交；成功后由父组件刷新档案并展示待确认区。
  */
@@ -47,9 +48,14 @@ const DEFAULT_CATEGORIES = [
 
 const NATURE_SUGGESTIONS = ["客观属性", "费用信息", "条件约定", "用户观察", "用户评价"] as const
 
+/**
+ * B-03 V1.1：value_bool 契约补齐前，暂停手动创建新的 Boolean 信息项。
+ * 选项保留但禁用，避免用户通过空值创建流程绕过限制。
+ */
 const VALUE_TYPE_OPTIONS = Object.entries(ITEM_VALUE_TYPE_TEXT).map(([value, label]) => ({
   value: value as ItemValueType,
-  label,
+  label: value === "boolean" ? `${label}（暂停）` : label,
+  disabled: value === "boolean",
 }))
 
 const FIELD_LABELS: Record<string, string> = {
@@ -71,6 +77,8 @@ const form = reactive({
   value_type: "text" as ItemValueType,
   valueText: "",
   valueNumber: "",
+  /** Boolean 二选一控件的本地值；契约未开放 value_bool，当前仅用于展示控件 */
+  valueBool: null as boolean | null,
   valueUnit: "",
   conditionLabel: "",
 })
@@ -95,17 +103,16 @@ const valuePlaceholder = computed(() => {
   if (form.value_type === "number") {
     return "例如 4500"
   }
-  if (form.value_type === "boolean") {
-    return "以文本录入，例如 是 / 否"
-  }
   if (form.value_type === "enum") {
     return "以文本录入，例如 押二付一"
   }
   return "例如 房东承担物业费"
 })
 
-const showTextValue = computed(() => form.value_type !== "number")
-const showBooleanNote = computed(() => form.value_type === "boolean")
+const showTextValue = computed(
+  () => form.value_type !== "number" && form.value_type !== "boolean",
+)
+const showBooleanInput = computed(() => form.value_type === "boolean")
 
 function serverError(...keys: string[]): string | undefined {
   for (const key of keys) {
@@ -124,6 +131,7 @@ function resetForm(): void {
   form.value_type = "text"
   form.valueText = ""
   form.valueNumber = ""
+  form.valueBool = null
   form.valueUnit = ""
   form.conditionLabel = ""
   submitError.value = null
@@ -184,6 +192,10 @@ function requestCancel(): void {
 }
 
 function buildBody(): ManualItemCreateInput | null {
+  if (form.value_type === "boolean") {
+    serverErrors.value_type = "Boolean 手动录入暂停：等待 value_bool 接口支持"
+    return null
+  }
   const isNumber = form.value_type === "number"
   const rawNumber = form.valueNumber.trim()
   if (isNumber && rawNumber !== "" && !Number.isFinite(Number(rawNumber))) {
@@ -197,6 +209,7 @@ function buildBody(): ManualItemCreateInput | null {
     value_type: form.value_type,
     value_text: isNumber ? null : form.valueText.trim() === "" ? null : form.valueText,
     value_number: isNumber && rawNumber !== "" ? Number(rawNumber) : null,
+    // Boolean 手动录入已在入口暂停；请求体不发送 value_bool。
     value_unit: form.valueUnit.trim() === "" ? null : form.valueUnit.trim(),
     condition_label: form.conditionLabel.trim() === "" ? null : form.conditionLabel.trim(),
   }
@@ -318,24 +331,34 @@ watch(
             :key="option.value"
             :label="option.label"
             :value="option.value"
+            :disabled="option.disabled"
           />
         </el-select>
       </el-form-item>
+      <p class="field-note">
+        「是否」类型手动录入暂停：等待 <code>value_bool</code> 接口支持；已有 Boolean
+        待确认项仍可查看、按原值确认或排除。
+      </p>
 
       <el-form-item
         label="值"
-        :prop="showTextValue ? 'valueText' : 'valueNumber'"
+        :prop="showTextValue ? 'valueText' : form.value_type === 'number' ? 'valueNumber' : undefined"
         :error="serverError('value_text', 'value_number')"
       >
+        <el-radio-group v-if="showBooleanInput" v-model="form.valueBool" disabled>
+          <el-radio-button :value="true">是</el-radio-button>
+          <el-radio-button :value="false">否</el-radio-button>
+        </el-radio-group>
         <el-input
-          v-if="showTextValue"
+          v-else-if="showTextValue"
           v-model="form.valueText"
           :placeholder="valuePlaceholder"
         />
         <el-input v-else v-model="form.valueNumber" inputmode="decimal" placeholder="例如 4500" />
       </el-form-item>
-      <p v-if="showBooleanNote" class="field-note">
-        「是否」类型的确认请求体未定义 <code>value_bool</code>；本批保存为待确认后，确认动作需等待契约补充。
+      <p v-if="showBooleanInput" class="field-note">
+        「是否」类型应使用二选一控件；当前 OpenAPI 创建与确认请求均未开放
+        <code>value_bool</code>（C 类接口缺口），手动录入已暂停，当前不能保存新的 Boolean 信息项。
       </p>
 
       <el-form-item label="单位" prop="valueUnit" :error="serverErrors.value_unit">
