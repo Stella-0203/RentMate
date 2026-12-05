@@ -145,7 +145,7 @@ def test_0011_upgrade_data_downgrade_and_empty_downgrade() -> None:
             version = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            assert version == "0013_contract_job_unique"
+            assert version == "0015_comparison_idempotency"
 
         with engine.begin() as connection:
             connection.execute(
@@ -176,7 +176,7 @@ def test_0011_upgrade_data_downgrade_and_empty_downgrade() -> None:
             version = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            assert version == "0013_contract_job_unique"
+            assert version == "0015_comparison_idempotency"
             assert connection.execute(
                 text("SELECT count(*) FROM verification_tasks")
             ).scalar_one() == 1

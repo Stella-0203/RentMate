@@ -39,6 +39,13 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/plans/{plan_id}/requirements",
         "/api/v1/requirements/{rid}",
         "/api/v1/plans/{plan_id}/properties",
+        "/api/v1/plans/{plan_id}/comparisons",
+        "/api/v1/comparisons/{cid}",
+        "/api/v1/comparisons/{cid}/properties",
+        "/api/v1/comparisons/{cid}/properties/{property_id}",
+        "/api/v1/comparisons/{cid}/generate",
+        "/api/v1/comparisons/{cid}/results",
+        "/api/v1/results/{rid}",
         "/api/v1/properties/{pid}",
         "/api/v1/properties/{pid}/overview",
         "/api/v1/properties/{pid}/materials",
@@ -111,3 +118,10 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
     assert "post" in paths["/api/v1/verifications/{vid}/recheck"]
     assert "get" in paths["/api/v1/jobs/{job_id}"]
     assert "get" in paths["/api/v1/jobs"]
+    assert {"get", "post"} <= set(paths["/api/v1/plans/{plan_id}/comparisons"])
+    assert {"get", "patch"} <= set(paths["/api/v1/comparisons/{cid}"])
+    assert "post" in paths["/api/v1/comparisons/{cid}/properties"]
+    assert "delete" in paths["/api/v1/comparisons/{cid}/properties/{property_id}"]
+    assert "post" in paths["/api/v1/comparisons/{cid}/generate"]
+    assert "get" in paths["/api/v1/comparisons/{cid}/results"]
+    assert "get" in paths["/api/v1/results/{rid}"]

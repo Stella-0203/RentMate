@@ -200,6 +200,13 @@ def test_build_context_reads_parsed_text_and_reuses_effective_values(tmp_path: P
                 value_type="number",
             ),
             CatalogEntry(
+                item_code="deposit_amount",
+                name="押金",
+                category="cost",
+                nature="fact",
+                value_type="number",
+            ),
+            CatalogEntry(
                 item_code="payment_terms",
                 name="付款方式",
                 category="cost",
@@ -260,9 +267,10 @@ def test_formal_catalog_is_available_for_empty_property(tmp_path: Path) -> None:
     assert context.values == []
     assert [entry.item_code for entry in context.catalog] == [
         "rent_monthly",
+        "deposit_amount",
         "payment_terms",
     ]
-    assert [entry.name for entry in context.catalog] == ["月租金", "付款方式"]
+    assert [entry.name for entry in context.catalog] == ["月租金", "押金", "付款方式"]
 
 
 def test_formal_catalog_deduplicates_existing_code_and_keeps_custom_items(tmp_path: Path) -> None:

@@ -26,6 +26,8 @@ from app.modules.archive.item_models import (
 )
 from app.modules.archive.models import Material
 from app.modules.archive.item_repo import lock_open_difference
+from app.modules.archive.items_service import add_material_assertion, comparison_input_state
+from app.modules.archive.service import delete_material
 from app.shared.errors import AppError
 from tests.test_information_items import (
     _actor,
@@ -38,6 +40,8 @@ from tests.test_information_items import (
     _open,
     _post,
     _seed,
+    _stored_item,
+    _stored_material,
 )
 
 
@@ -60,6 +64,108 @@ def test_new_statement_opens_one_difference_without_changing_the_value(tmp_path:
         baseline_id = uuid.UUID(client.get(f"/api/v1/items/{created['id']}").json()["assertions"][0]["id"])
         assert roles[baseline_id] == "baseline"
         assert [row["event_type"] for row in _history(client, created["id"])][-1] == "difference_opened"
+
+
+def test_difference_open_bumps_item_updated_at_for_comparison(tmp_path: Path) -> None:
+    with _api(tmp_path) as client:
+        user_id, _plan_id, property_id = _seed(client)
+        created = _create(client, property_id, value_text="4500")
+        _confirm(client, created["id"], created["version"])
+        with _open(client.app) as session:
+            before = session.get(InformationItem, uuid.UUID(created["id"])).updated_at
+
+        _register(client, user_id, created["id"], "合同写 4800", "4800")
+
+        with _open(client.app) as session:
+            item = session.get(InformationItem, uuid.UUID(created["id"]))
+            assert item is not None and item.updated_at > before
+            [state] = comparison_input_state(session, _actor(user_id), [property_id])
+            assert state.item_count == 1
+            assert state.max_updated_at == item.updated_at
+
+
+def test_comparison_input_state_tracks_confirm_exclude_and_restore(tmp_path: Path) -> None:
+    with _api(tmp_path) as client:
+        user_id, _plan_id, property_id = _seed(client)
+        created = _create(client, property_id, value_text="4500")
+        confirmed = _confirm(client, created["id"], created["version"])
+        with _open(client.app) as session:
+            [state] = comparison_input_state(session, _actor(user_id), [property_id])
+            assert state.item_count == 1
+            assert state.max_updated_at is not None
+
+        excluded = _post(
+            client,
+            f"/api/v1/items/{created['id']}/exclude",
+            {"version": confirmed["version"]},
+        )
+        with _open(client.app) as session:
+            [state] = comparison_input_state(session, _actor(user_id), [property_id])
+            assert state.item_count == 0
+            assert state.max_updated_at is None
+
+        _post(
+            client,
+            f"/api/v1/items/{created['id']}/restore",
+            {"version": excluded["version"]},
+        )
+        with _open(client.app) as session:
+            [state] = comparison_input_state(session, _actor(user_id), [property_id])
+            assert state.item_count == 1
+            assert state.max_updated_at is not None
+
+
+def test_material_source_deletion_bumps_confirmed_item_updated_at(tmp_path: Path) -> None:
+    with _api(tmp_path) as client:
+        user_id, plan_id, property_id = _seed(client)
+        created = _create(client, property_id, value_text="4500")
+        _confirm(client, created["id"], created["version"])
+        with _open(client.app) as session:
+            material = _stored_material(session, plan_id, user_id, "source.txt")
+            add_material_assertion(
+                session,
+                _actor(user_id),
+                uuid.UUID(created["id"]),
+                material.id,
+                "4500",
+                content_text="4500",
+            )
+            session.commit()
+            material_id = material.id
+            before = session.get(InformationItem, uuid.UUID(created["id"])).updated_at
+
+        with _open(client.app) as session:
+            delete_material(session, _actor(user_id), material_id)
+            session.commit()
+
+        with _open(client.app) as session:
+            item = session.get(InformationItem, uuid.UUID(created["id"]))
+            assert item is not None and item.updated_at > before
+
+
+def test_material_assertion_bumps_only_when_source_status_changes(tmp_path: Path) -> None:
+    with _api(tmp_path) as client:
+        user_id, plan_id, property_id = _seed(client)
+        with _open(client.app) as session:
+            item = _stored_item(session, property_id, value_text="4500")
+            first = _stored_material(session, plan_id, user_id, "first.txt")
+            second = _stored_material(session, plan_id, user_id, "second.txt")
+            session.commit()
+            item_id = item.id
+            before = item.updated_at
+            add_material_assertion(
+                session, _actor(user_id), item_id, first.id, "4500", content_text="4500"
+            )
+            session.commit()
+            after_first = session.get(InformationItem, item_id).updated_at
+            assert after_first > before
+
+            add_material_assertion(
+                session, _actor(user_id), item_id, second.id, "4500", content_text="4500"
+            )
+            session.commit()
+            after_second = session.get(InformationItem, item_id).updated_at
+            assert after_second == after_first
 
 
 def test_second_statement_merges_and_duplicate_source_is_ignored(tmp_path: Path) -> None:

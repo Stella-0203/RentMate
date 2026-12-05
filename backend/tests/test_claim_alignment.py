@@ -9,6 +9,7 @@ from app.modules.extraction.alignment import (
     AlignmentItem,
     ClaimAligner,
     derive_claim_eligibility,
+    normalize_text,
 )
 
 PROPERTY = uuid.uuid4()
@@ -86,6 +87,18 @@ def test_archived_confirmed_is_archive_identity() -> None:
     assert eligibility.available_for_verification is True
     assert eligibility.reason == "item_confirmed"
     assert eligibility.excluded_hint is False
+
+
+def test_normalize_text_trims_collapses_casefolds_and_keeps_internal_space() -> None:
+    assert normalize_text(None) == ""
+    assert normalize_text("  含  物业费 \n") == "含 物业费"
+    assert normalize_text("含 物业费") == "含 物业费"
+    assert normalize_text("含\t物业费") == "含 物业费"
+    assert normalize_text("含物业费") == "含物业费"
+    assert normalize_text("Rent Included") == "rent included"
+    assert normalize_text("RENT INCLUDED") == "rent included"
+    # The presence of an internal space is significant.
+    assert normalize_text("含 物业费") != normalize_text("含物业费")
 
 
 def test_kept_commitment_is_communication_claim() -> None:
