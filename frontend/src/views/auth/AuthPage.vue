@@ -8,19 +8,25 @@
  *   - redirect 仅接受站内相对路径（以 "/" 开头、非 "//"、不含 "://"），拒绝外部 URL；
  *   - 注册 422 的 details（[{field, issue}]）尽量映射为对应表单字段错误，
  *     无法映射的保留在错误提示区，不吞错误；
- *   - Mock 演示提示只描述开发演示环境的登录规则，不代表真实生产环境认证。
+ *   - Mock 演示提示只描述开发演示环境的登录规则，不代表真实生产环境认证；
+ *     认证接口配置为真实后端（VITE_REAL_API 命中）时隐藏该提示，避免误导。
  */
 import { computed, reactive, ref } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import type { FormInstance, FormRules } from "element-plus"
 import { useAuthStore } from "../../stores/auth"
 import { ApiClientError } from "../../api/client"
+import { shouldUseRealApi } from "../../api/endpoint-mode"
 import { useMock } from "../../config"
 import PrivacyDialog from "../../components/PrivacyDialog.vue"
 
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
+
+/** 认证接口是否走真实后端（混合 / 全真实模式）：决定是否展示 Mock 演示提示 */
+const loginViaRealApi = shouldUseRealApi("POST", "/auth/login")
+const registerViaRealApi = shouldUseRealApi("POST", "/auth/register")
 
 /** 管理员测试身份仅在开发 + Mock + 显式环境变量下展示；凭据不写入源码 */
 const devAdminEmail =
@@ -259,6 +265,7 @@ async function retryInit(): Promise<void> {
   <div class="auth-page">
     <el-card class="auth-card">
       <div class="auth-brand">
+        <div class="auth-logo" aria-hidden="true">R</div>
         <h1>RentMate</h1>
         <p>租房全流程助手 · 登录后管理你的租房计划</p>
       </div>
@@ -279,7 +286,7 @@ async function retryInit(): Promise<void> {
 
       <div v-show="mode === 'login'">
         <el-alert v-if="loginError" type="error" :title="loginError" show-icon class="form-alert" />
-        <el-alert type="info" :closable="false" class="demo-hint">
+        <el-alert v-if="!loginViaRealApi" type="info" :closable="false" class="demo-hint">
           <template #title>
             开发演示登录规则：邮箱 stella@example.com，密码任意非空字符串。仅适用于 Mock 演示环境，不代表真实生产环境的认证方式。
           </template>
@@ -350,7 +357,7 @@ async function retryInit(): Promise<void> {
           <el-button type="primary" class="submit-button" :loading="registerSubmitting" @click="handleRegister">
             注册
           </el-button>
-          <p class="form-hint">演示环境注册仅建立临时会话：登出后该账号无法再次登录，数据不会长期保存。</p>
+          <p v-if="!registerViaRealApi" class="form-hint">演示环境注册仅建立临时会话：登出后该账号无法再次登录，数据不会长期保存。</p>
         </el-form>
         <p class="switch-hint">
           已有账号？
@@ -373,31 +380,53 @@ async function retryInit(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 32px 20px;
   box-sizing: border-box;
-  background: #f5f7fa;
+  background: var(--rm-bg);
 }
 
 .auth-card {
   width: 100%;
-  max-width: 420px;
+  max-width: 440px;
+  border-radius: var(--rm-radius-xl);
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.08);
+}
+
+.auth-card :deep(.el-card__body) {
+  padding: 28px;
 }
 
 .auth-brand {
-  text-align: center;
-  margin-bottom: 8px;
+  margin-bottom: 18px;
+  text-align: left;
+}
+
+.auth-logo {
+  width: 36px;
+  height: 36px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #3b82f6, #2563eb 58%, #1e40af);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+  font-weight: 800;
+  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.2);
 }
 
 .auth-brand h1 {
-  margin: 8px 0 4px;
+  margin: 0 0 4px;
+  color: var(--rm-text-strong);
   font-size: 24px;
-  letter-spacing: 1px;
+  font-weight: 750;
+  letter-spacing: -0.03em;
 }
 
 .auth-brand p {
-  margin: 0 0 12px;
-  color: #6b7280;
-  font-size: 13px;
+  margin: 0;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
 }
 
 .init-alert {
@@ -418,6 +447,12 @@ async function retryInit(): Promise<void> {
   margin-bottom: 16px;
 }
 
+.demo-hint :deep(.el-alert__title) {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+
 .demo-actions {
   display: flex;
   align-items: center;
@@ -428,30 +463,45 @@ async function retryInit(): Promise<void> {
 .admin-test-hint {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .submit-button {
   width: 100%;
+  height: 36px;
 }
 
 .switch-hint {
   margin: 16px 0 0;
   text-align: center;
-  font-size: 14px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
 }
 
 .form-hint {
   margin: 12px 0 0;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
   line-height: 1.6;
 }
 
 .auth-footer {
   text-align: center;
   margin-top: 4px;
+}
+
+@media (max-width: 480px) {
+  .auth-page {
+    padding: 20px 16px;
+  }
+
+  .auth-card :deep(.el-card__body) {
+    padding: 22px 18px;
+  }
+
+  .auth-brand h1 {
+    font-size: 22px;
+  }
 }
 </style>

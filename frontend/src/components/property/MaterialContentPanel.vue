@@ -261,7 +261,7 @@ onBeforeUnmount(() => {
 .content-loading {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .content-head {
@@ -274,14 +274,14 @@ onBeforeUnmount(() => {
 .content-name {
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
 .content-meta {
   margin: 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
@@ -289,9 +289,9 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 8px 10px;
   border: 1px solid #fcd34d;
-  border-radius: 4px;
-  background: #fffbeb;
-  color: #92400e;
+  border-radius: var(--rm-radius);
+  background: var(--rm-warning-soft);
+  color: var(--rm-warning);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -299,12 +299,12 @@ onBeforeUnmount(() => {
 .content-text {
   margin: 0;
   padding: 10px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
-  background: #f8fafc;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
   font-size: 13px;
   line-height: 1.7;
-  color: #1f2937;
+  color: var(--rm-text-strong);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 360px;
@@ -316,23 +316,23 @@ onBeforeUnmount(() => {
   max-width: 100%;
   max-height: 360px;
   object-fit: contain;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
 .content-pdf {
   width: 100%;
   height: 420px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
 .download-link {
   display: inline-block;
   font-size: 13px;
-  color: #2e6cc5;
+  color: var(--rm-primary-strong);
 }
 
 @media (max-width: 768px) {

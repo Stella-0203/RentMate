@@ -45,6 +45,14 @@ const archiveLink = computed(() => {
   return `/plans/${planId}/properties/${pid}?tab=archive`
 })
 
+/** 已确认事项集中为一个列表卡片；其余状态保持原有卡片列表 */
+const confirmedItems = computed(() =>
+  items.value.filter((item) => item.confirm_status === "confirmed"),
+)
+const otherItems = computed(() =>
+  items.value.filter((item) => item.confirm_status !== "confirmed"),
+)
+
 function confirmTone(status: Item["confirm_status"]): "neutral" | "success" | "warning" | "danger" {
   if (status === "confirmed") {
     return "success"
@@ -95,13 +103,12 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
 </script>
 
 <template>
-  <section class="material-claims" aria-label="材料提取候选">
+  <section class="material-claims" aria-label="材料提取事项">
     <header class="claims-head">
       <div>
-        <h4 class="section-title">提取候选（{{ items.length }}）</h4>
-        <p class="section-desc">
-          本材料参与产生或支撑的信息项候选。候选未经确认不是已确认档案，也不会因为出现在这里
-          而自动进入比较或问题依据。
+        <h4 class="section-title">提取事项（{{ items.length }}）</h4>
+        <p v-if="otherItems.length > 0" class="section-desc">
+          待确认候选不是已确认档案。
         </p>
       </div>
       <el-button size="small" :disabled="loading" @click="loadItems">刷新</el-button>
@@ -111,52 +118,88 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
     <ErrorState
       v-else-if="error !== null"
       :message="error"
-      hint="材料提取候选加载失败，请重试。"
+      hint="材料提取事项加载失败，请重试。"
       @retry="loadItems"
     />
 
     <template v-else>
       <EmptyState
         v-if="items.length === 0"
-        title="暂无提取候选"
-        description="该材料尚未产生可展示的信息项候选；Mock/后端未返回候选时，本页不自行编造。"
+        title="暂无提取事项"
+        description="该材料尚未产生可展示的信息项。"
         compact
       />
 
-      <ul v-else class="claim-list">
-        <li v-for="item in items" :key="item.id" class="claim-item">
-          <div class="claim-main">
-            <div class="claim-title-row">
-              <span class="claim-name">{{ item.name }}</span>
-              <StatusBadge
-                :text="ITEM_CONFIRM_STATUS_TEXT[item.confirm_status]"
-                :tone="confirmTone(item.confirm_status)"
-              />
-              <StatusBadge
-                v-if="item.has_open_difference"
-                text="存在差异"
-                tone="warning"
-              />
+      <template v-else>
+        <section v-if="confirmedItems.length > 0" class="confirmed-section">
+          <h5 class="group-title">已确认事项（{{ confirmedItems.length }}）</h5>
+          <div class="confirmed-card">
+            <div
+              v-for="item in confirmedItems"
+              :key="item.id"
+              class="confirmed-row"
+            >
+              <div class="confirmed-main">
+                <span class="confirmed-name">{{ item.name }}</span>
+                <span class="confirmed-value">{{ formatItemValue(item) }}</span>
+              </div>
+              <div class="confirmed-side">
+                <StatusBadge
+                  v-if="item.has_open_difference"
+                  text="存在差异"
+                  tone="warning"
+                />
+                <StatusBadge
+                  v-if="item.source_status !== 'available'"
+                  :text="ITEM_SOURCE_STATUS_TEXT[item.source_status]"
+                  :tone="item.source_status === 'unavailable' ? 'danger' : 'warning'"
+                />
+                <el-button size="small" text type="primary" @click="selectedItem = item">
+                  查看来源
+                </el-button>
+              </div>
             </div>
-            <p class="claim-value">{{ formatItemValue(item) }}</p>
-            <p class="claim-meta">
-              {{ ITEM_VALUE_TYPE_TEXT[item.value_type] }} ·
-              {{ ITEM_SOURCE_STATUS_TEXT[item.source_status] }} ·
-              断言 {{ item.assertion_count }} 条
-            </p>
           </div>
-          <el-button size="small" text type="primary" @click="selectedItem = item">
-            查看来源
-          </el-button>
-        </li>
-      </ul>
+        </section>
 
-      <p class="claims-note">
-        材料级候选没有独立处置接口；如需确认、排除或复核，请到
-        <router-link v-if="archiveLink !== ''" :to="archiveLink" class="archive-link">档案页签</router-link>
-        <span v-else>档案页签</span>
-        按信息项操作。本面板不自动确认，也不把候选内容当作已知事实。
-      </p>
+        <section v-if="otherItems.length > 0" class="other-section">
+          <h5 class="group-title">待确认及其他事项（{{ otherItems.length }}）</h5>
+          <ul class="claim-list">
+            <li v-for="item in otherItems" :key="item.id" class="claim-item">
+              <div class="claim-main">
+                <div class="claim-title-row">
+                  <span class="claim-name">{{ item.name }}</span>
+                  <StatusBadge
+                    :text="ITEM_CONFIRM_STATUS_TEXT[item.confirm_status]"
+                    :tone="confirmTone(item.confirm_status)"
+                  />
+                  <StatusBadge
+                    v-if="item.has_open_difference"
+                    text="存在差异"
+                    tone="warning"
+                  />
+                </div>
+                <p class="claim-value">{{ formatItemValue(item) }}</p>
+                <p class="claim-meta">
+                  {{ ITEM_VALUE_TYPE_TEXT[item.value_type] }} ·
+                  {{ ITEM_SOURCE_STATUS_TEXT[item.source_status] }} ·
+                  断言 {{ item.assertion_count }} 条
+                </p>
+              </div>
+              <el-button size="small" text type="primary" @click="selectedItem = item">
+                查看来源
+              </el-button>
+            </li>
+          </ul>
+
+          <p class="claims-note">
+            材料级候选没有独立处置接口；如需确认、排除或复核，请到
+            <router-link v-if="archiveLink !== ''" :to="archiveLink" class="archive-link">档案页签</router-link>
+            <span v-else>档案页签</span>
+            按信息项操作。本面板不自动确认，也不把候选内容当作已知事实。
+          </p>
+        </section>
+      </template>
     </template>
 
     <ItemSourceDrawer
@@ -173,7 +216,7 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
   flex-direction: column;
   gap: 8px;
   padding-top: 12px;
-  border-top: 1px solid #eef1f5;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .claims-head {
@@ -188,20 +231,82 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .section-desc {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .state-loading {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+}
+
+.confirmed-section,
+.other-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.group-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--rm-text-strong);
+}
+
+.confirmed-card {
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.confirmed-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.confirmed-row + .confirmed-row {
+  border-top: 1px solid var(--rm-border-soft);
+}
+
+.confirmed-main {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.confirmed-name {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--rm-text-strong);
+}
+
+.confirmed-value {
+  font-size: 13px;
+  color: var(--rm-text);
+  overflow-wrap: anywhere;
+}
+
+.confirmed-side {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .claim-list {
@@ -219,8 +324,8 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -238,35 +343,46 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
 .claim-name {
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .claim-value {
   margin: 4px 0 0;
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   overflow-wrap: anywhere;
 }
 
 .claim-meta {
   margin: 3px 0 0;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .claims-note {
   margin: 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .archive-link {
-  color: #2e6cc5;
+  color: var(--rm-primary-strong);
   text-decoration: none;
 }
 
 .archive-link:hover {
   text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+  .confirmed-row {
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .confirmed-side {
+    width: 100%;
+  }
 }
 </style>

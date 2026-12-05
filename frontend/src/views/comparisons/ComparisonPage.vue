@@ -142,6 +142,7 @@ interface DisplayCell {
 
 interface DisplayRow {
   dimension: ComparisonDimension
+  condition_label?: string | null
   cells: DisplayCell[]
 }
 
@@ -156,6 +157,7 @@ const displayRows = computed<DisplayRow[]>(() => {
   const rows = result.value?.rows ?? []
   return rows.map((row) => ({
     dimension: row.dimension,
+    condition_label: row.condition_label ?? null,
     cells: displayColumns.value.map((column) => ({
       column,
       cell: cellFor(row, column.property_id),
@@ -168,6 +170,7 @@ const displayCards = computed(() =>
     column,
     rows: displayRows.value.map((row) => ({
       dimension: row.dimension,
+      condition_label: row.condition_label,
       cell: row.cells.find((entry) => entry.column.property_id === column.property_id)?.cell,
     })),
   })),
@@ -762,9 +765,12 @@ watch(
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="row in displayRows" :key="row.dimension.sort_order">
+                <tr v-for="(row, rowIndex) in displayRows" :key="`${row.dimension.sort_order}-${row.condition_label ?? ''}-${rowIndex}`">
                   <th scope="row" class="dimension-cell">
                     <span class="dimension-name">{{ row.dimension.name }}</span>
+                    <span v-if="row.condition_label" class="dimension-condition">
+                      条件：{{ row.condition_label }}
+                    </span>
                     <span class="dimension-meta">
                       {{ COMPARISON_DIMENSION_SOURCE_TEXT[row.dimension.source] }}
                       <template v-if="row.dimension.note"> · {{ row.dimension.note }}</template>
@@ -825,12 +831,15 @@ watch(
             >
               <h2 class="card-title">{{ card.column.property_name }}</h2>
               <div
-                v-for="row in card.rows"
-                :key="`${card.column.property_id}-${row.dimension.sort_order}`"
+                v-for="(row, rowIndex) in card.rows"
+                :key="`${card.column.property_id}-${row.dimension.sort_order}-${row.condition_label ?? ''}-${rowIndex}`"
                 class="card-row"
               >
                 <p class="card-dimension">
                   {{ row.dimension.name }}
+                  <span v-if="row.condition_label" class="dimension-condition">
+                    条件：{{ row.condition_label }}
+                  </span>
                   <span class="dimension-meta">{{ COMPARISON_DIMENSION_SOURCE_TEXT[row.dimension.source] }}</span>
                 </p>
                 <template v-if="row.cell !== undefined">
@@ -1138,7 +1147,7 @@ watch(
 .state-loading {
   padding: 24px 0;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .result-head,
@@ -1161,14 +1170,14 @@ watch(
 .plan-title {
   margin: 0;
   font-size: 18px;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .result-meta,
 .plan-meta {
   margin: 6px 0 0;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .result-head-actions {
@@ -1192,14 +1201,14 @@ watch(
   flex-wrap: wrap;
   margin-top: 12px;
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .result-count-note {
   width: 100%;
   margin: 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -1216,46 +1225,53 @@ watch(
 
 .comparison-table th,
 .comparison-table td {
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--rm-border);
   padding: 10px;
   vertical-align: top;
   text-align: left;
 }
 
 .comparison-table thead th {
-  background: #f8fafc;
+  background: var(--rm-surface-subtle);
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .dimension-cell {
   width: 180px;
-  background: #fbfcfe;
+  background: var(--rm-surface-subtle);
 }
 
 .dimension-name {
   display: block;
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .dimension-meta {
   display: block;
   margin-top: 4px;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
+}
+
+.dimension-condition {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--rm-primary-strong);
 }
 
 .cell-value {
   font-size: 13px;
-  color: #111827;
+  color: var(--rm-text-strong);
   line-height: 1.5;
   word-break: break-word;
 }
 
 .cell-muted {
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .cell-badges {
@@ -1268,7 +1284,7 @@ watch(
 .cell-note {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #b45309;
+  color: var(--rm-warning);
 }
 
 .cell-foot {
@@ -1281,7 +1297,7 @@ watch(
 
 .cell-evidence {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .cell-empty {
@@ -1308,13 +1324,13 @@ watch(
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .dialog-desc {
   margin: 0 0 10px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -1339,9 +1355,9 @@ watch(
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
-  background: #fafafa;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
 }
 
 .dimension-edit-row {
@@ -1382,7 +1398,7 @@ watch(
 .option-desc {
   margin-left: 8px;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .section-head {
@@ -1397,12 +1413,12 @@ watch(
 .section-title {
   margin: 0;
   font-size: 14px;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .section-hint {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .dimension-list,
@@ -1424,8 +1440,8 @@ watch(
   gap: 8px;
   flex-wrap: wrap;
   padding: 8px 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -1434,8 +1450,8 @@ watch(
   min-width: 18px;
   height: 18px;
   border-radius: 9px;
-  background: #eef2f7;
-  color: #4b5563;
+  background: var(--rm-surface-subtle);
+  color: var(--rm-text-secondary);
   font-size: 11px;
   line-height: 18px;
   text-align: center;
@@ -1445,12 +1461,12 @@ watch(
 .dimension-note,
 .property-note {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .property-link {
   font-size: 13px;
-  color: #2e6cc5;
+  color: var(--rm-primary-strong);
   text-decoration: none;
 }
 
@@ -1460,7 +1476,7 @@ watch(
 
 .result-time {
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 @media (max-width: 768px) {
@@ -1481,33 +1497,33 @@ watch(
     flex: 0 0 84%;
     scroll-snap-align: start;
     background: #ffffff;
-    border: 1px solid #e4e7ed;
-    border-radius: 6px;
+    border: 1px solid var(--rm-border);
+    border-radius: var(--rm-radius);
     padding: 12px;
-    box-shadow: 0 0 8px rgba(0, 0, 0, 0.08);
+    box-shadow: var(--rm-shadow-card);
   }
 
   .card-title {
     margin: 0 0 10px;
     font-size: 14px;
-    color: #111827;
+    color: var(--rm-text-strong);
   }
 
   .card-row {
     padding: 8px 0;
-    border-top: 1px solid #f1f5f9;
+    border-top: 1px solid var(--rm-surface-subtle);
   }
 
   .card-dimension {
     margin: 0 0 4px;
     font-size: 12px;
-    color: #6b7280;
+    color: var(--rm-text-secondary);
   }
 
   .card-value {
     margin: 0;
     font-size: 13px;
-    color: #111827;
+    color: var(--rm-text-strong);
     word-break: break-word;
   }
 }

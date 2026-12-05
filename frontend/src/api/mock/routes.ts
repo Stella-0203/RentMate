@@ -25,6 +25,8 @@
 import type {
   AdminOverview,
   ApiError,
+  ArchiveNewItemInput,
+  ArchiveValueInput,
   Assertion,
   ChecklistItem,
   ChecklistItemSourceType,
@@ -51,6 +53,7 @@ import type {
   Job,
   JobStatus,
   Material,
+  MaterialType,
   PageMeta,
   Plan,
   Property,
@@ -161,6 +164,14 @@ interface MockRoute {
 
 let mockRequestIdCounter = 0
 
+/** 问题日志 id：契约 bigserial 整数，避免沿用 UUID 字符串 */
+let mockIssueLogIdCounter = 1000
+
+function nextMockIssueLogId(): number {
+  mockIssueLogIdCounter += 1
+  return mockIssueLogIdCounter
+}
+
 /** 看房整理幂等键 → job_id（页面刷新后随模块重置） */
 const mockOrganizeJobs = new Map<string, string>()
 
@@ -220,8 +231,28 @@ function normalizeRequestPath(rawPath: string): string {
   return path
 }
 
-/** 与路由模式匹配；":name" 段提取为参数，段数不符或字面量不一致返回 null */
-function matchPattern(pattern: string, path: string): Record<string, string> | null {
+/** Mock 上传材料类型推导（与后端 material_type 值域一致；最终以后端校验为准） */
+function materialTypeForUpload(mimeType: string, isPaste: boolean): MaterialType {
+  if (isPaste) {
+    return "text"
+  }
+  const mime = mimeType.trim().toLowerCase()
+  if (mime.startsWith("image/")) {
+    return "image"
+  }
+  if (mime === "application/pdf") {
+    return "pdf"
+  }
+  if (mime.includes("wordprocessingml") || mime === "application/msword") {
+    return "word"
+  }
+  if (mime.startsWith("text/") || mime === "application/json") {
+    return "text"
+  }
+  return "other"
+}
+
+/** 与路由模式匹配；":name" 段提取为参数，段数不符或字面量不一致返回 null */function matchPattern(pattern: string, path: string): Record<string, string> | null {
   const patternSegments = pattern.split("/").filter((s) => s !== "")
   const pathSegments = path.split("/").filter((s) => s !== "")
   if (patternSegments.length !== pathSegments.length) {
@@ -1244,6 +1275,8 @@ function extractCommunicationClaims(communication: Communication, version: Commu
       resulting_item_id: null,
       resulting_issue_id: null,
       available_for_verification: false,
+      created_at: nowIso(),
+      current_round: true,
     }
     mockClaims.add(claim)
   }
@@ -1259,16 +1292,11 @@ function claimNature(claimType: Claim["claim_type"]): string {
   return "用户观察"
 }
 
-/** 写入档案：创建已确认信息项 + 以条目来源为载体的基线断言（Mock 行为） */
-function archiveClaimItem(claim: Claim, content: string): ItemDetail {
-  const property = requireProperty(claim.property_id)
-  const itemId = crypto.randomUUID()
-  const now = nowIso()
-  // 断言来源类型必须与条目来源一致：看房观察（carrier=观察 id）/ 沟通（carrier=版本 id）。
-  // 写死 communication 会让 F15 把看房来源误判为沟通版本，无法定位原文。
+/** 条目来源断言：看房观察（carrier=观察 id）/ 沟通（carrier=版本 id） */
+function buildClaimAssertion(claim: Claim, itemId: string, content: string): Assertion {
   const sourceType: Assertion["source_type"] =
     claim.source_kind === "viewing_observation" ? "viewing_observation" : "communication"
-  const assertion: Assertion = {
+  return {
     id: crypto.randomUUID(),
     item_id: itemId,
     source_type: sourceType,
@@ -1279,28 +1307,155 @@ function archiveClaimItem(claim: Claim, content: string): ItemDetail {
     source_status: "available",
     is_baseline: true,
   }
-  const name = content.length > 60 ? `${content.slice(0, 60)}…` : content
+}
+
+interface ArchiveValueFields {
+  value_text: string | null
+  value_number: number | null
+  value_bool: boolean | null
+  value_unit: string | null
+}
+
+function archiveValueFields(value: ArchiveValueInput): ArchiveValueFields {
+  const filled = [value.value_text, value.value_number, value.value_bool].filter(
+    (entry) => entry !== null && entry !== undefined,
+  )
+  if (filled.length !== 1) {
+    throw mockError(422, "VALIDATION_FAILED", "入档值必须且只能填写一种类型", [
+      { field: "value", issue: "invalid" },
+    ])
+  }
+  return {
+    value_text: value.value_text ?? null,
+    value_number: value.value_number ?? null,
+    value_bool: value.value_bool ?? null,
+    value_unit: value.value_unit ?? null,
+  }
+}
+
+function valueDisplay(value: ArchiveValueFields): string {
+  if (value.value_text !== null) {
+    return value.value_text
+  }
+  if (value.value_number !== null) {
+    return `${value.value_number}${value.value_unit ? ` ${value.value_unit}` : ""}`
+  }
+  return value.value_bool === true ? "是" : "否"
+}
+
+function sameArchiveValue(left: ArchiveValueFields, right: ArchiveValueFields): boolean {
+  return (
+    left.value_text === right.value_text &&
+    left.value_number === right.value_number &&
+    left.value_bool === right.value_bool &&
+    (left.value_unit ?? null) === (right.value_unit ?? null)
+  )
+}
+
+/** 写入档案到已有信息项（Mock 行为：确认替换二段式 + 乐观版本） */
+function archiveClaimToItem(
+  claim: Claim,
+  content: string,
+  target: ItemDetail,
+  fields: ArchiveValueFields,
+  options: { expectedVersion?: number | null; confirmReplace: boolean },
+): ItemDetail {
+  if (options.expectedVersion !== null && options.expectedVersion !== undefined && options.expectedVersion !== target.version) {
+    throw mockError(409, "VERSION_CONFLICT", "内容已被修改，请刷新后重试", {
+      expected_version: options.expectedVersion,
+      actual_version: target.version,
+    })
+  }
+  const currentFields: ArchiveValueFields = {
+    value_text: target.value_text ?? null,
+    value_number: target.value_number ?? null,
+    value_bool: target.value_bool ?? null,
+    value_unit: target.value_unit ?? null,
+  }
+  if (
+    target.confirm_status === "confirmed" &&
+    !sameArchiveValue(currentFields, fields) &&
+    !options.confirmReplace
+  ) {
+    throw mockError(409, "STATE_ILLEGAL", "目标信息项已确认且值不同，确认后才能替换", {
+      reason: "confirm_replace_required",
+      item_id: target.id,
+      item_version: target.version,
+      current_value: currentFields,
+      proposed_value: fields,
+    })
+  }
+  const assertion = buildClaimAssertion(claim, target.id, content)
+  const now = nowIso()
+  const updated = mockItems.update(target.id, {
+    value_text: fields.value_text,
+    value_number: fields.value_number,
+    value_bool: fields.value_bool,
+    value_unit: fields.value_unit,
+    baseline_value_text: fields.value_text,
+    baseline_value_number: fields.value_number,
+    baseline_value_bool: fields.value_bool,
+    baseline_value_unit: fields.value_unit,
+    confirm_status: "confirmed",
+    assertions: [...(target.assertions ?? []), assertion],
+    assertion_count: (target.assertion_count ?? 0) + 1,
+    version: target.version + 1,
+    updated_at: now,
+  })
+  if (updated === undefined) {
+    throw notFound()
+  }
+  appendItemHistory(
+    target.id,
+    "modified",
+    {
+      value_text: currentFields.value_text,
+      value_number: currentFields.value_number,
+      value_bool: currentFields.value_bool,
+      value_unit: currentFields.value_unit,
+    },
+    {
+      value_text: fields.value_text,
+      value_number: fields.value_number,
+      value_bool: fields.value_bool,
+      value_unit: fields.value_unit,
+    },
+  )
+  return updated
+}
+
+/** 写入档案为新信息项（Mock 行为） */
+function archiveClaimToNewItem(
+  claim: Claim,
+  content: string,
+  newItem: ArchiveNewItemInput,
+  fields: ArchiveValueFields,
+): ItemDetail {
+  const property = requireProperty(claim.property_id)
+  const itemId = crypto.randomUUID()
+  const now = nowIso()
+  const assertion = buildClaimAssertion(claim, itemId, content)
   const item: ItemDetail = {
     id: itemId,
     property_id: property.id,
-    item_code: null,
-    name: name === "" ? "沟通条目" : name,
-    category: "其他",
-    nature: claimNature(claim.claim_type),
-    value_type: "text",
-    value_text: content,
-    value_number: null,
-    value_bool: null,
-    value_unit: null,
-    condition_label: null,
-    group_id: null,
+    item_code: newItem.item_code ?? null,
+    name: newItem.name,
+    category: newItem.category,
+    nature: newItem.nature,
+    value_type: newItem.value_type,
+    value_text: fields.value_text,
+    value_number: fields.value_number,
+    value_bool: fields.value_bool,
+    value_unit: fields.value_unit,
+    condition_label: newItem.condition_label ?? null,
+    group_id: newItem.group_id ?? null,
     confirm_status: "confirmed",
     has_open_difference: false,
     source_status: "available",
-    baseline_value_text: content,
-    baseline_value_number: null,
-    baseline_value_bool: null,
-    baseline_value_unit: null,
+    baseline_value_text: fields.value_text,
+    baseline_value_number: fields.value_number,
+    baseline_value_bool: fields.value_bool,
+    baseline_value_unit: fields.value_unit,
     assertion_count: 1,
     version: 1,
     updated_at: now,
@@ -1622,6 +1777,7 @@ function buildComparisonResult(plan: ComparisonPlan): Result {
     comparison_id: plan.id,
     created_at: nowIso(),
     stale: false,
+    stale_reason: [],
     columns,
     rows,
     open_issue_count: openIssueCount,
@@ -2857,7 +3013,8 @@ const mockRoutes: MockRoute[] = [
       }
 
       const materialId = crypto.randomUUID()
-      const isImage = mimeType.toLowerCase().startsWith("image/")
+      const materialType = materialTypeForUpload(mimeType, contentText !== null)
+      const isImage = materialType === "image"
       const job: Job | null = isImage
         ? null
         : {
@@ -2884,11 +3041,12 @@ const mockRoutes: MockRoute[] = [
         id: materialId,
         plan_id: property.plan_id,
         origin: "upload",
+        material_type: materialType,
         original_filename: filename,
         mime_type: mimeType,
         byte_size: byteSize,
-        // 图片只保存；正式 stored 状态尚未进入 OpenAPI，沿用 pending 且不建 Job。
-        parse_status: "pending",
+        // 图片只保存（stored）；非图片上传在后端同步完成解析，Mock 以 parsed 模拟成功结果。
+        parse_status: isImage ? "stored" : "parsed",
         parse_error: null,
         is_deleted: false,
         latest_job: job,
@@ -3086,6 +3244,9 @@ const mockRoutes: MockRoute[] = [
       const material = requireMaterial(params.mid)
       if (material.is_deleted) {
         throw mockError(409, "STATE_ILLEGAL", "已删除材料不能重新提取")
+      }
+      if (material.parse_status !== "parsed") {
+        throw mockError(409, "STATE_ILLEGAL", "材料尚未解析成功")
       }
       const idempotencyKey =
         headers["Idempotency-Key"] ?? headers["idempotency-key"] ?? ""
@@ -3315,6 +3476,8 @@ const mockRoutes: MockRoute[] = [
           resulting_item_id: null,
           resulting_issue_id: null,
           available_for_verification: false,
+          created_at: nowIso(),
+          current_round: true,
         }
         mockClaims.add(claim)
         created += 1
@@ -3326,7 +3489,7 @@ const mockRoutes: MockRoute[] = [
         status: "succeeded",
         attempt: 1,
         max_attempts: 1,
-        target_type: "viewing",
+        target_type: "viewing_record",
         target_id: viewing.id,
         error_code: null,
         error_message: null,
@@ -3360,7 +3523,7 @@ const mockRoutes: MockRoute[] = [
             claim.source_id !== undefined &&
             observationIds.has(claim.source_id),
         )
-      return { items: claims }
+      return { items: claims, total: claims.length, current_job_id: null }
     },
   },
   {
@@ -3538,7 +3701,12 @@ const mockRoutes: MockRoute[] = [
       if (disposition !== undefined) {
         claims = claims.filter((c) => c.disposition === disposition)
       }
-      return { items: claims }
+      // 最新契约：只有来源当前版本的 Claim 可处置；历史版本只读。
+      claims = claims.map((claim) => ({
+        ...claim,
+        current_round: claim.source_id === communication.current_version.id,
+      }))
+      return { items: claims, total: claims.length, current_job_id: null }
     },
   },
   {
@@ -3572,17 +3740,10 @@ const mockRoutes: MockRoute[] = [
         }
         throw mockError(409, "STATE_ILLEGAL", "条目已处置，不能再次执行其他动作")
       }
-      // B-04 V1.1：沟通 Claim 入档暂停。正式字段映射与 archive 契约完成前，
-      // 不允许把沟通原文直接写成 confirmed Item；其他处置不受影响。
-      if (action === "archive" && claim.source_kind === "communication") {
-        throw mockError(
-          409,
-          "STATE_ILLEGAL",
-          "沟通条目入档暂停：等待正式字段映射与 archive 接口支持",
-        )
+      if (!claim.current_round) {
+        throw mockError(409, "STATE_ILLEGAL", "历史轮次只读，不能处置该轮候选")
       }
-      // B-05-2：历史看房轮次的候选只读；当前轮看房候选只开放三种处置
-      // （archive/create_issue/keep），不套用沟通 Claims 的 link_issue/ignore。
+      // B-05-2：看房条目只开放三种处置（archive/create_issue/keep），不套用沟通 Claims 的 link_issue/ignore。
       if (claim.source_kind === "viewing_observation" && claim.source_id !== undefined) {
         const sourceViewing = viewingForObservation(claim.source_id)
         if (sourceViewing !== undefined && isHistoricalViewing(sourceViewing)) {
@@ -3615,8 +3776,75 @@ const mockRoutes: MockRoute[] = [
       let resultingItemId: string | null = null
       let resultingIssueId: string | null = null
       if (action === "archive") {
-        const item = archiveClaimItem(claim, content)
-        resultingItemId = item.id
+        const rawValue = record?.value
+        if (rawValue === null || typeof rawValue !== "object" || Array.isArray(rawValue)) {
+          throw mockError(422, "VALIDATION_FAILED", "入档参数校验失败", [
+            { field: "value", issue: "required" },
+          ])
+        }
+        const fields = archiveValueFields(rawValue as ArchiveValueInput)
+        const targetItemId = record?.target_item_id
+        const rawNewItem = record?.new_item
+        const hasTarget = typeof targetItemId === "string" && targetItemId !== ""
+        const hasNewItem = rawNewItem !== null && typeof rawNewItem === "object" && !Array.isArray(rawNewItem)
+        if (hasTarget === hasNewItem) {
+          throw mockError(422, "VALIDATION_FAILED", "入档必须且只能指定目标信息项或新信息项", [
+            { field: "target_item_id", issue: "invalid" },
+          ])
+        }
+        if (hasNewItem) {
+          const data = rawNewItem as Record<string, unknown>
+          const name = typeof data.name === "string" ? data.name.trim() : ""
+          const category = typeof data.category === "string" ? data.category.trim() : ""
+          const nature = typeof data.nature === "string" ? data.nature.trim() : ""
+          const valueType = data.value_type
+          if (
+            name === "" ||
+            category === "" ||
+            nature === "" ||
+            typeof valueType !== "string" ||
+            !["text", "number", "boolean", "enum"].includes(valueType)
+          ) {
+            throw mockError(422, "VALIDATION_FAILED", "新信息项参数校验失败", [
+              { field: "new_item", issue: "invalid" },
+            ])
+          }
+          const item = archiveClaimToNewItem(
+            claim,
+            content,
+            {
+              item_code: typeof data.item_code === "string" ? data.item_code : null,
+              name,
+              category,
+              nature,
+              value_type: valueType as ArchiveNewItemInput["value_type"],
+              unit: typeof data.unit === "string" ? data.unit : null,
+              condition_label: typeof data.condition_label === "string" ? data.condition_label : null,
+              group_id: typeof data.group_id === "string" ? data.group_id : null,
+            },
+            fields,
+          )
+          resultingItemId = item.id
+        } else {
+          const target = mockItems.byId(targetItemId as string)
+          if (target === undefined || target.property_id !== claim.property_id) {
+            throw notFound()
+          }
+          const expectedRaw = record?.expected_item_version
+          const expected =
+            typeof expectedRaw === "number" && Number.isInteger(expectedRaw) ? expectedRaw : null
+          const confirmReplace = record?.confirm_replace === true
+          if (confirmReplace && expected === null) {
+            throw mockError(422, "VALIDATION_FAILED", "确认替换需要提供 expected_item_version", [
+              { field: "expected_item_version", issue: "required" },
+            ])
+          }
+          const item = archiveClaimToItem(claim, content, target, fields, {
+            expectedVersion: expected,
+            confirmReplace,
+          })
+          resultingItemId = item.id
+        }
       } else if (action === "create_issue") {
         const issue = createIssueForClaim(claim, content)
         resultingIssueId = issue.id
@@ -3757,7 +3985,7 @@ const mockRoutes: MockRoute[] = [
       mockIssues.update(issue.id, {
         logs: [
           ...(issue.logs ?? []),
-          { id: crypto.randomUUID(), content: rawContent, created_at: nowIso() },
+          { id: nextMockIssueLogId(), content: rawContent, created_at: nowIso() },
         ],
       })
       return { status: 201, body: null }
@@ -3822,6 +4050,8 @@ const mockRoutes: MockRoute[] = [
           id: task.id,
           material_id: task.material_id,
           status: task.status,
+          closed_reason: task.closed_reason ?? null,
+          supersedes_task_id: task.supersedes_task_id ?? null,
         }))
       return { items }
     },
@@ -3929,6 +4159,7 @@ const mockRoutes: MockRoute[] = [
         found: false,
         excerpt: null,
         locator: null,
+        archive_link_status: "unlinked",
         text_match: null,
         archive_value: null,
         archive_item_id: null,
@@ -3943,7 +4174,10 @@ const mockRoutes: MockRoute[] = [
         property_id: property.id,
         material_id: material.id,
         status: "completed",
+        closed_reason: null,
+        supersedes_task_id: null,
         items,
+        unlinked_claims: [],
       }
       mockVerificationTasks.add(task)
       const timestamp = nowIso()
@@ -3992,6 +4226,57 @@ const mockRoutes: MockRoute[] = [
     },
   },
   {
+    method: "POST",
+    pattern: "verifications/:vid/recheck",
+    handler: ({ params }) => {
+      const task = mockVerificationTasks.byId(params.vid)
+      if (task === undefined) {
+        throw notFound()
+      }
+      if (task.status === "closed") {
+        throw mockError(409, "STATE_ILLEGAL", "核验任务已关闭")
+      }
+      const now = nowIso()
+      const newTask: VerificationTask = {
+        ...task,
+        id: crypto.randomUUID(),
+        status: "processing",
+        closed_reason: null,
+        supersedes_task_id: task.id,
+        unlinked_claims: task.unlinked_claims ?? [],
+        items: task.items.map((item) => ({
+          ...item,
+          id: crypto.randomUUID(),
+          found: false,
+          excerpt: null,
+          locator: null,
+          archive_link_status: "unlinked",
+          archive_value: null,
+          archive_item_id: null,
+          evidence: [],
+          text_match: null,
+          disposition: "pending",
+          disposition_note: null,
+          manual_excerpt: null,
+          display_hint: "未检索到相关条款",
+        })),
+      }
+      mockVerificationTasks.update(task.id, {
+        status: "closed",
+        closed_reason: "user_recheck",
+      })
+      mockVerificationTasks.add(newTask)
+      return {
+        status: 202,
+        body: {
+          verification_id: newTask.id,
+          job_id: crypto.randomUUID(),
+          replayed: false,
+        },
+      }
+    },
+  },
+  {
     method: "GET",
     pattern: "verification-items/:viid",
     handler: ({ params }) => {
@@ -4000,6 +4285,62 @@ const mockRoutes: MockRoute[] = [
         if (item !== undefined) {
           return item
         }
+      }
+      throw notFound()
+    },
+  },
+  {
+    method: "POST",
+    pattern: "verification-items/:viid/archive-link",
+    handler: ({ params, body }) => {
+      const record = asRecord(body)
+      const archiveItemId = record?.archive_item_id
+      if (typeof archiveItemId !== "string" || archiveItemId === "") {
+        throw mockError(422, "VALIDATION_FAILED", "档案关联校验失败", [
+          { field: "archive_item_id", issue: "required" },
+        ])
+      }
+      for (const task of mockVerificationTasks.all()) {
+        const item = task.items.find((candidate) => candidate.id === params.viid)
+        if (item === undefined) {
+          continue
+        }
+        const archiveItem = mockItems.byId(archiveItemId)
+        if (archiveItem === undefined || archiveItem.property_id !== task.property_id) {
+          throw notFound()
+        }
+        const value =
+          archiveItem.value_text ??
+          (archiveItem.value_number !== null && archiveItem.value_number !== undefined
+            ? `${archiveItem.value_number}${archiveItem.value_unit ? ` ${archiveItem.value_unit}` : ""}`
+            : archiveItem.value_bool === true
+              ? "是"
+              : archiveItem.value_bool === false
+                ? "否"
+                : null)
+        item.archive_link_status = "linked"
+        item.archive_item_id = archiveItem.id
+        item.archive_value = value
+        item.text_match = item.text_match ?? "undetermined"
+        return item
+      }
+      throw notFound()
+    },
+  },
+  {
+    method: "DELETE",
+    pattern: "verification-items/:viid/archive-link",
+    handler: ({ params }) => {
+      for (const task of mockVerificationTasks.all()) {
+        const item = task.items.find((candidate) => candidate.id === params.viid)
+        if (item === undefined) {
+          continue
+        }
+        item.archive_link_status = "unlinked"
+        item.archive_item_id = null
+        item.archive_value = null
+        item.text_match = item.found ? null : item.text_match
+        return item
       }
       throw notFound()
     },
@@ -4313,7 +4654,25 @@ const mockRoutes: MockRoute[] = [
         query.status === undefined
           ? mockJobs.all()
           : mockJobs.all().filter((job) => job.status === query.status)
-      return paged(items, page, size)
+      // 最新 AdminJobSummary 安全投影：不返回 result_summary / error_message。
+      return paged(
+        items.map((job) => ({
+          id: job.id,
+          task_type: job.task_type,
+          status: job.status,
+          target_type: job.target_type ?? "",
+          target_id: job.target_id ?? "",
+          attempt: job.attempt,
+          max_attempts: job.max_attempts,
+          error_code: job.error_code ?? null,
+          error_summary: job.error_message ?? null,
+          queued_at: job.queued_at ?? job.started_at ?? job.finished_at ?? nowIso(),
+          started_at: job.started_at ?? null,
+          finished_at: job.finished_at ?? null,
+        })),
+        page,
+        size,
+      )
     },
   },
   {

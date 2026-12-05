@@ -28,10 +28,11 @@
 
 <style scoped>
 .entry-card {
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
-  padding: 12px;
-  background: #ffffff;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  padding: 14px;
+  background: var(--rm-surface);
+  box-shadow: var(--rm-shadow-card);
 }
 
 .entry-head {
@@ -60,9 +61,9 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  margin-top: 8px;
+  margin-top: 9px;
+  color: var(--rm-text-secondary);
   font-size: 12px;
-  color: #6b7280;
 }
 
 .entry-body {

@@ -446,7 +446,7 @@ watch(
 .dialog-desc {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -460,7 +460,7 @@ watch(
   flex-shrink: 0;
   width: 72px;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .full-select {
@@ -471,19 +471,19 @@ watch(
 .option-desc {
   margin-left: 8px;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .section-empty {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 @media (max-width: 768px) {

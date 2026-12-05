@@ -306,7 +306,7 @@ watch(
           :rows="6"
           :maxlength="20000"
           show-word-limit
-          placeholder="粘贴/输入沟通原文；Mock 环境按换行生成待处置候选"
+          placeholder="粘贴/输入沟通原文；保存后由 Agent 提取待处置候选"
         />
       </div>
     </div>
@@ -363,7 +363,7 @@ watch(
 .form-hint {
   margin: 0 0 12px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -382,7 +382,7 @@ watch(
   flex-shrink: 0;
   width: 72px;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .native-input {
@@ -391,9 +391,9 @@ watch(
   height: 32px;
   padding: 0 10px;
   border: 1px solid #dcdfe6;
-  border-radius: 4px;
+  border-radius: var(--rm-radius);
   font-size: 13px;
-  color: #1f2937;
+  color: var(--rm-text-strong);
   background: #ffffff;
   box-sizing: border-box;
 }
@@ -411,13 +411,13 @@ watch(
 .option-meta {
   margin-left: 8px;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .field-hint {
   margin: 4px 0 0;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
   line-height: 1.6;
 }
 

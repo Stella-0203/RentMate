@@ -27,7 +27,7 @@ import DifferenceDrawer from "./DifferenceDrawer.vue"
 import ItemSourceDrawer from "./ItemSourceDrawer.vue"
 import ManualItemDialog from "./ManualItemDialog.vue"
 import RecheckPanel from "./RecheckPanel.vue"
-import { ITEM_SOURCE_STATUS_TEXT, ITEM_VALUE_TYPE_TEXT } from "../../types/enums"
+import { ITEM_SOURCE_STATUS_TEXT } from "../../types/enums"
 import type {
   Difference,
   Item,
@@ -45,7 +45,6 @@ type SectionKey = ItemConfirmStatus
 interface SectionDef {
   key: SectionKey
   title: string
-  description: string
   emptyTitle: string
 }
 
@@ -67,30 +66,10 @@ interface SectionPayload {
 }
 
 const SECTION_DEFS: readonly SectionDef[] = [
-  {
-    key: "pending",
-    title: "待确认",
-    description: "Agent 提取或手工录入的候选信息，确认前不进入有效档案。",
-    emptyTitle: "暂无待确认候选",
-  },
-  {
-    key: "confirmed",
-    title: "已确认",
-    description: "用户确认后的有效档案信息。",
-    emptyTitle: "暂无已确认信息",
-  },
-  {
-    key: "recheck",
-    title: "待复核",
-    description: "来源发生实质修改，需要用户重新核对；处置前保持待复核。",
-    emptyTitle: "暂无待复核信息",
-  },
-  {
-    key: "excluded",
-    title: "已排除",
-    description: "已排除的信息不参与有效档案；可恢复。",
-    emptyTitle: "暂无已排除信息",
-  },
+  { key: "pending", title: "待确认", emptyTitle: "暂无待确认候选" },
+  { key: "confirmed", title: "已确认", emptyTitle: "暂无已确认信息" },
+  { key: "recheck", title: "待复核", emptyTitle: "暂无待复核信息" },
+  { key: "excluded", title: "已排除", emptyTitle: "暂无已排除信息" },
 ]
 
 /** 分页 size 契约上限 100；默认 20 与 yaml 一致 */
@@ -750,29 +729,7 @@ function sectionCount(key: SectionKey): number {
 }
 
 function sectionNote(key: SectionKey): string {
-  if (key === "pending") {
-    return "候选，不计入有效档案"
-  }
-  if (key === "confirmed") {
-    return "有效档案"
-  }
-  if (key === "recheck") {
-    return "处置前保持待复核"
-  }
-  return "默认折叠，可展开恢复"
-}
-
-function valueLabel(key: SectionKey): string {
-  if (key === "pending") {
-    return "候选值"
-  }
-  if (key === "confirmed") {
-    return "有效值"
-  }
-  if (key === "recheck") {
-    return "当前值（待复核）"
-  }
-  return "已排除值"
+  return key === "pending" ? "不计入有效档案" : ""
 }
 
 function sourceStatusTone(item: Item): "warning" | "danger" {
@@ -900,11 +857,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <p v-if="activeCategory !== ''" class="filter-hint">
-        当前按类别「{{ activeCategory }}」筛选；差异与来源徽标仍为全量口径。
+        已按类别「{{ activeCategory }}」筛选
       </p>
-      <p v-if="overviewDegraded" class="filter-hint">
-        档案汇总暂不可用，分区计数按列表结果展示。
-      </p>
+      <p v-if="overviewDegraded" class="filter-hint">汇总计数暂不可用，以列表为准。</p>
 
       <div class="archive-summary">
         <StatusBadge :text="`待确认 ${sectionCount('pending')}`" tone="warning" />
@@ -925,7 +880,9 @@ onBeforeUnmount(() => {
         <header class="section-head">
           <h4 class="section-title">{{ section.title }}</h4>
           <span class="section-count">{{ sectionCount(section.key) }} 条</span>
-          <span class="section-note">{{ sectionNote(section.key) }}</span>
+          <span v-if="sectionNote(section.key) !== ''" class="section-note">
+            {{ sectionNote(section.key) }}
+          </span>
           <span v-if="sectionLoading[section.key]" class="refresh-hint">正在加载…</span>
           <el-button
             v-if="section.key === 'excluded'"
@@ -936,7 +893,6 @@ onBeforeUnmount(() => {
             {{ excludedOpen ? "收起" : "展开" }}
           </el-button>
         </header>
-        <p class="section-desc">{{ section.description }}</p>
 
         <template v-if="section.key !== 'excluded' || excludedOpen">
           <EmptyState
@@ -973,15 +929,6 @@ onBeforeUnmount(() => {
                           v-if="item.has_open_difference && section.key !== 'excluded'"
                           text="存在待处理差异"
                           tone="warning"
-                        />
-                        <StatusBadge
-                          v-if="item.source_status !== 'available'"
-                          :text="ITEM_SOURCE_STATUS_TEXT[item.source_status]"
-                          :tone="sourceStatusTone(item)"
-                        />
-                        <StatusBadge
-                          v-if="item.condition_label !== null && item.condition_label !== undefined"
-                          :text="`条件：${item.condition_label}`"
                         />
                       </div>
                     </template>
@@ -1020,24 +967,21 @@ onBeforeUnmount(() => {
                       </el-button>
                     </template>
 
-                    <template #meta>
-                      <span>{{ item.nature }}</span>
-                      <span>·</span>
-                      <span>值类型：{{ ITEM_VALUE_TYPE_TEXT[item.value_type] }}</span>
-                      <span>·</span>
-                      <span>来源 {{ item.assertion_count }} 条</span>
-                      <span>·</span>
-                      <span>版本 {{ item.version }}</span>
-                    </template>
-
-                    <div class="archive-value">
-                      <span class="value-label">{{ valueLabel(section.key) }}</span>
-                      <span class="value-text">{{ formatItemValue(item) }}</span>
+                    <div class="archive-value">{{ formatItemValue(item) }}</div>
+                    <div
+                      v-if="item.source_status !== 'available' || (item.condition_label !== null && item.condition_label !== undefined)"
+                      class="archive-meta"
+                    >
+                      <StatusBadge
+                        v-if="item.source_status !== 'available'"
+                        :text="ITEM_SOURCE_STATUS_TEXT[item.source_status]"
+                        :tone="sourceStatusTone(item)"
+                      />
+                      <StatusBadge
+                        v-if="item.condition_label !== null && item.condition_label !== undefined"
+                        :text="`条件：${item.condition_label}`"
+                      />
                     </div>
-
-                    <p v-if="section.key === 'recheck'" class="recheck-hint">
-                      点击“重新核对”查看原确认值与来源修改前后内容；打开面板本身不改变状态。
-                    </p>
                   </EntryCard>
                 </template>
               </div>
@@ -1130,7 +1074,7 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 12px 0;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .archive-toolbar {
@@ -1166,7 +1110,7 @@ onBeforeUnmount(() => {
 .filter-hint {
   margin: -6px 0 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .archive-summary {
@@ -1175,16 +1119,16 @@ onBeforeUnmount(() => {
   gap: 6px;
   flex-wrap: wrap;
   padding-bottom: 10px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--rm-border);
 }
 
 .refresh-hint {
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .archive-section {
-  border-top: 1px solid #eef1f5;
+  border-top: 1px solid var(--rm-border-soft);
   padding-top: 12px;
 }
 
@@ -1202,26 +1146,19 @@ onBeforeUnmount(() => {
 
 .section-title {
   margin: 0;
+  color: var(--rm-text-strong);
   font-size: 15px;
-  font-weight: 600;
-  color: #111827;
+  font-weight: 700;
 }
 
 .section-count {
+  color: var(--rm-text-secondary);
   font-size: 12px;
-  color: #6b7280;
 }
 
 .section-note {
-  font-size: 11px;
-  color: #9ca3af;
-}
-
-.section-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  color: var(--rm-text-muted);
+  font-size: 11.5px;
 }
 
 .category-group {
@@ -1232,9 +1169,10 @@ onBeforeUnmount(() => {
   margin: 0 0 8px;
   font-size: 12px;
   font-weight: 600;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
+/* 恢复最初版本的卡片栅格与间距：单条信息可撑满类别行，保持舒适比例 */
 .item-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
@@ -1256,37 +1194,25 @@ onBeforeUnmount(() => {
 .item-name {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
-  color: #111827;
+  font-weight: 650;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
 .archive-value {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-}
-
-.value-label {
-  flex-shrink: 0;
-  font-size: 12px;
-  color: #6b7280;
-}
-
-.value-text {
+  margin-top: 8px;
   font-size: 16px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
-.recheck-hint {
-  margin: 8px 0 0;
-  font-size: 11px;
-  color: #9ca3af;
-  line-height: 1.6;
+.archive-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
 }
 
 .recheck-wrap {
@@ -1301,12 +1227,12 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   margin-top: 10px;
   padding-top: 8px;
-  border-top: 1px dashed #eef1f5;
+  border-top: 1px dashed var(--rm-border-soft);
 }
 
 .pager-summary {
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .pager-actions {
@@ -1318,7 +1244,7 @@ onBeforeUnmount(() => {
 .collapsed-hint {
   margin: 8px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 @media (max-width: 768px) {

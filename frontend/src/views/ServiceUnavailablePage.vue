@@ -79,7 +79,7 @@ async function retry(): Promise<void> {
   justify-content: center;
   padding: 24px 16px;
   box-sizing: border-box;
-  background: #f5f7fa;
+  background: var(--rm-bg);
 }
 
 .unavailable-panel {
@@ -92,13 +92,13 @@ async function retry(): Promise<void> {
   margin: 0 0 8px;
   font-size: 20px;
   font-weight: 700;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .unavailable-hint {
   margin: 0 0 16px;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 

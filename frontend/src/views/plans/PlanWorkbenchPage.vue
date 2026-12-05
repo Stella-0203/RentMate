@@ -24,12 +24,13 @@ import { ElMessage, ElMessageBox } from "element-plus"
 import type { FormInstance, FormRules } from "element-plus"
 import { apiRequest, ApiClientError } from "../../api/client"
 import AppShell from "../../components/AppShell.vue"
+import StatusBadge from "../../components/StatusBadge.vue"
 import ComparisonStartDialog from "../../components/property/ComparisonStartDialog.vue"
 import RequirementsManager from "../../components/requirements/RequirementsManager.vue"
 import { describeApiError } from "../../utils/errors"
 import { fetchAllPages } from "../../utils/paging"
 import { PROPERTY_STATUS_TEXT } from "../../types/enums"
-import type { Plan, Property, Requirement } from "../../types/api"
+import type { Plan, Property, PropertyStatus, Requirement } from "../../types/api"
 
 const route = useRoute()
 const router = useRouter()
@@ -330,6 +331,22 @@ const propertyHeading = computed(() => {
   return `房源列表（${propertyCount.value}）`
 })
 const canCompare = computed(() => propertyCount.value >= 2)
+
+/** 房源四态仅用于视觉语义，不改变状态含义 */
+function propertyStatusTone(
+  status: PropertyStatus,
+): "neutral" | "brand" | "success" | "warning" {
+  switch (status) {
+    case "considering":
+      return "brand"
+    case "signed":
+      return "success"
+    case "abandoned":
+      return "warning"
+    default:
+      return "neutral"
+  }
+}
 
 /* ---------------------------------------------------------------------------
  * 表单：422 字段错误映射（复用 D2 计划列表页的处理模式，未抽公共模块）
@@ -727,7 +744,7 @@ watch(
     <div v-else-if="planNotFound" class="page-error">
       <p class="page-error-title">计划不存在或已删除</p>
       <p class="page-error-hint">该计划可能已被删除，或链接地址有误。</p>
-      <el-button type="primary" class="brand-btn" @click="goBackToList">返回计划列表</el-button>
+      <el-button type="primary" class="rm-brand-btn" @click="goBackToList">返回计划列表</el-button>
     </div>
 
     <div v-else class="workbench">
@@ -756,7 +773,7 @@ watch(
         <div v-else-if="plan !== null" class="wb-card-body">
           <div class="plan-head">
             <h3 class="plan-name">{{ plan.name }}</h3>
-            <span v-if="plan.is_demo" class="demo-badge">演示</span>
+            <StatusBadge v-if="plan.is_demo" text="演示" tone="neutral" />
           </div>
           <ul v-if="hasPlanExtra" class="info-list">
             <li v-if="plan.city" class="info-row">
@@ -825,7 +842,7 @@ watch(
           <header class="wb-card-head">
             <h2 class="wb-card-title">{{ propertyHeading }}</h2>
             <div class="head-actions">
-              <el-button size="small" type="primary" class="brand-btn" @click="openAddDialog">
+              <el-button size="small" type="primary" class="rm-brand-btn" @click="openAddDialog">
                 添加房源
               </el-button>
               <el-button
@@ -874,7 +891,10 @@ watch(
               >
                 <div class="property-head">
                   <span class="property-name">{{ item.name }}</span>
-                  <span class="status-badge">{{ PROPERTY_STATUS_TEXT[item.status] }}</span>
+                  <StatusBadge
+                    :text="PROPERTY_STATUS_TEXT[item.status]"
+                    :tone="propertyStatusTone(item.status)"
+                  />
                 </div>
                 <p v-if="item.source_channel" class="property-source">
                   来源：{{ item.source_channel }}
@@ -975,17 +995,15 @@ watch(
 .workbench {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 
 .wb-card {
-  /* 与 D2 计划列表的 el-card 默认外观对齐：同边框色/圆角/轻阴影，
-     padding 取 16px（工作台嵌套卡片，信息密度高于列表页） */
-  background: #ffffff;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
-  padding: 16px;
-  box-shadow: 0 0 12px rgba(0, 0, 0, 0.12);
+  background: var(--rm-surface);
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  padding: 18px;
+  box-shadow: var(--rm-shadow-card);
 }
 
 .wb-card-head {
@@ -994,36 +1012,20 @@ watch(
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .wb-card-title {
   margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .wb-card-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-/* 主按钮品牌色：仅覆盖本页按钮，经 EP 按钮 CSS 变量注入（与 D2 计划列表同模式） */
-.brand-btn {
-  --el-button-bg-color: #3987f6;
-  --el-button-border-color: #3987f6;
-  --el-button-text-color: #ffffff;
-  --el-button-hover-bg-color: #74abf9;
-  --el-button-hover-border-color: #74abf9;
-  --el-button-hover-text-color: #ffffff;
-  --el-button-active-bg-color: #2e6cc5;
-  --el-button-active-border-color: #2e6cc5;
-  --el-button-active-text-color: #ffffff;
-  --el-button-disabled-bg-color: #9cc3fb;
-  --el-button-disabled-border-color: #9cc3fb;
-  --el-button-disabled-text-color: #ffffff;
 }
 
 .head-actions {
@@ -1042,8 +1044,8 @@ watch(
 
 .hint {
   margin: 0;
-  font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
   line-height: 1.6;
 }
 
@@ -1057,20 +1059,10 @@ watch(
 
 .plan-name {
   margin: 0;
+  color: var(--rm-text-strong);
   font-size: 18px;
-  font-weight: 600;
-  color: #111827;
+  font-weight: 700;
   word-break: break-all;
-}
-
-.demo-badge {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: #6b7280;
-  border: 1px solid #9ca3af;
-  border-radius: 3px;
-  padding: 0 5px;
-  line-height: 18px;
 }
 
 .info-list {
@@ -1092,11 +1084,11 @@ watch(
 .info-label {
   flex-shrink: 0;
   width: 40px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .info-value {
-  color: #374151;
+  color: var(--rm-text);
   word-break: break-all;
 }
 
@@ -1109,7 +1101,7 @@ watch(
 
 .req-count {
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .req-count strong {
@@ -1128,7 +1120,7 @@ watch(
 
 .req-name {
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   word-break: break-all;
 }
 
@@ -1143,24 +1135,25 @@ watch(
 }
 
 .property-card {
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
-  padding: 12px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  padding: 14px;
+  background: var(--rm-surface);
 }
 
-/* 整卡进入 F11：轻量 hover/focus 反馈，不改变 D3 卡片静态视觉 */
+/* 整卡进入 F11：轻量 hover/focus 反馈 */
 .property-card-clickable {
   cursor: pointer;
   transition: box-shadow 0.15s ease, border-color 0.15s ease;
 }
 
 .property-card-clickable:hover {
-  border-color: #9cc3fb;
-  box-shadow: 0 2px 10px rgba(57, 135, 246, 0.16);
+  border-color: var(--rm-primary-border);
+  box-shadow: var(--rm-shadow-hover);
 }
 
 .property-card-clickable:focus-visible {
-  outline: 2px solid #3987f6;
+  outline: 2px solid var(--rm-primary);
   outline-offset: 2px;
 }
 
@@ -1172,33 +1165,23 @@ watch(
 }
 
 .property-name {
-  font-size: 14px;
-  font-weight: 600;
-  color: #374151;
+  color: var(--rm-text-strong);
+  font-size: 13.5px;
+  font-weight: 650;
   word-break: break-all;
-}
-
-.status-badge {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: #6b7280;
-  border: 1px solid #9ca3af;
-  border-radius: 3px;
-  padding: 0 5px;
-  line-height: 18px;
 }
 
 .property-source {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
 .property-note {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 /* 弹窗内元素（编辑计划 / 添加房源） */
@@ -1209,7 +1192,7 @@ watch(
 .form-context {
   margin: 0 0 12px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
@@ -1223,13 +1206,13 @@ watch(
   margin: 0 0 8px;
   font-size: 18px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .page-error-hint {
   margin: 0 0 16px;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 /* 响应式：≤768px 单列；769–1200px 需求窄列 + 房源自适应；>1200px 同一两列在
@@ -1241,7 +1224,7 @@ watch(
   align-items: start;
 }
 
-@media (min-width: 769px) {
+@media (min-width: 900px) {
   .workbench-grid {
     grid-template-columns: 300px minmax(0, 1fr);
   }

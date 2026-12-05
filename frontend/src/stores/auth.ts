@@ -9,12 +9,16 @@
  *     401 AUTH_REQUIRED ＝ 确定未登录（不算异常）；网络/其他错误不当成未登录，
  *     保留 initError 供守卫识别，且允许下次导航重试（不把 initialized 置为完成）；
  *   - 不保存密码；不直接操作 sessionStorage（会话持久化由 mock/session.ts 负责）；
- *   - 不重复实现 CSRF（client 自动注入；logout 失败保留用户并向上抛出）。
+ *   - 不重复实现 CSRF（client 自动注入；logout 失败保留用户并向上抛出）；
+ *   - Sprint 3-1 混合模式：真实认证成功后经 api/auth-bridge.ts 建立/复用 Mock 业务会话
+ *     （只镜像公开 UserDTO，不复制真实 Cookie / CSRF Token）；真实登出、确定未登录、
+ *     会话失效时同步清理。纯 Mock / 全真实模式下桥接为 no-op。
  */
 
 import { computed, ref } from "vue"
 import { defineStore } from "pinia"
 import { apiRequest, ApiClientError } from "../api/client"
+import { adoptRealUserIntoMockSession, clearMockSessionForRealAuth } from "../api/auth-bridge"
 import type { User } from "../types/api"
 
 export const useAuthStore = defineStore("auth", () => {
@@ -40,14 +44,25 @@ export const useAuthStore = defineStore("auth", () => {
       try {
         const response = await apiRequest<User>({ path: "/auth/me" })
         user.value = response.body
+        // 刷新恢复：真实用户 → Mock 业务会话（混合模式；纯 Mock 为 no-op）
+        if (response.body !== null) {
+          adoptRealUserIntoMockSession(response.body)
+        }
         initError.value = null
         initialized.value = true
       } catch (error) {
-        if (error instanceof ApiClientError && error.kind === "http" && error.payload.code === "AUTH_REQUIRED") {
-          // 401＝确定未登录：清空用户、标记完成，不视为程序异常
+        if (
+          error instanceof ApiClientError &&
+          error.kind === "http" &&
+          error.status === 401 &&
+          (error.payload.code === "AUTH_REQUIRED" || error.payload.code === "AUTH_EXPIRED")
+        ) {
+          // 401 AUTH_REQUIRED＝无会话；AUTH_EXPIRED＝会话已失效。两者都确定未登录
           user.value = null
           initError.value = null
           initialized.value = true
+          // 真实会话已不存在：一并清理可能残留的 Mock 业务会话（仅混合模式生效）
+          clearMockSessionForRealAuth()
           return
         }
         // 网络/其他错误：不当成未登录；保留错误、允许下次导航重试
@@ -69,6 +84,8 @@ export const useAuthStore = defineStore("auth", () => {
     // 契约：200 必为 UserDTO；204 语义不适用于本端点
     const loginUser = response.body as User
     user.value = loginUser
+    // 真实登录成功 → 建立/复用 Mock 业务会话（混合模式；纯 Mock 为 no-op）
+    adoptRealUserIntoMockSession(loginUser)
     return loginUser
   }
 
@@ -81,6 +98,8 @@ export const useAuthStore = defineStore("auth", () => {
     })
     const registered = response.body as User
     user.value = registered
+    // 真实注册成功与登录一致：建立/复用 Mock 业务会话
+    adoptRealUserIntoMockSession(registered)
     return registered
   }
 
@@ -92,6 +111,8 @@ export const useAuthStore = defineStore("auth", () => {
     user.value = null
     initError.value = null
     initialized.value = true
+    // 真实会话失效：清理 Mock 业务会话，避免残留登录上下文（仅混合模式生效）
+    clearMockSessionForRealAuth()
   }
 
   /** 登出：成功清空 user；失败不能假装成功——保留用户并向上抛出 */
@@ -103,16 +124,18 @@ export const useAuthStore = defineStore("auth", () => {
         error instanceof ApiClientError &&
         error.kind === "http" &&
         error.status === 401 &&
-        error.payload.code === "AUTH_REQUIRED"
+        (error.payload.code === "AUTH_REQUIRED" || error.payload.code === "AUTH_EXPIRED")
       ) {
-        // 401＝服务端会话已不存在，事实上的已登出：清空本地用户（非失败场景）
+        // 401＝服务端会话已不存在（或已失效），事实上的已登出：清空本地用户（非失败场景）
         user.value = null
+        clearMockSessionForRealAuth()
         return
       }
       // 网络/403 CSRF 等真实失败：不清空用户，向上抛出
       throw error
     }
     user.value = null
+    clearMockSessionForRealAuth()
   }
 
   return {

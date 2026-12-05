@@ -1,17 +1,161 @@
+/* ==========================================================================
+ * RentMate design system
+ * Professional SaaS visual language: neutral surfaces, one brand accent,
+ * semantic status colors, restrained borders and shadows.
+ * ========================================================================== */
+
+:root {
+  /* Surfaces */
+  --rm-bg: #f4f6fa;
+  --rm-surface: #ffffff;
+  --rm-surface-subtle: #f8fafc;
+  --rm-surface-raised: #ffffff;
+
+  /* Typography */
+  --rm-font: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei", "PingFang SC",
+    "Hiragino Sans GB", Arial, sans-serif;
+  --rm-text-strong: #0f172a;
+  --rm-text: #334155;
+  --rm-text-secondary: #64748b;
+  --rm-text-muted: #7b8798;
+
+  /* Brand */
+  --rm-primary: #2563eb;
+  --rm-primary-strong: #1d4ed8;
+  --rm-primary-hover: #3b82f6;
+  --rm-primary-soft: #eff6ff;
+  --rm-primary-soft-strong: #dbeafe;
+  --rm-primary-border: #bfdbfe;
+
+  /* Semantic */
+  --rm-success: #047857;
+  --rm-success-soft: #ecfdf5;
+  --rm-warning: #b45309;
+  --rm-warning-soft: #fffbeb;
+  --rm-danger: #b91c1c;
+  --rm-danger-soft: #fef2f2;
+  --rm-info: #475569;
+  --rm-info-soft: #f1f5f9;
+
+  /* Status badge palette（全站状态标签唯一色板；方案 C 清爽冷调） */
+  --rm-badge-neutral-bg: #e8eaed;
+  --rm-badge-neutral-text: #3f4753;
+  --rm-badge-brand-bg: #dff0fb;
+  --rm-badge-brand-text: #175a7a;
+  --rm-badge-success-bg: #d7f0e4;
+  --rm-badge-success-text: #14604a;
+  --rm-badge-warning-bg: #fff4d6;
+  --rm-badge-warning-text: #854d0e;
+  --rm-badge-danger-bg: #fbe3e6;
+  --rm-badge-danger-text: #9b2c3f;
+
+  /* Lines */
+  --rm-border: #e2e8f0;
+  --rm-border-strong: #cbd5e1;
+  --rm-border-soft: #eef2f7;
+
+  /* Shape */
+  --rm-radius-sm: 6px;
+  --rm-radius: 8px;
+  --rm-radius-lg: 12px;
+  --rm-radius-xl: 16px;
+
+  /* Elevation */
+  --rm-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03);
+  --rm-shadow-hover: 0 8px 24px rgba(37, 99, 235, 0.1);
+  --rm-shadow-pop: 0 16px 40px rgba(15, 23, 42, 0.14);
+
+  /* Element Plus theme mapping */
+  --el-color-primary: var(--rm-primary);
+  --el-color-primary-light-3: #60a5fa;
+  --el-color-primary-light-5: #93c5fd;
+  --el-color-primary-light-7: var(--rm-primary-border);
+  --el-color-primary-light-8: var(--rm-primary-soft-strong);
+  --el-color-primary-light-9: var(--rm-primary-soft);
+  --el-color-primary-dark-2: var(--rm-primary-strong);
+
+  --el-color-success: var(--rm-success);
+  --el-color-success-light-9: var(--rm-success-soft);
+  --el-color-warning: var(--rm-warning);
+  --el-color-warning-light-9: var(--rm-warning-soft);
+  --el-color-danger: var(--rm-danger);
+  --el-color-error: var(--rm-danger);
+  --el-color-danger-light-9: var(--rm-danger-soft);
+  --el-color-info: var(--rm-info);
+  --el-color-info-light-9: var(--rm-info-soft);
+
+  --el-font-family: var(--rm-font);
+  --el-font-size-base: 13px;
+  --el-font-size-small: 12px;
+  --el-font-size-extra-small: 11px;
+
+  --el-text-color-primary: var(--rm-text-strong);
+  --el-text-color-regular: var(--rm-text);
+  --el-text-color-secondary: var(--rm-text-secondary);
+  --el-text-color-placeholder: #94a3b8;
+
+  --el-border-color: var(--rm-border);
+  --el-border-color-light: var(--rm-border);
+  --el-border-color-lighter: var(--rm-border-soft);
+  --el-border-color-extra-light: var(--rm-border-soft);
+  --el-fill-color-blank: var(--rm-surface);
+  --el-fill-color-light: var(--rm-surface-subtle);
+  --el-fill-color-lighter: #fbfcfe;
+  --el-bg-color: var(--rm-surface);
+  --el-bg-color-page: var(--rm-bg);
+  --el-bg-color-overlay: var(--rm-surface);
+
+  --el-border-radius-base: 8px;
+  --el-border-radius-small: 6px;
+  --el-border-radius-round: 999px;
+  --el-component-size: 34px;
+  --el-component-size-small: 28px;
+  --el-component-size-large: 40px;
+
+  --el-box-shadow-light: var(--rm-shadow-card);
+  --el-box-shadow: var(--rm-shadow-pop);
+  --el-box-shadow-lighter: var(--rm-shadow-card);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+}
+
 body {
   margin: 0;
-  background: #f5f7fa;
+  background: var(--rm-bg);
+  color: var(--rm-text);
+  font-family: var(--rm-font);
+  font-size: 13px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
-.shell {
-  max-width: 800px;
-  margin: 32px auto;
-  padding: 0 16px 32px;
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  color: var(--rm-text-strong);
+  font-family: var(--rm-font);
+  letter-spacing: -0.01em;
 }
 
-h1 {
-  margin: 16px 0 8px;
-  font-size: 24px;
+a {
+  color: var(--rm-primary);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--rm-primary-strong);
 }
 
 p,
@@ -19,34 +163,447 @@ li {
   line-height: 1.6;
 }
 
-/* ---------------------------------------------------------------------------
- * Day 1 共享基础样式
- * 新页面（需求管理 / 房源工作台 / 404 / 连接失败）复用；既有 D2/D3 页面保持
- * 各自 scoped 样式不变，避免视觉基线回归。
- * ------------------------------------------------------------------------- */
-
-/* 白色面板：与 el-card / D3 工作台卡片同边框、圆角与轻阴影 */
-.rm-panel {
-  background: #ffffff;
-  border: 1px solid #e4e7ed;
+code {
+  padding: 1px 5px;
   border-radius: 4px;
-  padding: 16px;
-  box-shadow: 0 0 12px rgba(0, 0, 0, 0.12);
-  box-sizing: border-box;
+  background: var(--rm-surface-subtle);
+  color: var(--rm-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
 }
 
-/* 品牌主按钮：经 EP 按钮 CSS 变量注入，不影响其他按钮 */
+::selection {
+  background: var(--rm-primary-soft-strong);
+  color: var(--rm-text-strong);
+}
+
+/* Shared surface */
+.rm-panel {
+  background: var(--rm-surface);
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  padding: 20px;
+  box-shadow: var(--rm-shadow-card);
+}
+
+/* Brand button (kept as a compatibility class; EP primary is already brand) */
 .rm-brand-btn {
-  --el-button-bg-color: #3987f6;
-  --el-button-border-color: #3987f6;
+  --el-button-bg-color: var(--rm-primary);
+  --el-button-border-color: var(--rm-primary);
   --el-button-text-color: #ffffff;
-  --el-button-hover-bg-color: #74abf9;
-  --el-button-hover-border-color: #74abf9;
+  --el-button-hover-bg-color: var(--rm-primary-hover);
+  --el-button-hover-border-color: var(--rm-primary-hover);
   --el-button-hover-text-color: #ffffff;
-  --el-button-active-bg-color: #2e6cc5;
-  --el-button-active-border-color: #2e6cc5;
+  --el-button-active-bg-color: var(--rm-primary-strong);
+  --el-button-active-border-color: var(--rm-primary-strong);
   --el-button-active-text-color: #ffffff;
-  --el-button-disabled-bg-color: #9cc3fb;
-  --el-button-disabled-border-color: #9cc3fb;
+  --el-button-disabled-bg-color: #93c5fd;
+  --el-button-disabled-border-color: #93c5fd;
   --el-button-disabled-text-color: #ffffff;
+}
+
+/* ==========================================================================
+ * Element Plus visual normalization
+ * ========================================================================== */
+
+.el-button {
+  border-radius: var(--rm-radius);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.el-button--small {
+  border-radius: var(--rm-radius-sm);
+}
+
+.el-button--primary {
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.16);
+}
+
+.el-button.is-text,
+.el-button.is-link {
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.el-button:focus-visible,
+.el-input__wrapper:focus-within,
+.el-textarea__inner:focus {
+  outline: 2px solid var(--rm-primary-soft-strong);
+  outline-offset: 1px;
+}
+
+.el-input__wrapper,
+.el-textarea__inner,
+.el-select__wrapper {
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface);
+  box-shadow: 0 0 0 1px var(--rm-border) inset;
+}
+
+.el-input__wrapper:hover,
+.el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--rm-border-strong) inset;
+}
+
+.el-input__wrapper.is-focus,
+.el-select__wrapper.is-focused,
+.el-textarea__inner:focus {
+  box-shadow:
+    0 0 0 1px var(--rm-primary) inset,
+    0 0 0 3px rgba(37, 99, 235, 0.08);
+}
+
+.el-textarea__inner {
+  padding: 8px 11px;
+  line-height: 1.6;
+}
+
+.el-form-item {
+  margin-bottom: 16px;
+}
+
+.el-form-item__label {
+  padding-bottom: 6px;
+  color: var(--rm-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.el-form-item__error {
+  padding-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.el-card {
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface);
+  box-shadow: var(--rm-shadow-card);
+}
+
+.el-card__body {
+  padding: 18px;
+}
+
+.el-alert {
+  border-radius: var(--rm-radius);
+  padding: 10px 12px;
+}
+
+.el-alert__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.el-alert__description {
+  font-size: 12px;
+}
+
+.el-dialog {
+  overflow: hidden;
+  border-radius: 14px;
+  box-shadow: var(--rm-shadow-pop);
+}
+
+.el-dialog__header {
+  margin: 0;
+  padding: 18px 22px 8px;
+}
+
+.el-dialog__title {
+  color: var(--rm-text-strong);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.el-dialog__body {
+  padding: 8px 22px 18px;
+  color: var(--rm-text);
+  font-size: 13px;
+}
+
+.el-dialog__footer {
+  padding: 14px 22px 18px;
+  border-top: 1px solid var(--rm-border-soft);
+}
+
+.el-dialog__headerbtn {
+  top: 14px;
+  right: 16px;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--rm-radius-sm);
+}
+
+.el-drawer {
+  background: var(--rm-surface);
+}
+
+.el-drawer__body {
+  padding: 20px 24px;
+}
+
+.el-dropdown-menu {
+  padding: 5px;
+  border-radius: 9px;
+}
+
+.el-dropdown-menu__item {
+  height: 31px;
+  padding: 0 9px;
+  border-radius: var(--rm-radius-sm);
+  color: var(--rm-text);
+  font-size: 12px;
+  line-height: 31px;
+}
+
+.el-dropdown-menu__item:not(.is-disabled):focus {
+  background: var(--rm-primary-soft);
+  color: var(--rm-primary-strong);
+}
+
+.el-dropdown-menu__item--divided {
+  margin-top: 4px;
+  border-top-color: var(--rm-border-soft);
+}
+
+.el-popper.is-light {
+  border-color: var(--rm-border);
+  border-radius: var(--rm-radius);
+  box-shadow: var(--rm-shadow-pop);
+}
+
+.el-select-dropdown__item {
+  height: 32px;
+  border-radius: var(--rm-radius-sm);
+  color: var(--rm-text);
+  font-size: 12px;
+  line-height: 32px;
+}
+
+.el-select-dropdown__item.is-selected {
+  color: var(--rm-primary-strong);
+  font-weight: 600;
+}
+
+.el-message-box {
+  padding: 18px;
+  border-radius: var(--rm-radius-lg);
+  box-shadow: var(--rm-shadow-pop);
+}
+
+.el-message-box__title {
+  color: var(--rm-text-strong);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.el-message-box__message {
+  color: var(--rm-text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.el-message {
+  border-radius: var(--rm-radius);
+  box-shadow: var(--rm-shadow-pop);
+  font-size: 12.5px;
+}
+
+.el-pagination {
+  --el-pagination-button-bg-color: transparent;
+  --el-pagination-hover-color: var(--rm-primary);
+  gap: 2px;
+}
+
+.el-pagination button,
+.el-pager li {
+  border-radius: var(--rm-radius-sm);
+  font-size: 12px;
+}
+
+.el-radio-button__inner {
+  border-color: var(--rm-border);
+  color: var(--rm-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.el-radio-button__original-radio:checked + .el-radio-button__inner {
+  background: var(--rm-primary);
+  border-color: var(--rm-primary);
+  box-shadow: -1px 0 0 0 var(--rm-primary);
+}
+
+.el-checkbox__label {
+  color: var(--rm-text);
+  font-size: 12px;
+}
+
+.el-overlay {
+  background-color: rgba(15, 23, 42, 0.42);
+}
+
+.el-loading-mask {
+  background-color: rgba(255, 255, 255, 0.72);
+}
+
+.el-scrollbar__thumb {
+  background-color: rgba(100, 116, 139, 0.28);
+}
+
+/* ==========================================================================
+ * Responsive framework guards
+ * ========================================================================== */
+
+html,
+body {
+  max-width: 100%;
+}
+
+img,
+video {
+  max-width: 100%;
+}
+
+.el-drawer {
+  max-width: 100vw;
+}
+
+.el-dialog {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 32px);
+}
+
+.el-dialog__header,
+.el-dialog__footer {
+  flex: 0 0 auto;
+}
+
+.el-dialog__body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.el-message-box {
+  max-width: calc(100vw - 24px);
+}
+
+.el-select__popper,
+.el-dropdown__popper {
+  max-width: calc(100vw - 16px);
+}
+
+@media (max-width: 768px) {
+  :root {
+    --el-component-size: 38px;
+    --el-component-size-small: 34px;
+  }
+
+  .el-dialog {
+    margin-top: 16px !important;
+    margin-bottom: 16px !important;
+  }
+
+  .el-dialog__header {
+    padding: 16px 18px 8px;
+  }
+
+  .el-dialog__body {
+    padding: 8px 18px 16px;
+  }
+
+  .el-dialog__footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 12px 18px 16px;
+  }
+
+  .el-dialog__footer .el-button {
+    margin-left: 0;
+    min-height: 36px;
+  }
+
+  .el-drawer__body {
+    padding: 16px;
+  }
+
+  .rm-panel {
+    padding: 16px;
+  }
+
+  .el-card__body {
+    padding: 16px;
+  }
+
+  .el-button--small {
+    min-height: 32px;
+  }
+
+  /* Action groups use gap instead of EP's sibling margin on narrow screens. */
+  .el-button + .el-button {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .el-dialog {
+    width: calc(100vw - 24px) !important;
+    max-height: calc(100vh - 24px);
+    margin-top: 12px !important;
+    margin-bottom: 12px !important;
+  }
+
+  .el-dialog__header {
+    padding: 14px 16px 6px;
+  }
+
+  .el-dialog__body {
+    padding: 6px 16px 14px;
+  }
+
+  .el-dialog__footer {
+    flex-direction: column-reverse;
+    padding: 10px 16px 14px;
+  }
+
+  .el-dialog__footer .el-button {
+    width: 100%;
+    min-height: 36px;
+  }
+
+  .el-message-box {
+    width: calc(100vw - 32px);
+  }
+
+  .el-message-box__btns {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 8px;
+  }
+
+  .el-message-box__btns .el-button {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .el-message {
+    max-width: calc(100vw - 24px);
+  }
+}
+
+/* The old Sprint-0 shell class is kept harmless for the unused RouteShell page. */
+.shell {
+  max-width: 800px;
+  margin: 32px auto;
+  padding: 0 16px 32px;
 }

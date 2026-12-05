@@ -73,18 +73,18 @@ const safeUrl = computed(() => {
 .source-row dt {
   flex-shrink: 0;
   width: 56px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .source-row dd {
   margin: 0;
-  color: #374151;
+  color: var(--rm-text);
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 .source-link {
-  color: #3987f6;
+  color: var(--rm-primary);
   text-decoration: none;
 }
 
@@ -93,6 +93,6 @@ const safeUrl = computed(() => {
 }
 
 .source-text {
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 </style>

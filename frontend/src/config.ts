@@ -44,3 +44,61 @@ function readUseMock(): boolean {
 }
 
 export const useMock = readUseMock()
+
+/** 逐接口路由配置的一节：方法 + 业务路径（VITE_REAL_API 的单条） */
+export interface RealApiEndpoint {
+  /** 归一化为大写的方法（GET / POST / PATCH / PUT / DELETE） */
+  method: string
+  /** 业务路径，不含 /api/v1 前缀与查询串；允许 :param / {param} 整段通配 */
+  path: string
+}
+
+const REAL_API_METHODS = ["GET", "POST", "PATCH", "PUT", "DELETE"] as const
+
+/** 解析单条 "METHOD /path"；格式非法时抛错，绝不静默跳过（避免"以为真实、实际 Mock"） */
+function parseRealApiEntry(rawEntry: string): RealApiEndpoint {
+  const match = /^([A-Za-z]+)\s+(\S+)$/.exec(rawEntry.trim())
+  if (match === null) {
+    throw new Error(
+      `VITE_REAL_API 配置非法：${JSON.stringify(rawEntry)}。每条格式应为 "METHOD /path"（如 "GET /auth/me"），多条以逗号分隔。`,
+    )
+  }
+  const method = match[1].toUpperCase()
+  if (!(REAL_API_METHODS as readonly string[]).includes(method)) {
+    throw new Error(
+      `VITE_REAL_API 配置非法：${JSON.stringify(rawEntry)}。不支持的方法 ${JSON.stringify(match[1])}，仅支持 ${REAL_API_METHODS.join(" / ")}。`,
+    )
+  }
+  const path = match[2]
+  if (path.includes("?")) {
+    throw new Error(
+      `VITE_REAL_API 配置非法：${JSON.stringify(rawEntry)}。路径不能携带查询串（查询参数不参与路由决策）。`,
+    )
+  }
+  return { method, path }
+}
+
+/**
+ * 逐接口真实路由清单（Sprint 3-1 混合模式）。
+ *
+ * 取值规则：
+ *   - 未设置（或空串）：空清单，不改变 VITE_USE_MOCK 的全局语义；
+ *   - 逗号分隔的 "METHOD /path"：命中者走真实后端，其余仍按全局开关走 Mock；
+ *   - 任一节非法：模块加载时直接抛错，与 VITE_USE_MOCK 的严格解析保持一致。
+ *
+ * 语义：清单只把请求从 Mock "提升"为真实。VITE_USE_MOCK=false 时全部请求本来就是真实，
+ * 清单不再起作用（保持旧配置含义不变）。路径匹配规则见 api/endpoint-mode.ts。
+ */
+function readRealApiEndpoints(): readonly RealApiEndpoint[] {
+  const raw = import.meta.env.VITE_REAL_API
+  if (raw === undefined || raw.trim() === "") {
+    return []
+  }
+  return raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "")
+    .map(parseRealApiEntry)
+}
+
+export const realApiEndpoints = readRealApiEndpoints()

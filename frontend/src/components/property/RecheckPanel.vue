@@ -396,8 +396,8 @@ function submitSplit(): void {
   margin-top: 12px;
   padding: 12px;
   border: 1px solid #fcd34d;
-  border-radius: 4px;
-  background: #fffdf5;
+  border-radius: var(--rm-radius);
+  background: var(--rm-warning-soft);
 }
 
 .recheck-head {
@@ -411,20 +411,20 @@ function submitSplit(): void {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #92400e;
+  color: var(--rm-warning);
 }
 
 .recheck-desc {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .recheck-missing {
   margin: 10px 0 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .recheck-grid {
@@ -436,7 +436,7 @@ function submitSplit(): void {
 
 .recheck-block {
   padding: 8px;
-  border-radius: 4px;
+  border-radius: var(--rm-radius);
   background: #ffffff;
   border: 1px solid #fde68a;
 }
@@ -444,21 +444,21 @@ function submitSplit(): void {
 .block-label {
   margin: 0;
   font-size: 11px;
-  color: #92400e;
+  color: var(--rm-warning);
 }
 
 .block-value {
   margin: 4px 0 0;
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
 .block-excerpt {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
   white-space: pre-wrap;
 }
@@ -473,28 +473,28 @@ function submitSplit(): void {
 
 .split-note {
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .split-panel {
   margin-top: 12px;
   padding: 12px;
   border: 1px solid #fcd34d;
-  border-radius: 4px;
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
 .split-hint {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .split-error {
   margin: 8px 0 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .split-grid {
@@ -507,15 +507,15 @@ function submitSplit(): void {
 .split-side {
   padding: 10px;
   border: 1px solid #fde68a;
-  border-radius: 4px;
-  background: #fffdf5;
+  border-radius: var(--rm-radius);
+  background: var(--rm-warning-soft);
 }
 
 .split-title {
   margin: 0 0 8px;
   font-size: 12px;
   font-weight: 600;
-  color: #92400e;
+  color: var(--rm-warning);
 }
 
 .split-field {
@@ -533,7 +533,7 @@ function submitSplit(): void {
   flex-shrink: 0;
   width: 56px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .split-actions {

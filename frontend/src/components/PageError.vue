@@ -26,21 +26,27 @@ withDefaults(
 
 <style scoped>
 .page-error {
-  padding: 48px 16px;
+  max-width: 640px;
+  margin: 24px auto;
+  padding: 48px 32px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface);
+  box-shadow: var(--rm-shadow-card);
   text-align: center;
 }
 
 .page-error-title {
   margin: 0 0 8px;
+  color: var(--rm-text-strong);
   font-size: 18px;
-  font-weight: 600;
-  color: #111827;
+  font-weight: 700;
 }
 
 .page-error-hint {
-  margin: 0 0 16px;
+  margin: 0 0 18px;
+  color: var(--rm-text-secondary);
   font-size: 13px;
-  color: #6b7280;
   line-height: 1.6;
 }
 

@@ -15,7 +15,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import { ElMessage } from "element-plus"
-import { apiRequest } from "../../api/client"
+import { fetchAllPages } from "../../utils/paging"
 import { describeApiError } from "../../utils/errors"
 import { cloneIssue } from "../../utils/issues"
 import EmptyState from "../EmptyState.vue"
@@ -32,17 +32,12 @@ const router = useRouter()
 interface IssueColumn {
   status: IssueStatus
   title: string
-  hint: string
 }
 
 const COLUMNS: readonly IssueColumn[] = [
-  { status: "tracking", title: "跟踪中", hint: "仍在跟踪、尚未结束的问题。" },
-  { status: "resolved", title: "已解决", hint: "已解决；可重新打开继续跟踪。" },
-  {
-    status: "closed_unresolved",
-    title: "已关闭但未解决",
-    hint: "关闭不等于解决，不改变信息项。",
-  },
+  { status: "tracking", title: "跟踪中" },
+  { status: "resolved", title: "已解决" },
+  { status: "closed_unresolved", title: "已关闭但未解决" },
 ]
 
 const issues = ref<Issue[]>([])
@@ -128,17 +123,15 @@ async function loadIssues(silent = false): Promise<void> {
   }
   error.value = null
   try {
-    const response = await apiRequest<{ items: Issue[] }>({
-      path: `/properties/${props.pid}/issues`,
-    })
-    if (seq !== requestSeq) {
+    // 最新契约：问题列表分页（page/size，默认 20）。逐页拉全后再按三态分列。
+    const items = await fetchAllPages<Issue>(
+      `/properties/${props.pid}/issues`,
+      () => seq === requestSeq,
+    )
+    if (items === null || seq !== requestSeq) {
       return
     }
-    if (response.body === null) {
-      error.value = "问题列表响应为空，请重试"
-      return
-    }
-    issues.value = response.body.items.map(cloneIssue)
+    issues.value = items.map(cloneIssue)
     reconcileSelection()
   } catch (err) {
     if (seq === requestSeq) {
@@ -228,7 +221,7 @@ watch(
 )
 
 onMounted(() => {
-  mediaQuery = window.matchMedia("(max-width: 767px)")
+  mediaQuery = window.matchMedia("(max-width: 1199px)")
   isNarrow.value = mediaQuery.matches
   mediaQuery.addEventListener("change", onMediaChange)
 })
@@ -242,13 +235,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="issues-tab">
-    <header class="issues-head">
-      <div class="head-main">
-        <h4 class="head-title">三态看板</h4>
-        <p class="head-desc">
-          跟踪中、已解决、已关闭但未解决分列；问题可来自看房观察、沟通条目处置或手动创建。
-        </p>
-      </div>
+    <header class="issues-toolbar">
       <div class="head-actions">
         <el-button
           size="small"
@@ -293,7 +280,6 @@ onBeforeUnmount(() => {
               <span class="column-count">{{ column.issues.length }}</span>
             </div>
           </header>
-          <p class="column-hint">{{ column.hint }}</p>
 
           <EmptyState
             v-if="column.issues.length === 0"
@@ -365,32 +351,12 @@ onBeforeUnmount(() => {
 .issues-tab {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-
-.issues-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
 }
 
-.head-main {
-  min-width: 0;
-}
-
-.head-title {
-  margin: 0 0 4px;
-  font-size: 15px;
-  color: #111827;
-}
-
-.head-desc {
-  margin: 0;
-  font-size: 13px;
-  color: #6b7280;
-  line-height: 1.6;
+.issues-toolbar {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .head-actions {
@@ -402,26 +368,26 @@ onBeforeUnmount(() => {
 
 .issues-loading {
   margin: 0;
-  font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
 }
 
 .issue-board {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
   align-items: start;
 }
 
 .issue-column {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid #e4e7ed;
-  border-radius: 6px;
-  background: #fbfcfe;
+  gap: 9px;
   min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface-subtle);
 }
 
 .column-head {
@@ -440,28 +406,22 @@ onBeforeUnmount(() => {
 
 .column-title {
   margin: 0;
+  color: var(--rm-text-strong);
   font-size: 13px;
-  font-weight: 600;
-  color: #374151;
+  font-weight: 700;
 }
 
 .column-count {
   display: inline-block;
   min-width: 18px;
   padding: 0 6px;
-  border-radius: 9px;
-  background: #eef2f7;
-  color: #4b5563;
-  font-size: 12px;
+  border-radius: 5px;
+  background: var(--rm-surface);
+  color: var(--rm-text-secondary);
+  font-size: 11px;
+  font-weight: 650;
   line-height: 18px;
   text-align: center;
-}
-
-.column-hint {
-  margin: 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.5;
 }
 
 .column-list {
@@ -477,10 +437,10 @@ onBeforeUnmount(() => {
   gap: 6px;
   width: 100%;
   box-sizing: border-box;
-  padding: 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 6px;
-  background: #ffffff;
+  padding: 11px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface);
   text-align: left;
   font: inherit;
   cursor: pointer;
@@ -488,17 +448,19 @@ onBeforeUnmount(() => {
 }
 
 .issue-card:hover {
-  border-color: #9cc3fb;
+  border-color: var(--rm-primary-border);
+  box-shadow: var(--rm-shadow-card);
 }
 
 .issue-card:focus-visible {
-  outline: 2px solid #3987f6;
+  outline: 2px solid var(--rm-primary-soft-strong);
   outline-offset: 1px;
 }
 
 .issue-card-active {
-  border-color: #3987f6;
-  box-shadow: 0 0 0 1px rgba(57, 135, 246, 0.2);
+  border-color: var(--rm-primary);
+  background: var(--rm-primary-soft);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.08);
 }
 
 .issue-card-top {
@@ -509,16 +471,16 @@ onBeforeUnmount(() => {
 }
 
 .issue-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
+  font-size: 12.5px;
+  font-weight: 650;
   line-height: 1.5;
   word-break: break-word;
 }
 
 .issue-desc {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -533,12 +495,12 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .issue-open {
   flex-shrink: 0;
-  color: #2e6cc5;
+  color: var(--rm-primary-strong);
 }
 
 @media (max-width: 900px) {
@@ -547,14 +509,20 @@ onBeforeUnmount(() => {
   }
 }
 
+@media (min-width: 901px) and (max-width: 1199px) {
+  .issue-board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 768px) {
-  .issues-head {
-    flex-direction: column;
-    align-items: stretch;
+  .issues-toolbar {
+    justify-content: stretch;
   }
 
   .head-actions {
-    justify-content: flex-start;
+    width: 100%;
+    justify-content: flex-end;
   }
 
   .issue-column {

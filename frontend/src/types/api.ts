@@ -15,6 +15,16 @@
  *      format(uuid/date-time/email) → string；integer/int64 → number。禁止 any。
  *
  * 命名映射：schema `Error` → `ApiError`（避免与 TS 全局 Error 冲突）；其余与 Schema 同名。
+ *
+ * 2026-12-06 对齐记录（origin/dev/backend a25543d，最新契约 77 operations）：
+ *   - Material 增加 material_type；parse_status 增加 stored；
+ *   - Claim 增加 created_at/current_round/target_item_code/target_item_name/agent_job_id；列表改为 ClaimPage；
+ *   - dispose archive 改为显式 target_item_id/new_item + 类型化 value + 二次确认；
+ *   - Issue.created_at 可选、logs.id 改为 int64；列表补充分页；
+ *   - Verification 增加 archive_link_status/status=closed/recheck/archive-link/unlinked_claims；
+ *   - Comparison 行增加 condition_label；Result 的 stale_reason/open_issue_count 必填；
+ *   - Admin 增加 AdminJobSummary/AdminJobPage；演示数据重置已从契约移除（仅 Mock 开发工具保留）。
+ * 本地 API_OPENAPI_V1.yaml 尚未合入这些契约更新；本文件不擅自修改共享契约。
  */
 
 /** uuid 格式字符串（yaml 中 format: uuid） */
@@ -60,8 +70,17 @@ export type PropertyStatus = "to_learn" | "considering" | "abandoned" | "signed"
 /** 材料来源（ENUM_DICTIONARY §4） */
 export type MaterialOrigin = "upload" | "communication" | "viewing" | "contract" | "other"
 
-/** 材料解析状态（ENUM_DICTIONARY §4；技术状态与确认状态三层分离） */
-export type MaterialParseStatus = "pending" | "parsed" | "parse_failed" | "extraction_failed"
+/** 材料类型（OpenAPI Material.material_type；后端始终返回，旧客户端可不依赖） */
+export type MaterialType = "text" | "pdf" | "word" | "image" | "other"
+
+/** 材料解析状态（ENUM_DICTIONARY §4；技术状态与确认状态三层分离）
+ *  stored＝图片等仅保存材料：不解析、不提取、无 AgentJob。 */
+export type MaterialParseStatus =
+  | "pending"
+  | "parsed"
+  | "parse_failed"
+  | "extraction_failed"
+  | "stored"
 
 /** 信息项值类型（ENUM_DICTIONARY §5；由值列派生，不是库列） */
 export type ItemValueType = "text" | "number" | "boolean" | "enum"
@@ -160,11 +179,11 @@ export type VerificationTextMatch = "match" | "mismatch" | "undetermined"
 /** 核对处置存储码（ENUM_DICTIONARY §10；动作 manual 写入摘录后存储为 modified） */
 export type VerificationDisposition = "pending" | "accepted" | "modified" | "ignored"
 
-/** 核对证据角色（ENUM_DICTIONARY §10；D-100 三档） */
-export type VerificationEvidenceRole = "archive" | "communication_claim" | "excluded"
+/** 核对证据角色（最新契约只保留两个参与角色；excluded 不再返回） */
+export type VerificationEvidenceRole = "archive" | "communication_claim"
 
-/** 核对任务状态（yaml:454；ENUM_DICTIONARY 未提供文案，见实施报告遗留问题） */
-export type VerificationTaskStatus = "processing" | "completed"
+/** 核对任务状态（最新契约新增 closed：用户重核替代旧任务） */
+export type VerificationTaskStatus = "processing" | "completed" | "closed"
 
 /** 比较维度来源（ENUM_DICTIONARY §11） */
 export type ComparisonDimensionSource = "default" | "custom"
@@ -321,12 +340,15 @@ export interface Material {
   id: Uuid
   plan_id: Uuid
   origin: MaterialOrigin
+  /** 后端始终返回；旧客户端可不依赖（OpenAPI 未列入 required） */
+  material_type?: MaterialType
   /** 仅展示用名称，非落盘键 */
   original_filename: string
   mime_type: string
   /** ≤ 20MB */
   byte_size: number
   parse_status: MaterialParseStatus
+  /** stored 时为 null */
   parse_error?: string | null
   /** 墓碑标记；is_deleted=true 后原文返回 404 */
   is_deleted: boolean
@@ -371,11 +393,13 @@ export interface MaterialLinkCreateInput {
   target_id: Uuid
 }
 
-/** 核对任务列表项（API-VER-02 GET；契约仅声明 id/material_id/status） */
+/** 核对任务列表项（API-VER-02 GET；最新契约含 closed 与替代链） */
 export interface VerificationTaskSummary {
   id: Uuid
   material_id: Uuid
   status: VerificationTaskStatus
+  closed_reason?: "user_recheck" | null
+  supersedes_task_id?: Uuid | null
 }
 
 /** 原文定位（Assertion.locator / VerificationItem.locator 共用形状；对象可空，字段均可空） */
@@ -474,13 +498,14 @@ export interface ItemValueInput {
  * POST /properties/{pid}/items 手动录入请求体（契约 ITEM-02）
  *
  * 契约必填 name/category/nature/value_type；值只开放 value_text/value_number/value_unit，
- * 不声明 value_bool 与 item_code：boolean/enum 也以文本录入。
+ * 不声明 value_bool：boolean/enum 也以文本录入。item_code 为可选开放目录字段。
  */
 export interface ManualItemCreateInput {
   name: string
   category: string
   nature: string
   value_type: ItemValueType
+  item_code?: string | null
   value_text?: string | null
   value_number?: number | null
   value_unit?: string | null
@@ -557,7 +582,7 @@ export interface Difference {
  * 提取条目（看房/沟通共用）
  * ------------------------------------------------------------------------- */
 
-/** 沟通/看房提取条目（schema: Claim；available_for_verification 为派生字段：archived 或 kept+commitment） */
+/** 沟通/看房提取条目（schema: Claim；created_at/current_round 为最新契约字段） */
 export interface Claim {
   id: Uuid
   property_id: Uuid
@@ -575,19 +600,68 @@ export interface Claim {
   resulting_item_id?: Uuid | null
   resulting_issue_id?: Uuid | null
   available_for_verification: boolean
+  /** Agent 对齐提示，不是已关联事项 */
+  target_item_code?: string | null
+  target_item_name?: string | null
+  condition_label?: string | null
+  /** 产生该 Claim 的提取轮次；历史轮只读 */
+  agent_job_id?: Uuid | null
+  created_at: string
+  /** 是否为来源当前轮；只有当前轮可处置 */
+  current_round: boolean
+}
+
+/** 提取条目分页响应（默认当前轮；历史需显式请求） */
+export interface ClaimPage {
+  items: Claim[]
+  total: number
+  current_job_id?: Uuid | null
 }
 
 /** POST /claims/{clid}/dispose 的五档动作（OpenAPI API-CLAIM-01） */
 export type ClaimDisposeAction = "archive" | "create_issue" | "link_issue" | "keep" | "ignore"
 
-/** POST /claims/{clid}/dispose 请求体；content 用于修改后入档/建问题，issue_id 仅 link_issue */
-export interface ClaimDisposeInput {
-  action: ClaimDisposeAction
+/** 入档时的明确最终值：text/number/bool 三选一，content 不作为兜底 */
+export interface ArchiveValueInput {
+  value_text?: string | null
+  value_number?: number | null
+  value_bool?: boolean | null
+  value_unit?: string | null
+}
+
+/** 入档新建信息项时由用户显式选择的元数据 */
+export interface ArchiveNewItemInput {
+  item_code?: string | null
+  name: string
+  category: string
+  nature: string
+  value_type: ItemValueType
+  unit?: string | null
+  condition_label?: string | null
+  group_id?: Uuid | null
+}
+
+/** 入档分支请求体（archive 必须且只能指定 target_item_id 或 new_item 之一） */
+export interface ClaimArchiveDisposeInput {
+  action: "archive"
   content?: string | null
-  /** 契约声明为空 Schema {}；本页不使用结构化 value */
+  target_item_id?: Uuid | null
+  new_item?: ArchiveNewItemInput | null
+  value: ArchiveValueInput
+  expected_item_version?: number | null
+  confirm_replace?: boolean
+}
+
+/** 非入档分支请求体 */
+export interface ClaimOtherDisposeInput {
+  action: "create_issue" | "link_issue" | "keep" | "ignore"
+  content?: string | null
   value?: unknown
   issue_id?: Uuid | null
 }
+
+/** POST /claims/{clid}/dispose 请求体（action 判别联合） */
+export type ClaimDisposeInput = ClaimArchiveDisposeInput | ClaimOtherDisposeInput
 
 /* ---------------------------------------------------------------------------
  * 看房与沟通
@@ -668,22 +742,22 @@ export interface IssueLink {
   label?: string | null
 }
 
-/** 问题处理日志（schema: Issue.logs.items；yaml 未标 required，按非 required 派生） */
+/** 问题处理日志（schema: Issue.logs.items；id 为 bigserial 整数，不是 UUID） */
 export interface IssueLog {
-  id?: Uuid
+  id?: number
   content?: string
   created_at?: string
 }
 
-/** 问题（schema: Issue；required: id/property_id/title/status/created_at） */
+/** 问题（schema: Issue；required: id/property_id/title/status；created_at 契约未标 required） */
 export interface Issue {
   id: Uuid
   property_id: Uuid
   title: string
   description?: string | null
   status: IssueStatus
-  /** 契约必填；历史 Mock fixture 未提供该字段，页面按缺失兜底展示 */
-  created_at: string
+  /** 后端当前不返回；缺失时页面不伪造时间 */
+  created_at?: string
   links?: IssueLink[]
   logs?: IssueLog[]
 }
@@ -692,13 +766,16 @@ export interface Issue {
  * 合同核对
  * ------------------------------------------------------------------------- */
 
-/** 核对证据条目（schema: VerificationItem.evidence.items；yaml 未标 required，按非 required 派生） */
+/** 核对证据条目（schema: VerificationItem.evidence.items） */
 export interface VerificationEvidence {
   role?: VerificationEvidenceRole
   claim_id?: Uuid | null
   excerpt?: string | null
   label?: string | null
 }
+
+/** M08 独立档案关联状态，不等同于档案 confirm_status */
+export type VerificationArchiveLinkStatus = "linked" | "unlinked"
 
 /** 核对单项（schema: VerificationItem） */
 export interface VerificationItem {
@@ -709,9 +786,11 @@ export interface VerificationItem {
   found: boolean
   excerpt?: string | null
   locator?: Locator | null
-  /** found=false 时必须为 null */
+  /** M08 独立档案关联状态 */
+  archive_link_status: VerificationArchiveLinkStatus
+  /** found=false 时为 null */
   text_match?: VerificationTextMatch | null
-  /** 档案有效值快照 */
+  /** 档案有效值展示字符串（unlinked 或 linked+pending/excluded 为 null） */
   archive_value?: string | null
   archive_item_id?: Uuid | null
   evidence: VerificationEvidence[]
@@ -719,18 +798,60 @@ export interface VerificationItem {
   disposition_note?: string | null
   /** 动作 manual 写入手填摘录后，存储状态为 modified */
   manual_excerpt?: string | null
-  /** 仅两种正式文案：未检索到相关条款 / 档案信息待确认，无法对照 */
+  /** 服务端给出的展示提示；不由前端推断 */
   display_hint?: string | null
 }
 
-/** 核对任务（schema: VerificationTask；items 固定十项：yaml minItems/maxItems 均为 10，
- * TS 数组类型无法表达精确长度，长度约束由运行时按契约为准） */
+/** 任务级未关联 Claim 快照（D-100 communication_claim 身份） */
+export interface UnlinkedClaim {
+  claim_id: Uuid
+  claim_type: string
+  content: string
+  excerpt: string
+  target_item_code?: string | null
+  target_item_name?: string | null
+  condition_label?: string | null
+  source_kind: ClaimSourceKind
+  source_id: Uuid
+  participation: string
+  label: string
+  reason: string
+}
+
+/** 核对任务（schema: VerificationTask；items 固定十项） */
 export interface VerificationTask {
   id: Uuid
   property_id: Uuid
   material_id: Uuid
   status: VerificationTaskStatus
+  closed_reason?: "user_recheck" | null
+  supersedes_task_id?: Uuid | null
   items: VerificationItem[]
+  unlinked_claims: UnlinkedClaim[]
+}
+
+/** POST /properties/{pid}/verifications 请求体（最新契约只接受已有材料） */
+export interface VerificationCreateInput {
+  material_id: Uuid
+}
+
+/** POST /properties/{pid}/verifications 与 /verifications/{vid}/recheck 响应 */
+export interface VerificationCreateResult {
+  verification_id: Uuid
+  job_id: Uuid
+  replayed: boolean
+}
+
+/** POST /verification-items/{viid}/disposition 请求体 */
+export interface VerificationDispositionInput {
+  action: "accept" | "modify" | "ignore" | "manual"
+  excerpt?: string | null
+  note?: string | null
+}
+
+/** POST /verification-items/{viid}/archive-link 请求体 */
+export interface VerificationArchiveLinkInput {
+  archive_item_id: Uuid
 }
 
 /* ---------------------------------------------------------------------------
@@ -777,9 +898,10 @@ export interface ResultColumn {
   property_name?: string
 }
 
-/** 比较结果行（schema: Result.rows.items） */
+/** 比较结果行（schema: Result.rows.items；P-2 同维度可按条件多行） */
 export interface ResultRow {
   dimension: ComparisonDimension
+  condition_label?: string | null
   cells: ResultCell[]
 }
 
@@ -791,11 +913,24 @@ export interface Result {
   created_at: string
   /** A3：读取时按输入 updated_at 派生，不落库；前端只渲染不计算 */
   stale: boolean
-  stale_reason?: StaleReason[]
+  stale_reason: StaleReason[]
   columns: ResultColumn[]
   rows: ResultRow[]
   /** 未处理问题数（仅参考） */
-  open_issue_count?: number
+  open_issue_count: number
+}
+
+/** CMP-07 生成快照响应（Result + replayed） */
+export interface GeneratedResult extends Result {
+  replayed: boolean
+}
+
+/** CMP-08 结果列表项（最新契约含 stale_reason） */
+export interface ResultSummary {
+  id: Uuid
+  created_at: string
+  stale: boolean
+  stale_reason: StaleReason[]
 }
 
 /* ---------------------------------------------------------------------------
@@ -843,4 +978,28 @@ export interface AdminOverview {
   properties: number
   materials: AdminMaterialCounts
   jobs: AdminJobCounts
+}
+
+/** 后台任务安全摘要（schema: AdminJobSummary；不暴露 result_summary/error_message） */
+export interface AdminJobSummary {
+  id: Uuid
+  task_type: JobTaskType
+  status: JobStatus
+  target_type: string
+  target_id: Uuid
+  attempt: number
+  max_attempts: number
+  error_code?: string | null
+  error_summary?: string | null
+  queued_at: string
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+/** GET /admin/jobs 分页响应（schema: AdminJobPage） */
+export interface AdminJobPage {
+  items: AdminJobSummary[]
+  page: number
+  size: number
+  total: number
 }

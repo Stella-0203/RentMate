@@ -12,8 +12,10 @@
  */
 import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
+import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
-import { describeApiError, isNotFoundError } from "../../utils/errors"
+import { describeApiError, isConflictError, isNotFoundError } from "../../utils/errors"
+import { confirmAction } from "../../utils/confirm"
 import { formatMaterialSize } from "../../utils/materials"
 import {
   verificationDispositionTone,
@@ -35,6 +37,8 @@ import VerificationCreateDialog from "./VerificationCreateDialog.vue"
 import VerificationItemDrawer from "./VerificationItemDrawer.vue"
 import type {
   Material,
+  UnlinkedClaim,
+  VerificationCreateResult,
   VerificationItem,
   VerificationTask,
   VerificationTaskSummary,
@@ -63,6 +67,7 @@ const materialDrawer = ref<Material | null>(null)
 const itemId = ref<string | null>(null)
 const createOpen = ref(false)
 const createdJobId = ref<string | null>(null)
+const rechecking = ref(false)
 
 let tasksSeq = 0
 let taskSeq = 0
@@ -226,6 +231,52 @@ async function onVerificationCreated(verificationId: string, jobId: string): Pro
   await selectTask(verificationId)
 }
 
+async function recheckTask(): Promise<void> {
+  const current = task.value
+  if (current === null || rechecking.value) {
+    return
+  }
+  const confirmed = await confirmAction({
+    title: "重新核对",
+    message:
+      "仅当本次合同检索任务失败或取消时可用。确认后会关闭当前任务，并以同一合同材料创建新的十项核对任务；旧任务保留可查。",
+    confirmText: "重新核对",
+  })
+  if (!confirmed) {
+    return
+  }
+  rechecking.value = true
+  try {
+    const response = await apiRequest<VerificationCreateResult>({
+      method: "POST",
+      path: `/verifications/${current.id}/recheck`,
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+    })
+    if (response.body === null) {
+      ElMessage.error("重新核对响应为空，请重试")
+      return
+    }
+    ElMessage.success("已创建新的核对任务")
+    createdJobId.value = response.body.job_id
+    await loadTasks(true)
+    await selectTask(response.body.verification_id)
+  } catch (err) {
+    if (isConflictError(err)) {
+      ElMessage.warning(describeApiError(err))
+    } else if (isNotFoundError(err)) {
+      ElMessage.error("核对任务不存在或不可访问")
+    } else {
+      ElMessage.error(describeApiError(err))
+    }
+  } finally {
+    rechecking.value = false
+  }
+}
+
+function unlinkedClaimLabel(claim: UnlinkedClaim): string {
+  return claim.label.trim() === "" ? claim.content : claim.label
+}
+
 /** 处置成功后同步任务内单项，避免整页重载丢失展开状态 */
 function onItemUpdated(updated: VerificationItem): void {
   if (task.value === null) {
@@ -283,13 +334,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="verifications-tab">
-    <header class="verifications-head">
-      <div class="head-main">
-        <h4 class="head-title">核对任务与十项</h4>
-        <p class="head-desc">
-          按固定十项查看合同摘录、档案值与有资格条目；处置不改档案，不给法律结论。
-        </p>
-      </div>
+    <header class="verifications-toolbar">
       <div class="head-actions">
         <el-button size="small" :loading="refreshing" :disabled="loading" @click="loadTasks(true)">
           刷新
@@ -368,8 +413,15 @@ onBeforeUnmount(() => {
                 <p class="detail-meta">
                   任务 {{ shortId(task.id) }} · 共 {{ taskItemCount }} 项
                 </p>
+                <div v-if="task.status === 'processing'" class="detail-actions">
+                  <el-button size="small" :loading="rechecking" @click="recheckTask">
+                    重新核对
+                  </el-button>
+                </div>
+                <p v-if="task.closed_reason === 'user_recheck'" class="detail-note">
+                  该任务已被用户重核替代；新任务已另行创建。
+                </p>
               </div>
-              <span class="detail-readonly">逐项可处置</span>
             </header>
 
             <section class="material-card" aria-label="合同材料">
@@ -388,7 +440,7 @@ onBeforeUnmount(() => {
               <template v-else-if="material !== null">
                 <p class="material-name">{{ material.original_filename }}</p>
                 <p class="material-meta">
-                  {{ material.mime_type }} · {{ formatMaterialSize(material.byte_size) }} ·
+                  {{ formatMaterialSize(material.byte_size) }} ·
                   {{ material.origin === "contract" ? "合同" : "材料" }}
                 </p>
                 <div class="material-actions">
@@ -397,15 +449,10 @@ onBeforeUnmount(() => {
               </template>
             </section>
 
-            <p class="section-desc">
-              逐项展示合同摘录、档案有效值与证据；未检索到条款只写“未检索到相关条款”，
-              档案待确认只写“档案信息待确认，无法对照”。本页不修改档案。
-            </p>
-
             <EmptyState
               v-if="task.items.length === 0"
               title="暂无核对项"
-              description="任务未返回十项，可能仍在处理中；不在此补造核对项。"
+              description="任务未返回十项，可能仍在处理中。"
               compact
             />
 
@@ -426,6 +473,8 @@ onBeforeUnmount(() => {
                   </span>
                   <span class="item-preview">{{ itemPreview(item) }}</span>
                   <span class="item-meta">
+                    <template v-if="item.archive_link_status === 'linked'">已关联档案 · </template>
+                    <template v-else>未关联档案 · </template>
                     <template v-if="item.archive_value">档案值：{{ item.archive_value }} · </template>
                     证据 {{ itemEvidenceCount(item) }} 条
                   </span>
@@ -434,9 +483,24 @@ onBeforeUnmount(() => {
               </li>
             </ul>
 
+            <section v-if="task.unlinked_claims.length > 0" class="unlinked-claims" aria-label="未关联十项的沟通条目">
+              <h5 class="section-title">未关联十项的沟通条目（{{ task.unlinked_claims.length }}）</h5>
+              <p class="section-note">
+                这些条目以沟通单方陈述身份参与核对快照，但没有精确匹配十项代码；不参与逐项字面判断。
+              </p>
+              <ul class="unlinked-list">
+                <li v-for="claim in task.unlinked_claims" :key="claim.claim_id" class="unlinked-item">
+                  <StatusBadge text="沟通条目" />
+                  <span>{{ unlinkedClaimLabel(claim) }}</span>
+                  <p v-if="claim.excerpt" class="unlinked-excerpt">原文摘录：{{ claim.excerpt }}</p>
+                </li>
+              </ul>
+            </section>
+
             <p class="section-note">
-              处置状态与备注来自核对任务；接受、修改、忽略、手填摘录只记录你的判断，
-              不修改档案，也不构成合同效力或签约安全结论。{{ createdJobId !== null ? " 本次核对任务已受理，任务详情可在“任务”入口查询。" : "" }}
+              处置只记录你的判断，不修改档案，也不构成合同效力或签约安全结论。{{
+                createdJobId !== null ? " 本次核对任务已受理，可在“任务”入口查看详情。" : ""
+              }}
             </p>
           </template>
         </section>
@@ -445,6 +509,8 @@ onBeforeUnmount(() => {
 
     <VerificationItemDrawer
       :item-id="itemId"
+      :pid="pid"
+      :task-status="task?.status"
       @close="itemId = null"
       @updated="onItemUpdated"
     />
@@ -462,28 +528,12 @@ onBeforeUnmount(() => {
 .verifications-tab {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-
-.verifications-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
 }
 
-.head-title {
-  margin: 0 0 4px;
-  font-size: 15px;
-  color: #111827;
-}
-
-.head-desc {
-  margin: 0;
-  font-size: 13px;
-  color: #6b7280;
-  line-height: 1.6;
+.verifications-toolbar {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .head-actions {
@@ -491,23 +541,17 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.deferred-note {
-  margin: 4px 0 0;
-  font-size: 12px;
-  line-height: 1.6;
-}
-
 .section-note {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .state-loading {
   margin: 0;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .verifications-layout {
@@ -521,16 +565,17 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
-  border: 1px solid #e4e7ed;
-  border-radius: 6px;
-  background: #fbfcfe;
+  padding: 10px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface-subtle);
 }
 
 .list-title {
-  margin: 0;
-  font-size: 13px;
-  color: #374151;
+  margin: 0 0 2px;
+  color: var(--rm-text-secondary);
+  font-size: 11.5px;
+  font-weight: 700;
 }
 
 .task-item {
@@ -539,22 +584,24 @@ onBeforeUnmount(() => {
   gap: 6px;
   width: 100%;
   box-sizing: border-box;
-  padding: 8px 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 6px;
-  background: #ffffff;
+  padding: 10px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface);
   text-align: left;
   font: inherit;
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .task-item:hover {
-  border-color: #9cc3fb;
+  border-color: var(--rm-primary-border);
 }
 
 .task-item-active {
-  border-color: #3987f6;
-  box-shadow: 0 0 0 1px rgba(57, 135, 246, 0.2);
+  border-color: var(--rm-primary);
+  background: var(--rm-primary-soft);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.08);
 }
 
 .task-item-top {
@@ -567,12 +614,12 @@ onBeforeUnmount(() => {
 .task-id {
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .task-item-meta {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .task-detail {
@@ -580,6 +627,11 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface);
+  box-shadow: var(--rm-shadow-card);
 }
 
 .detail-head {
@@ -599,18 +651,52 @@ onBeforeUnmount(() => {
 .detail-title {
   margin: 0;
   font-size: 15px;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .detail-meta {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
-.detail-readonly {
+.detail-actions {
+  margin-top: 6px;
+}
+
+.detail-note {
+  margin: 4px 0 0;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
+}
+
+.unlinked-claims {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--rm-border);
+  border-radius: var(--rm-radius);
+}
+
+.unlinked-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.unlinked-item {
+  font-size: 12.5px;
+  color: var(--rm-text);
+  line-height: 1.6;
+}
+
+.unlinked-excerpt {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--rm-text-secondary);
 }
 
 .material-card {
@@ -618,8 +704,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 6px;
   padding: 10px 12px;
-  border: 1px solid #e4e7ed;
-  border-radius: 6px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -632,32 +718,25 @@ onBeforeUnmount(() => {
 
 .section-title {
   margin: 0;
+  color: var(--rm-text-strong);
   font-size: 13px;
-  font-weight: 600;
-  color: #374151;
+  font-weight: 700;
 }
 
 .material-name {
   margin: 0;
   font-size: 13px;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .material-meta {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .material-actions {
   margin-top: 4px;
-}
-
-.section-desc {
-  margin: 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
 }
 
 .item-list {
@@ -673,8 +752,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: stretch;
   gap: 8px;
-  border: 1px solid #e4e7ed;
-  border-radius: 6px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -693,7 +772,7 @@ onBeforeUnmount(() => {
 }
 
 .item-main:hover {
-  background: #f8fbff;
+  background: var(--rm-primary-soft);
 }
 
 .item-head {
@@ -706,28 +785,28 @@ onBeforeUnmount(() => {
 .item-name {
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .item-preview {
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   line-height: 1.5;
   word-break: break-word;
 }
 
 .item-meta {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .item-action {
   display: flex;
   align-items: center;
   padding: 0 12px;
-  border-left: 1px solid #f1f5f9;
+  border-left: 1px solid var(--rm-surface-subtle);
   font-size: 12px;
-  color: #2e6cc5;
+  color: var(--rm-primary-strong);
   white-space: nowrap;
 }
 
@@ -738,6 +817,19 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 768px) {
+  .verifications-toolbar {
+    justify-content: stretch;
+  }
+
+  .head-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .head-actions :deep(.el-button) {
+    flex: 1;
+  }
+
   .item-row {
     flex-direction: column;
   }
@@ -746,7 +838,7 @@ onBeforeUnmount(() => {
     justify-content: flex-end;
     padding: 8px 10px;
     border-left: 0;
-    border-top: 1px solid #f1f5f9;
+    border-top: 1px solid var(--rm-surface-subtle);
   }
 }
 </style>

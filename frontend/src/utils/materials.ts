@@ -1,22 +1,26 @@
 /**
- * 材料状态展示（批次 1A / B6）
+ * 材料状态展示（批次 1A / B6；已对齐最新 OpenAPI）
  *
  * 规则：
  *   - 图片只保存、不解析、不提取、不进入轮询；
  *   - 图片固定展示“已保存（图片不解析）”，不得回落 pending/parsed 等旧语义；
- *   - parse_status=stored/material_type 尚未进入当前 OpenAPI，本模块只用 mime_type 兼容；
+ *   - OpenAPI 已加入 material_type 与 parse_status=stored；mime_type 仍作为兼容兜底；
  *   - 已删除材料优先显示“已删除”。
  */
 
-import type { Material } from "../types/api"
+import type { Material, MaterialType } from "../types/api"
 import { MATERIAL_PARSE_STATUS_TEXT } from "../types/enums"
 
 export const IMAGE_MATERIAL_STATUS_TEXT = "已保存（图片不解析）"
 
-type MaterialStatusLike = Pick<Material, "mime_type" | "parse_status" | "is_deleted">
+type MaterialStatusLike = Pick<Material, "mime_type" | "parse_status" | "is_deleted"> & {
+  material_type?: MaterialType
+}
 
-export function isImageMaterial(material: Pick<Material, "mime_type">): boolean {
-  return material.mime_type.trim().toLowerCase().startsWith("image/")
+export function isImageMaterial(
+  material: Pick<Material, "mime_type"> & { material_type?: MaterialType },
+): boolean {
+  return material.material_type === "image" || material.mime_type.trim().toLowerCase().startsWith("image/")
 }
 
 export function materialStatusText(material: MaterialStatusLike): string {
@@ -35,18 +39,19 @@ export function materialStatusTone(
   if (material.is_deleted || material.parse_status === "parse_failed" || material.parse_status === "extraction_failed") {
     return "danger"
   }
-  if (isImageMaterial(material)) {
-    return "success"
-  }
-  if (material.parse_status === "parsed") {
+  if (isImageMaterial(material) || material.parse_status === "parsed" || material.parse_status === "stored") {
     return "success"
   }
   return "warning"
 }
 
-/** 图片/已删除材料不提供重新提取入口 */
-export function canOfferReextract(material: Pick<Material, "mime_type" | "is_deleted">): boolean {
-  return !material.is_deleted && !isImageMaterial(material)
+/** 仅已解析、非图片、未删除材料提供重新提取入口（与后端 extract 状态校验一致） */
+export function canOfferReextract(
+  material: Pick<Material, "mime_type" | "is_deleted" | "parse_status"> & {
+    material_type?: MaterialType
+  },
+): boolean {
+  return !material.is_deleted && !isImageMaterial(material) && material.parse_status === "parsed"
 }
 
 /** 图片/已删除材料不轮询 Job；其余仅在 queued/running 时轮询 */

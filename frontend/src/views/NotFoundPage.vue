@@ -40,7 +40,7 @@ function goHome(): void {
   justify-content: center;
   padding: 24px 16px;
   box-sizing: border-box;
-  background: #f5f7fa;
+  background: var(--rm-bg);
 }
 
 .not-found-panel {
@@ -53,7 +53,7 @@ function goHome(): void {
   margin: 0 0 4px;
   font-size: 40px;
   font-weight: 700;
-  color: #3987f6;
+  color: var(--rm-primary);
   line-height: 1;
 }
 
@@ -61,13 +61,13 @@ function goHome(): void {
   margin: 0 0 8px;
   font-size: 20px;
   font-weight: 700;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .not-found-hint {
   margin: 0 0 20px;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 

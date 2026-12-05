@@ -223,14 +223,14 @@ watch(
 .dialog-context {
   margin: 0;
   font-size: 13px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
 .dialog-hint {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -238,19 +238,19 @@ watch(
 .section-empty {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .impact-section {
   padding-top: 10px;
-  border-top: 1px solid #eef1f5;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .section-title {
   margin: 0 0 6px;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .link-list {
@@ -271,7 +271,7 @@ watch(
 
 .link-label {
   font-size: 13px;
-  color: #1f2937;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
@@ -279,22 +279,22 @@ watch(
   margin: 0;
   padding-left: 18px;
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   line-height: 1.8;
 }
 
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .deleted-note {
   padding: 8px 10px;
   border: 1px solid #fca5a5;
-  border-radius: 4px;
-  background: #fef2f2;
-  color: #b91c1c;
+  border-radius: var(--rm-radius);
+  background: var(--rm-danger-soft);
+  color: var(--rm-danger);
   font-size: 12px;
 }
 </style>

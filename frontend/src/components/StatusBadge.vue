@@ -3,7 +3,7 @@
  * 信息状态徽标（Day 1 基础组件）
  *
  * 纯展示：枚举中文文案由调用方从 types/enums.ts 取，本组件只负责视觉语义色。
- * 默认 neutral 与 D2/D3 既有 gray badge 一致（11px 描边、18px 行高）。
+ * 视觉：低饱和底色 + 同色圆点 + 深色文字，与全局状态色保持一致。
  */
 withDefaults(
   defineProps<{
@@ -15,43 +15,62 @@ withDefaults(
 </script>
 
 <template>
-  <span class="status-badge" :class="`tone-${tone}`">{{ text }}</span>
+  <span class="status-badge" :class="`tone-${tone}`">
+    <span class="status-dot" aria-hidden="true"></span>
+    <span class="status-text">{{ text }}</span>
+  </span>
 </template>
 
 <style scoped>
 .status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   flex-shrink: 0;
-  display: inline-block;
-  font-size: 11px;
-  color: #6b7280;
-  border: 1px solid #9ca3af;
-  border-radius: 3px;
-  padding: 0 5px;
-  line-height: 18px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--rm-radius-sm);
+  background: var(--rm-badge-neutral-bg);
+  color: var(--rm-badge-neutral-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
 }
 
+.status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.75;
+  flex-shrink: 0;
+}
+
+.status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .tone-brand {
-  color: #2e6cc5;
-  border-color: #9cc3fb;
-  background: #eaf2ff;
+  background: var(--rm-badge-brand-bg);
+  color: var(--rm-badge-brand-text);
 }
 
 .tone-success {
-  color: #15803d;
-  border-color: #86efac;
-  background: #f0fdf4;
+  background: var(--rm-badge-success-bg);
+  color: var(--rm-badge-success-text);
 }
 
 .tone-warning {
-  color: #b45309;
-  border-color: #fcd34d;
-  background: #fffbeb;
+  background: var(--rm-badge-warning-bg);
+  color: var(--rm-badge-warning-text);
 }
 
 .tone-danger {
-  color: #b91c1c;
-  border-color: #fca5a5;
-  background: #fef2f2;
+  background: var(--rm-badge-danger-bg);
+  color: var(--rm-badge-danger-text);
 }
 </style>

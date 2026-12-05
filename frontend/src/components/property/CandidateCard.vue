@@ -16,10 +16,7 @@ import StatusBadge from "../StatusBadge.vue"
 import SourceAssertions from "./SourceAssertions.vue"
 import { formatItemValue } from "../../utils/item-value"
 import { candidateConfirmBlockReason, itemHasCandidateValue } from "../../utils/items"
-import {
-  ITEM_SOURCE_STATUS_TEXT,
-  ITEM_VALUE_TYPE_TEXT,
-} from "../../types/enums"
+import { ITEM_SOURCE_STATUS_TEXT } from "../../types/enums"
 import type { Item, ItemDetail, ItemValueInput } from "../../types/api"
 
 const props = withDefaults(
@@ -171,6 +168,7 @@ function excludeItem(): void {
       <el-button
         size="small"
         :disabled="props.busy || isBoolean || sourceInvalid"
+        :title="isBoolean ? 'Boolean 候选暂不支持修改后确认' : undefined"
         @click="startEdit"
       >
         修改后确认
@@ -180,37 +178,17 @@ function excludeItem(): void {
       </el-button>
     </template>
 
-    <template #meta>
-      <span>{{ props.item.category }}</span>
-      <span>·</span>
-      <span>{{ props.item.nature }}</span>
-      <span>·</span>
-      <span>值类型：{{ ITEM_VALUE_TYPE_TEXT[props.item.value_type] }}</span>
-      <span>·</span>
-      <span>来源 {{ props.item.assertion_count }} 条</span>
-      <span>·</span>
-      <span>版本 {{ props.item.version }}</span>
-    </template>
-
-    <div class="candidate-value">
-      <span class="value-label">候选值</span>
-      <span class="value-text">{{ formatItemValue(props.item) }}</span>
-    </div>
+    <div class="candidate-value">{{ formatItemValue(props.item) }}</div>
     <p v-if="props.item.condition_label !== null && props.item.condition_label !== undefined" class="condition-text">
       适用条件：{{ props.item.condition_label }}
     </p>
 
-    <p v-if="isBoolean" class="boolean-hint">
-      该候选为 Boolean 类型，可按原值确认“是 / 否”。修改 Boolean 值需要 confirm 请求体提供
-      <code>value_bool</code>，当前契约未开放，因此“修改后确认”暂不可用。
-    </p>
     <p v-if="isBoolean && valueMissing" class="block-hint block-hint-warning">
       没有明确的是 / 否候选值，不能按原值确认。
     </p>
 
     <p v-if="sourceInvalid" class="block-hint block-hint-danger">
-      原始来源已删除，候选值已清除；该信息项仍保留在待确认区，可查看依据或排除，但不能确认。
-      如需恢复处理，请重新上传有效材料或手动录入新的信息项。
+      来源已删除、候选值已清除，不能确认；可查看依据或排除。
     </p>
     <p v-else-if="valueMissing && !isBoolean" class="block-hint block-hint-warning">
       {{ confirmBlockReason }}
@@ -223,7 +201,6 @@ function excludeItem(): void {
         :assertions="props.detail?.assertions"
         empty-text="暂无可展示的来源摘录"
       />
-      <p class="detail-note">原文摘录来自来源断言；用户修改后的值不会覆盖摘录。</p>
     </div>
 
     <div v-if="editing" class="edit-block">
@@ -256,8 +233,6 @@ function excludeItem(): void {
         </el-button>
       </div>
     </div>
-
-    <p class="pending-note">暂不处理：保持待确认，不提交任何变更。</p>
   </EntryCard>
 </template>
 
@@ -278,93 +253,60 @@ function excludeItem(): void {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
 .candidate-value {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-}
-
-.value-label {
-  flex-shrink: 0;
-  font-size: 12px;
-  color: #6b7280;
-}
-
-.value-text {
+  margin-top: 8px;
   font-size: 16px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
 .condition-text {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #6b7280;
-}
-
-.boolean-hint {
-  margin: 8px 0 0;
-  padding: 6px 8px;
-  border-radius: 4px;
-  background: #fffbeb;
-  color: #b45309;
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.boolean-hint code {
-  font-size: 11px;
+  color: var(--rm-text-secondary);
 }
 
 .block-hint {
   margin: 8px 0 0;
   padding: 6px 8px;
-  border-radius: 4px;
+  border-radius: var(--rm-radius);
   font-size: 12px;
   line-height: 1.6;
 }
 
 .block-hint-danger {
-  background: #fef2f2;
-  color: #b91c1c;
+  background: var(--rm-danger-soft);
+  color: var(--rm-danger);
 }
 
 .block-hint-warning {
-  background: #fffbeb;
-  color: #b45309;
+  background: var(--rm-warning-soft);
+  color: var(--rm-warning);
 }
 
 .detail-block {
   margin-top: 10px;
   padding-top: 8px;
-  border-top: 1px dashed #e5e7eb;
+  border-top: 1px dashed var(--rm-border);
 }
 
 .detail-loading {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
-}
-
-.detail-note {
-  margin: 8px 0 0;
-  font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-secondary);
 }
 
 .edit-block {
   margin-top: 10px;
   padding: 10px;
-  border: 1px solid #dbeafe;
-  border-radius: 4px;
-  background: #f8fbff;
+  border: 1px solid var(--rm-primary-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-primary-soft);
 }
 
 .edit-title {
@@ -377,7 +319,7 @@ function excludeItem(): void {
 .edit-error {
   margin: 0 0 8px;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .edit-row {
@@ -391,7 +333,7 @@ function excludeItem(): void {
   flex-shrink: 0;
   width: 36px;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .edit-actions {
@@ -399,12 +341,6 @@ function excludeItem(): void {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;
-}
-
-.pending-note {
-  margin: 10px 0 0;
-  font-size: 11px;
-  color: #9ca3af;
 }
 
 @media (max-width: 768px) {

@@ -31,9 +31,11 @@ import {
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
+import ClaimArchiveDialog from "./ClaimArchiveDialog.vue"
 import type {
   Claim,
   ClaimDisposeAction,
+  ClaimPage,
   Communication,
   Issue,
 } from "../../types/api"
@@ -58,19 +60,20 @@ const actionError = ref<string | null>(null)
 const linkClaimId = ref<string | null>(null)
 const linkIssueId = ref("")
 
+const archiveClaim = ref<Claim | null>(null)
+const archiveOpen = ref(false)
+const archiveDraft = ref("")
+
 let claimsSeq = 0
 let issuesSeq = 0
 
+/** 待处置只统计当前轮；历史轮条目仅供查看 */
 const pendingCount = computed(
-  () => claims.value.filter((claim) => claim.disposition === "pending").length,
+  () =>
+    claims.value.filter(
+      (claim) => claim.disposition === "pending" && claim.current_round,
+    ).length,
 )
-
-/**
- * B-04 V1.1：沟通 Claim 入档暂停。
- * 正式字段映射与 archive 契约完成前，不允许把沟通原文直接写成 confirmed Item；
- * 已有入档记录仍可查看，其他四档处置（新建问题/关联已有问题/仅保留/忽略）不受影响。
- */
-const COMMUNICATION_ARCHIVE_PAUSED = true
 
 const versionById = computed(() => {
   const map = new Map<string, number>()
@@ -89,6 +92,10 @@ const versionById = computed(() => {
 
 function isPending(claim: Claim): boolean {
   return claim.disposition === "pending"
+}
+
+function canDispose(claim: Claim): boolean {
+  return isPending(claim) && claim.current_round
 }
 
 function isBusy(claim: Claim): boolean {
@@ -152,8 +159,10 @@ async function loadClaims(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const response = await apiRequest<{ items: Claim[] }>({
+    // 本面板展示该沟通的全部轮次；current_round=false 的条目只读。
+    const response = await apiRequest<ClaimPage>({
       path: `/communications/${communication.id}/claims`,
+      query: { include_history: "true" },
     })
     if (seq !== claimsSeq) {
       return
@@ -215,18 +224,14 @@ function refreshAll(): void {
 
 async function performDispose(
   claim: Claim,
-  action: ClaimDisposeAction,
+  action: Exclude<ClaimDisposeAction, "archive">,
   content: string,
   issueId?: string,
 ): Promise<void> {
   if (busyClaimId.value !== null) {
     return
   }
-  if (action === "archive" && COMMUNICATION_ARCHIVE_PAUSED) {
-    actionError.value = "沟通条目写入档案暂停：等待正式字段映射与 archive 接口支持。"
-    return
-  }
-  const needsContent = action === "archive" || action === "create_issue" || action === "keep"
+  const needsContent = action === "create_issue" || action === "keep"
   if (needsContent && content.trim() === "") {
     actionError.value = "条目内容不能为空"
     return
@@ -235,7 +240,7 @@ async function performDispose(
   actionError.value = null
   try {
     const body: {
-      action: ClaimDisposeAction
+      action: Exclude<ClaimDisposeAction, "archive">
       content?: string
       issue_id?: string
     } = { action }
@@ -259,9 +264,7 @@ async function performDispose(
       return
     }
     applyClaim(response.body)
-    if (action === "archive") {
-      ElMessage.success("已写入档案：创建了已确认信息项")
-    } else if (action === "create_issue") {
+    if (action === "create_issue") {
       ElMessage.success("已新建问题并关联该条目")
       void loadIssues()
     } else if (action === "link_issue") {
@@ -326,11 +329,13 @@ function disposeMessage(claim: Claim, action: ClaimDisposeAction): string {
 }
 
 async function requestDispose(claim: Claim, action: ClaimDisposeAction): Promise<void> {
-  if (!isPending(claim) || isInteractionLocked()) {
+  if (!canDispose(claim) || isInteractionLocked()) {
     return
   }
-  if (action === "archive" && COMMUNICATION_ARCHIVE_PAUSED) {
-    actionError.value = "沟通条目写入档案暂停：等待正式字段映射与 archive 接口支持。"
+  if (action === "archive") {
+    archiveClaim.value = claim
+    archiveDraft.value = contentFor(claim)
+    archiveOpen.value = true
     return
   }
   if (action === "link_issue") {
@@ -350,6 +355,13 @@ async function requestDispose(claim: Claim, action: ClaimDisposeAction): Promise
     return
   }
   await performDispose(claim, action, contentFor(claim))
+}
+
+async function onArchived(updated: Claim): Promise<void> {
+  archiveOpen.value = false
+  archiveClaim.value = null
+  applyClaim(updated)
+  await loadClaims()
 }
 
 async function confirmLinkIssue(claim: Claim): Promise<void> {
@@ -421,29 +433,13 @@ onBeforeUnmount(() => {
     <header class="section-head">
       <div>
         <h4 class="section-title">候选承诺与条目</h4>
-        <p class="section-desc">
-          Agent 提取的候选不是已确认事实；未审核不是已落实约定。沟通条目写入档案已暂停，
-          等待正式字段映射与 archive 接口支持。
-        </p>
+        <p class="section-desc">候选不是已确认事实；只有当前轮条目可处置，历史轮只读。</p>
       </div>
       <div class="section-actions">
         <span class="section-count">待处置 {{ pendingCount }} / 共 {{ claims.length }}</span>
         <el-button size="small" :disabled="loading" @click="refreshAll">刷新</el-button>
       </div>
     </header>
-
-    <el-alert
-      v-if="COMMUNICATION_ARCHIVE_PAUSED"
-      type="info"
-      title="沟通条目写入档案暂停"
-      show-icon
-      :closable="false"
-    >
-      <p class="archive-paused-note">
-        当前接口尚未提供 V1.1 所需的 Claim 结构化候选值与字段映射，沟通原文不能直接写成
-        confirmed Item。仍可使用新建问题、关联已有问题、仅保留或忽略；已有入档记录与原文可继续查看。
-      </p>
-    </el-alert>
 
     <el-alert
       v-if="actionError !== null"
@@ -489,6 +485,11 @@ onBeforeUnmount(() => {
               :text="`来源：${CLAIM_SOURCE_KIND_TEXT[claim.source_kind]}`"
             />
             <StatusBadge
+              v-if="!claim.current_round"
+              text="历史轮（只读）"
+              tone="neutral"
+            />
+            <StatusBadge
               v-if="claim.available_for_verification"
               text="可用于核对"
               tone="brand"
@@ -497,15 +498,15 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <template v-if="isPending(claim)">
+        <template v-if="canDispose(claim)">
           <el-input
             v-model="draftContents[claim.id]"
             type="textarea"
             :rows="2"
-            placeholder="条目内容（新建问题以修改后内容为准）"
+            placeholder="条目内容（新建问题/入档以当前内容为准）"
           />
           <p class="claim-note">
-            原始摘录保留；新建问题以当前内容为准。
+            原始摘录保留；入档需在弹窗中选择目标信息项与明确值。
           </p>
         </template>
         <p v-else class="claim-content">{{ claimContent(claim) }}</p>
@@ -515,16 +516,9 @@ onBeforeUnmount(() => {
         </p>
 
         <p class="claim-disposition">{{ dispositionNote(claim) }}</p>
-        <p v-if="claim.resulting_item_id" class="claim-result">
-          已入档信息项：<code>{{ claim.resulting_item_id }}</code>
-        </p>
-        <p v-if="claim.resulting_issue_id" class="claim-result">
-          关联问题：<code>{{ claim.resulting_issue_id }}</code>
-        </p>
 
-        <div v-if="isPending(claim)" class="claim-actions">
+        <div v-if="canDispose(claim)" class="claim-actions">
           <el-button
-            v-if="!COMMUNICATION_ARCHIVE_PAUSED"
             size="small"
             type="primary"
             class="rm-brand-btn"
@@ -599,11 +593,16 @@ onBeforeUnmount(() => {
       </article>
     </div>
 
-    <el-alert
-      type="info"
-      title="仅保留且类型为“承诺”的条目，才以“沟通记录中的单方陈述”身份参与合同核对；未处置、忽略、建/关问题及条件类条目不参与。"
-      show-icon
-      :closable="false"
+    <p class="claim-footnote">
+      仅保留的承诺类条目会作为“沟通记录中的单方陈述”参与合同核对。
+    </p>
+
+    <ClaimArchiveDialog
+      v-model="archiveOpen"
+      :claim="archiveClaim"
+      :pid="props.pid"
+      :draft-content="archiveDraft"
+      @archived="onArchived"
     />
   </section>
 </template>
@@ -614,7 +613,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 10px;
   padding-top: 12px;
-  border-top: 1px solid #eef1f5;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .section-head {
@@ -629,13 +628,13 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .section-desc {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -648,13 +647,13 @@ onBeforeUnmount(() => {
 
 .section-count {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .section-loading {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .claim-list {
@@ -665,8 +664,8 @@ onBeforeUnmount(() => {
 
 .claim-card {
   padding: 10px 12px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -688,7 +687,7 @@ onBeforeUnmount(() => {
   margin: 8px 0 0;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -696,7 +695,7 @@ onBeforeUnmount(() => {
 .claim-note {
   margin: 4px 0 0;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
   line-height: 1.6;
 }
 
@@ -709,7 +708,7 @@ onBeforeUnmount(() => {
 .claim-excerpt {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -717,19 +716,15 @@ onBeforeUnmount(() => {
 .claim-disposition {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
-.claim-result {
-  margin: 4px 0 0;
-  font-size: 11px;
-  color: #6b7280;
-  overflow-wrap: anywhere;
-}
-
-.claim-result code {
-  font-size: 11px;
+.claim-footnote {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--rm-text-muted);
+  line-height: 1.6;
 }
 
 .claim-actions {
@@ -743,7 +738,7 @@ onBeforeUnmount(() => {
 .claim-busy {
   margin: 6px 0 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .link-issue-row {
@@ -753,9 +748,9 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   margin-top: 8px;
   padding: 8px;
-  border: 1px solid #dbeafe;
-  border-radius: 4px;
-  background: #f8fbff;
+  border: 1px solid var(--rm-primary-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-primary-soft);
 }
 
 .link-issue-select {
@@ -766,7 +761,7 @@ onBeforeUnmount(() => {
 .field-error {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 @media (max-width: 768px) {

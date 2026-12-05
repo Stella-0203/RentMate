@@ -17,6 +17,7 @@ import { useRouter } from "vue-router"
 import type { FormInstance, FormRules } from "element-plus"
 import { apiRequest, ApiClientError } from "../../api/client"
 import AppShell from "../../components/AppShell.vue"
+import StatusBadge from "../../components/StatusBadge.vue"
 import type { PageMeta, Plan } from "../../types/api"
 
 /** GET /plans 响应（yaml:637-644：PageMeta allOf {items: Plan[]}） */
@@ -202,12 +203,8 @@ async function handleCreate(): Promise<void> {
 
 <template>
   <AppShell title="我的租房计划">
-    <template #context>
-      <p class="page-subtitle">整理每个租房目标的需求与候选房源；由你确认后的信息才会进入计划档案。</p>
-    </template>
-
     <template #actions>
-      <el-button type="primary" class="create-plan-btn" @click="openCreateDialog">新建计划</el-button>
+      <el-button type="primary" class="rm-brand-btn" @click="openCreateDialog">新建计划</el-button>
     </template>
 
     <el-alert
@@ -268,7 +265,7 @@ async function handleCreate(): Promise<void> {
             >
               <div class="plan-card-head">
                 <h3 class="plan-name">{{ plan.name }}</h3>
-                <span class="demo-badge">演示</span>
+                <StatusBadge text="演示" tone="neutral" />
               </div>
               <p v-if="plan.city !== null || plan.area !== null" class="plan-place">
                 {{ [plan.city, plan.area].filter(Boolean).join(" · ") }}
@@ -319,30 +316,10 @@ async function handleCreate(): Promise<void> {
 
 <style scoped>
 /* 页面骨架（限宽/padding/页头）由 AppShell 提供，页面自身不再包容器，避免双重限宽 */
-.page-subtitle {
-  margin: 0;
-}
 
-/* 标题区创建按钮：仅覆盖标题区这一个按钮的品牌色与状态，
-   经 EP 按钮 CSS 变量注入，不影响弹窗内"创建"按钮与全局 primary */
-.create-plan-btn {
-  --el-button-bg-color: #3987f6;
-  --el-button-border-color: #3987f6;
-  --el-button-text-color: #ffffff;
-  --el-button-hover-bg-color: #74abf9;
-  --el-button-hover-border-color: #74abf9;
-  --el-button-hover-text-color: #ffffff;
-  --el-button-active-bg-color: #2e6cc5;
-  --el-button-active-border-color: #2e6cc5;
-  --el-button-active-text-color: #ffffff;
-  --el-button-disabled-bg-color: #9cc3fb;
-  --el-button-disabled-border-color: #9cc3fb;
-  --el-button-disabled-text-color: #ffffff;
-}
-
+/* el-card 根元素继承 scoped 属性；悬停反馈保持轻量 */
 .plan-card {
-  /* el-card 根元素继承 scoped 属性；可点击态只加轻量反馈，不改 D2 已验收视觉 */
-  transition: box-shadow 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .plan-card-clickable {
@@ -350,7 +327,8 @@ async function handleCreate(): Promise<void> {
 }
 
 .plan-card-clickable:hover {
-  box-shadow: 0 2px 10px rgba(57, 135, 246, 0.16);
+  border-color: var(--rm-primary-border);
+  box-shadow: var(--rm-shadow-hover);
 }
 
 .state-alert {
@@ -364,48 +342,54 @@ async function handleCreate(): Promise<void> {
 }
 
 .loading-hint {
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   font-size: 14px;
 }
 
 .overall-empty {
+  padding: 64px 24px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface);
+  box-shadow: var(--rm-shadow-card);
   text-align: center;
-  padding: 64px 16px;
 }
 
 .empty-title {
-  font-size: 18px;
-  font-weight: 600;
   margin: 0 0 8px;
+  color: var(--rm-text-strong);
+  font-size: 18px;
+  font-weight: 700;
 }
 
 .empty-hint {
-  color: #6b7280;
+  margin: 0 0 18px;
+  color: var(--rm-text-secondary);
   font-size: 13px;
-  margin: 0 0 16px;
 }
 
 .plan-section h2 {
-  font-size: 16px;
   margin: 24px 0 12px;
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .section-hint {
-  color: #9ca3af;
-  font-size: 12px;
   margin: -6px 0 12px;
+  color: var(--rm-text-muted);
+  font-size: 12px;
 }
 
 .section-empty {
-  color: #9ca3af;
-  font-size: 13px;
-  padding: 12px 0;
+  padding: 14px 0;
+  color: var(--rm-text-muted);
+  font-size: 12.5px;
 }
 
 .plan-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 14px;
 }
 
 .plan-card-head {
@@ -416,8 +400,9 @@ async function handleCreate(): Promise<void> {
 
 .plan-name {
   margin: 0;
+  color: var(--rm-text-strong);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 650;
   word-break: break-all;
 }
 
@@ -426,40 +411,30 @@ async function handleCreate(): Promise<void> {
   min-width: 0;
 }
 
-.demo-badge {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: #6b7280;
-  border: 1px solid #9ca3af;
-  border-radius: 3px;
-  padding: 0 5px;
-  line-height: 18px;
-}
-
 .plan-place {
   margin: 8px 0 0;
-  font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
+  font-size: 12.5px;
 }
 
 .plan-note {
   margin: 6px 0 0;
-  font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
   line-height: 1.6;
   word-break: break-all;
 }
 
 .plan-meta {
-  margin: 10px 0 0;
-  font-size: 13px;
-  color: #374151;
+  margin: 12px 0 0;
+  color: var(--rm-text);
+  font-size: 12.5px;
 }
 
 .plan-time {
   margin: 4px 0 0;
-  font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
+  font-size: 11.5px;
 }
 
 .pagination-bar {

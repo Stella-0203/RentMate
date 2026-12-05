@@ -189,12 +189,7 @@ async function uploadText(): Promise<void> {
 <template>
   <section class="upload-panel" aria-label="上传材料">
     <header class="upload-head">
-      <div>
-        <h4 class="upload-title">上传材料</h4>
-        <p class="upload-desc">
-          上传成功仅表示材料已受理并进入处理队列；解析/提取状态以列表中的任务状态为准。
-        </p>
-      </div>
+      <h4 class="upload-title">上传材料</h4>
       <el-radio-group v-model="mode" :disabled="uploading">
         <el-radio-button value="file">文件上传</el-radio-button>
         <el-radio-button value="text">粘贴文本</el-radio-button>
@@ -224,8 +219,7 @@ async function uploadText(): Promise<void> {
       >
         <p class="drop-title">点击选择文件，或拖拽到这里</p>
         <p class="drop-hint">
-          单个文件不超过 {{ formatMaterialSize(MAX_UPLOAD_BYTES) }}；支持文本、PDF、Word、图片，
-          是否受理由服务端校验（415）决定。
+          单个文件不超过 {{ formatMaterialSize(MAX_UPLOAD_BYTES) }}；支持文本、PDF、Word、图片。
         </p>
         <input ref="fileInput" type="file" class="file-input" @change="onFileChange" />
       </div>
@@ -285,68 +279,61 @@ async function uploadText(): Promise<void> {
 .upload-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
-  background: #ffffff;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface-subtle);
 }
 
 .upload-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .upload-title {
   margin: 0;
+  color: var(--rm-text-strong);
   font-size: 14px;
-  font-weight: 600;
-  color: #111827;
-}
-
-.upload-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  font-weight: 700;
 }
 
 .drop-zone {
-  border: 1px dashed #c7d2e5;
-  border-radius: 4px;
-  padding: 18px 14px;
+  padding: 22px 16px;
+  border: 1.5px dashed var(--rm-border-strong);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface);
   text-align: center;
-  background: #fafcff;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
 .drop-zone:hover,
 .drop-zone:focus-visible {
-  border-color: #2e6cc5;
-  background: #f2f7ff;
+  border-color: var(--rm-primary);
+  background: var(--rm-primary-soft);
   outline: none;
 }
 
 .drop-zone-active {
-  border-color: #2e6cc5;
-  background: #eaf2ff;
+  border-color: var(--rm-primary);
+  background: var(--rm-primary-soft);
 }
 
 .drop-title {
   margin: 0;
+  color: var(--rm-text-strong);
   font-size: 13px;
-  font-weight: 600;
-  color: #1f2937;
+  font-weight: 700;
 }
 
 .drop-hint {
   margin: 6px 0 0;
-  font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -360,26 +347,26 @@ async function uploadText(): Promise<void> {
   gap: 8px;
   flex-wrap: wrap;
   padding: 8px 10px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
-  background: #fafafa;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
 }
 
 .selected-name {
   font-size: 13px;
-  color: #1f2937;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
 .selected-size {
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .filename-input {

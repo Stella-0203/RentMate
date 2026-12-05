@@ -1,28 +1,33 @@
 /**
- * 统一 API Client（D1-S2-3B-2-2）
+ * 统一 API Client（D1-S2-3B-2-2；Sprint 3-1 逐接口混合模式）
  *
  * 职责：唯一的业务请求入口——屏蔽 Mock 与真实请求差异、统一错误类型与 CSRF 注入。
  *
- * 分支：
- *   - useMock=true → dispatchMockRequest（routes.ts 路由表，纯数据分发）；
- *   - useMock=false → 原生 fetch（apiBase + /api/v1，credentials: same-origin 适配同源代理）。
+ * 分流：
+ *   - 每个请求先按 method + path 判定 viaReal（api/endpoint-mode.ts）：
+ *     VITE_USE_MOCK=false 时恒为真实；否则仅 VITE_REAL_API 清单命中者真实，
+ *     其余保持 Mock（默认空清单＝全部 Mock，与改造前一致）；
+ *   - viaReal=true → 原生 fetch（apiBase + /api/v1，credentials: same-origin 适配同源代理）；
+ *   - viaReal=false → dispatchMockRequest（routes.ts 路由表，纯数据分发）。
  *
  * CSRF（契约 §1.1 双提交）：
  *   - 需要注入的请求：除 GET 与免 CSRF 清单（POST /auth/register、POST /auth/login）
  *     之外的所有请求，包括 POST /auth/logout；
- *   - Mock 模式 Token 来自 mock/session.ts（登录/注册时生成）；
- *   - 真实模式 Token 来自非 HttpOnly 的 csrf_token Cookie（document.cookie 读取，
+ *   - Token 来源跟随同一条请求的分流结果，两套 Token 互不混用：
+ *     真实请求 → 非 HttpOnly 的 csrf_token Cookie（document.cookie 读取，
  *     契约明文：值取自非 HttpOnly 的 csrf_token Cookie）；
- *   - 需要 CSRF 而拿不到 Token 时，在请求发出前抛 403 CSRF_INVALID，绝不静默绕过；
- *   - 两套 Token 互不混用：Mock 不读 Cookie，真实不读 session 模块。
+ *     Mock 请求 → mock/session.ts 的会话 Token（登录/注册/桥接时生成）；
+ *   - 需要 CSRF 而拿不到 Token 时，在请求发出前抛 403 CSRF_INVALID，绝不静默绕过。
  *
  * 错误：
  *   - 非 2xx → ApiClientError（kind "http"，payload 为契约 ApiError）；
  *   - 响应体不是合法包络时使用安全兜底结构，原始状态码与响应文本保留在 rawBody；
- *   - 网络连接失败 → ApiClientError（kind "network"，status 0），不伪装成 HTTP 401/500。
+ *   - 网络连接失败 → ApiClientError（kind "network"，status 0），不伪装成 HTTP 401/500；
+ *   - 真实请求失败绝不自动回落 Mock 伪装成功。
  */
 
-import { useMock, apiBase } from "../config"
+import { apiBase } from "../config"
+import { isMixedApiMode, shouldUseRealApi } from "./endpoint-mode"
 import { dispatchMockRequest } from "./mock/routes"
 import { getCsrfToken } from "./mock/session"
 import { notifyAuthExpired } from "./session-events"
@@ -153,12 +158,18 @@ function readCsrfCookie(): string | null {
   }
 }
 
-/** 解析需要 CSRF 的请求；拿不到 Token 时抛 403 CSRF_INVALID（请求发出前失败） */
-function resolveCsrfHeaders(method: string, cleanPath: string, headers: Record<string, string>): Record<string, string> {
+/** 解析需要 CSRF 的请求；拿不到 Token 时抛 403 CSRF_INVALID（请求发出前失败）。
+ * Token 来源必须与本次请求的实际分流一致：真实请求只读 Cookie，Mock 请求只读 Mock 会话。 */
+function resolveCsrfHeaders(
+  method: string,
+  cleanPath: string,
+  headers: Record<string, string>,
+  viaReal: boolean,
+): Record<string, string> {
   if (method === "GET" || isCsrfExempt(method, cleanPath)) {
     return headers
   }
-  const token = useMock ? getCsrfToken() : readCsrfCookie()
+  const token = viaReal ? readCsrfCookie() : getCsrfToken()
   if (token === null || token === "") {
     throw clientError(403, "CSRF_INVALID", "请求校验失败，请刷新页面后重试")
   }
@@ -429,14 +440,16 @@ async function requestBlobViaFetch(
 /** 鉴权读取二进制响应；错误仍走统一 ApiClientError/401 会话失效机制 */
 export async function apiBlob(options: ApiBlobOptions): Promise<ApiBlobResponse> {
   const { cleanPath, searchParams } = splitPathAndQuery(options.path, options.query)
-  const headers = resolveCsrfHeaders("GET", cleanPath, options.headers ?? {})
+  // 二进制读取同样按 method + 业务路径分流；否则真实材料列表会配到 Mock 原文。
+  const viaReal = shouldUseRealApi("GET", cleanPath)
+  const headers = resolveCsrfHeaders("GET", cleanPath, options.headers ?? {}, viaReal)
   try {
-    if (useMock) {
-      return requestBlobViaMock(cleanPath, searchParams, headers)
+    if (viaReal) {
+      return await requestBlobViaFetch(cleanPath, searchParams, headers)
     }
-    return await requestBlobViaFetch(cleanPath, searchParams, headers)
+    return requestBlobViaMock(cleanPath, searchParams, headers)
   } catch (error) {
-    notifyIfSessionExpired(error, cleanPath)
+    notifyIfSessionExpired(error, cleanPath, viaReal)
     throw error
   }
 }
@@ -453,8 +466,10 @@ const SESSION_EXPIRY_EXEMPT_PATHS = new Set([
   "/auth/logout",
 ])
 
-/** 受保护请求 401 → 广播会话失效（路由跳转由 main.ts 统一执行，避免 client ↔ router 循环依赖） */
-function notifyIfSessionExpired(error: unknown, cleanPath: string): void {
+/** 受保护请求 401 → 广播会话失效（路由跳转由 main.ts 统一执行，避免 client ↔ router 循环依赖）。
+ * 混合模式下 Mock 层 401 只说明 Mock 会话缺失，不代表真实后端会话失效；广播会清空真实登录态
+ * 并跳转登录页，因此该场景仅真实请求触发（纯 Mock 模式保持原有行为）。 */
+function notifyIfSessionExpired(error: unknown, cleanPath: string, viaReal: boolean): void {
   if (!(error instanceof ApiClientError) || error.kind !== "http" || error.status !== 401) {
     return
   }
@@ -464,20 +479,25 @@ function notifyIfSessionExpired(error: unknown, cleanPath: string): void {
   if (SESSION_EXPIRY_EXEMPT_PATHS.has(cleanPath)) {
     return
   }
+  if (!viaReal && isMixedApiMode()) {
+    return
+  }
   notifyAuthExpired()
 }
 
 export async function apiRequest<T = unknown>(options: ApiRequestOptions): Promise<ApiResponse<T>> {
   const method = (options.method ?? "GET").toUpperCase()
   const { cleanPath, searchParams } = splitPathAndQuery(options.path, options.query)
-  const headers = resolveCsrfHeaders(method, cleanPath, options.headers ?? {})
+  // 分流只由 method + 业务路径决定；传输方式与 CSRF Token 来源必须使用同一次判定结果
+  const viaReal = shouldUseRealApi(method, cleanPath)
+  const headers = resolveCsrfHeaders(method, cleanPath, options.headers ?? {}, viaReal)
   try {
-    if (useMock) {
-      return await requestViaMock<T>(method, cleanPath, searchParams, headers, options.body)
+    if (viaReal) {
+      return await requestViaFetch<T>(method, cleanPath, searchParams, headers, options.body)
     }
-    return await requestViaFetch<T>(method, cleanPath, searchParams, headers, options.body)
+    return await requestViaMock<T>(method, cleanPath, searchParams, headers, options.body)
   } catch (error) {
-    notifyIfSessionExpired(error, cleanPath)
+    notifyIfSessionExpired(error, cleanPath, viaReal)
     throw error
   }
 }

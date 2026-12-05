@@ -253,7 +253,7 @@ watch(
 .dialog-desc {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -263,14 +263,14 @@ watch(
   flex-direction: column;
   gap: 8px;
   padding-top: 10px;
-  border-top: 1px solid #eef1f5;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .section-title {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .state-loading,
@@ -278,7 +278,7 @@ watch(
 .section-note {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -297,8 +297,8 @@ watch(
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -312,12 +312,12 @@ watch(
 .comparison-name {
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .comparison-meta {
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .form-row {
@@ -330,13 +330,13 @@ watch(
   flex-shrink: 0;
   width: 68px;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .field-label {
   margin: 0;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .property-options {
@@ -355,13 +355,13 @@ watch(
 
 .property-note {
   font-size: 11px;
-  color: #b45309;
+  color: var(--rm-warning);
 }
 
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 @media (max-width: 768px) {

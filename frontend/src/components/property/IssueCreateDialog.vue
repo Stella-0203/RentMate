@@ -219,14 +219,14 @@ watch(
 .form-hint {
   margin: 0 0 12px;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .field-note {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.5;
 }
 </style>

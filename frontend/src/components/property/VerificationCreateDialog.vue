@@ -2,12 +2,10 @@
 /**
  * F07 发起合同核对（M08）
  *
- * 契约：POST /properties/{pid}/verifications
- *   - application/json {material_id}：从当前房源已有材料发起；
- *   - multipart/form-data {file}：直接上传合同文件发起；
- *   响应 {verification_id, job_id, replayed}。
- * 两种提交方式严格二选一，不混用字段。文件大小/空文件校验复用 utils/upload；
- * 格式是否受理由服务端 415 判定，前端不自造白名单。
+ * 契约：POST /properties/{pid}/verifications（application/json {material_id}）。
+ * 最新契约不再接受 multipart 直传：上传文件时先 POST /properties/{pid}/materials
+ * 建立材料，再用返回 material.id 发起核对。响应 {verification_id, job_id, replayed}。
+ * 文件大小/空文件校验复用 utils/upload；格式是否受理由服务端 415 判定。
  *
  * 产品边界：固定十项合同核对辅助，不判断合同法律效力或签约安全。
  */
@@ -29,7 +27,7 @@ import {
 } from "../../utils/upload"
 import { formatMaterialSize, isImageMaterial } from "../../utils/materials"
 import EmptyState from "../EmptyState.vue"
-import type { Material } from "../../types/api"
+import type { Material, MaterialUploadResult, VerificationCreateResult } from "../../types/api"
 
 const props = defineProps<{ open: boolean; pid: string }>()
 
@@ -179,34 +177,41 @@ async function submit(): Promise<void> {
   if (!canSubmit.value) {
     return
   }
-  let body: unknown
-  if (mode.value === "upload") {
-    const candidate = selectedFile.value
-    if (candidate === null) {
-      return
-    }
-    const problem = validateMaterialFile(candidate)
-    if (problem !== null) {
-      fileError.value = problem
-      return
-    }
-    body = buildMaterialFileFormData(candidate)
-  } else {
-    body = { material_id: selectedId.value }
-  }
-
+  let materialId = selectedId.value
   submitting.value = true
   submitError.value = null
   try {
-    const response = await apiRequest<{
-      verification_id: string
-      job_id: string
-      replayed: boolean
-    }>({
+    if (mode.value === "upload") {
+      const candidate = selectedFile.value
+      if (candidate === null) {
+        return
+      }
+      const problem = validateMaterialFile(candidate)
+      if (problem !== null) {
+        fileError.value = problem
+        return
+      }
+      // 最新契约：核对只接收已有材料；先上传材料，再以 material_id 发起任务。
+      const upload = await apiRequest<MaterialUploadResult>({
+        method: "POST",
+        path: `/properties/${props.pid}/materials`,
+        body: buildMaterialFileFormData(candidate),
+      })
+      if (upload.body === null) {
+        submitError.value = "合同材料上传响应为空，请重试。"
+        return
+      }
+      materialId = upload.body.material.id
+    }
+    if (materialId === "") {
+      submitError.value = "请选择合同材料。"
+      return
+    }
+    const response = await apiRequest<VerificationCreateResult>({
       method: "POST",
       path: `/properties/${props.pid}/verifications`,
       headers: { "Idempotency-Key": crypto.randomUUID() },
-      body,
+      body: { material_id: materialId },
     })
     if (response.body === null) {
       submitError.value = "核对任务响应为空，请重试。"
@@ -382,14 +387,14 @@ watch(
 .dialog-desc {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .state-loading {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .form-row {
@@ -402,7 +407,7 @@ watch(
   flex-shrink: 0;
   width: 72px;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .full-select {
@@ -413,13 +418,13 @@ watch(
 .option-desc {
   margin-left: 8px;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .section-note {
   margin: 0;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
   line-height: 1.6;
 }
 
@@ -431,28 +436,28 @@ watch(
   gap: 4px;
   padding: 18px 12px;
   border: 1px dashed #cbd5e1;
-  border-radius: 6px;
-  background: #fafcff;
+  border-radius: var(--rm-radius);
+  background: var(--rm-primary-soft);
   cursor: pointer;
   text-align: center;
 }
 
 .drop-zone:hover,
 .drop-zone-active {
-  border-color: #3987f6;
-  background: #f2f7ff;
+  border-color: var(--rm-primary);
+  background: var(--rm-primary-soft);
 }
 
 .drop-title {
   margin: 0;
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .drop-hint {
   margin: 0;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
   line-height: 1.6;
 }
 
@@ -466,26 +471,26 @@ watch(
   gap: 8px;
   flex-wrap: wrap;
   padding: 8px 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
 .selected-name {
   font-size: 13px;
-  color: #111827;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
 .selected-size {
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 @media (max-width: 768px) {

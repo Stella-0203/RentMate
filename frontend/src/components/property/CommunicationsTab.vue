@@ -12,12 +12,12 @@ import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router"
 import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
+import { fetchAllPages } from "../../utils/paging"
 import { describeApiError } from "../../utils/errors"
 import { confirmAction } from "../../utils/confirm"
 import { COMMUNICATION_CHANNEL_TEXT } from "../../types/enums"
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
-import StatusBadge from "../StatusBadge.vue"
 import CommunicationClaimsPanel from "./CommunicationClaimsPanel.vue"
 import CommunicationCreateDialog from "./CommunicationCreateDialog.vue"
 import MaterialDetailDrawer from "./MaterialDetailDrawer.vue"
@@ -202,18 +202,16 @@ async function loadCommunications(silent = false): Promise<void> {
   }
   error.value = null
   try {
-    const response = await apiRequest<{ items: Communication[] }>({
-      path: `/properties/${props.pid}/communications`,
-    })
-    if (seq !== requestSeq) {
-      return
-    }
-    if (response.body === null) {
-      error.value = "沟通列表响应为空，请重试"
+    // 最新契约：沟通列表分页（page/size，默认 20）。逐页拉全，避免只显示第一页。
+    const items = await fetchAllPages<Communication>(
+      `/properties/${props.pid}/communications`,
+      () => seq === requestSeq,
+    )
+    if (items === null || seq !== requestSeq) {
       return
     }
     communications.value = sortCommunications(
-      response.body.items.map((communication) => ({ ...communication })),
+      items.map((communication) => ({ ...communication })),
     )
 
     const currentId = selectedId.value
@@ -302,17 +300,37 @@ async function submitVersion(): Promise<void> {
   versionSubmitting.value = true
   versionError.value = null
   try {
-    const response = await apiRequest<Communication>({
+    // 契约响应为 Communication；当前后端实际返回新版本 VersionDTO（契约冲突，已记录）。
+    // 两种形状都接受：完整沟通记录直接应用，新版本则合并到当前沟通的版本列表。
+    const response = await apiRequest<Communication | CommunicationVersion>({
       method: "POST",
       path: `/communications/${communication.id}/versions`,
       body: { content: newVersionContent.value },
     })
-    if (response.body === null) {
+    const body = response.body
+    if (body === null) {
       versionError.value = "新版本响应为空，请重试"
       return
     }
-    applyCommunication(response.body)
-    selectedVersionId.value = response.body.current_version.id
+    if ("current_version" in body) {
+      applyCommunication(body)
+      selectedVersionId.value = body.current_version.id
+    } else {
+      const merged = new Map<string, CommunicationVersion>()
+      for (const version of normalizeVersions(communication)) {
+        merged.set(version.id, version)
+      }
+      merged.set(body.id, body)
+      const updated: Communication = {
+        ...communication,
+        current_version: body,
+        versions: Array.from(merged.values()).sort(
+          (left, right) => left.version_no - right.version_no,
+        ),
+      }
+      applyCommunication(updated)
+      selectedVersionId.value = body.id
+    }
     newVersionContent.value = ""
     ElMessage.success("已追加新版本；旧版本原文保留")
   } catch (err) {
@@ -396,13 +414,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="communications-tab">
-    <header class="communications-head">
-      <div class="head-main">
-        <h4 class="head-title">沟通记录</h4>
-        <p class="head-desc">
-          保存与房东/中介的沟通原文、版本和材料附件；候选承诺由 Agent 提取，审核后才进入档案或问题。
-        </p>
-      </div>
+    <header class="communications-toolbar">
+      <h4 class="list-title">沟通记录</h4>
       <div class="head-actions">
         <el-button
           size="small"
@@ -413,6 +426,7 @@ onBeforeUnmount(() => {
           刷新
         </el-button>
         <el-button
+          v-if="communications.length > 0 || loading || error !== null"
           size="small"
           type="primary"
           class="rm-brand-btn"
@@ -445,8 +459,7 @@ onBeforeUnmount(() => {
       </EmptyState>
 
       <div v-else class="communications-layout">
-        <aside class="communication-list" aria-label="沟通历史">
-          <h5 class="list-title">沟通历史（{{ communications.length }}）</h5>
+        <aside class="communication-list" aria-label="沟通记录列表">
           <button
             v-for="communication in communications"
             :key="communication.id"
@@ -457,21 +470,12 @@ onBeforeUnmount(() => {
           >
             <span class="item-top">
               <span class="item-date">{{ formatDateTime(communication.occurred_at) }}</span>
-              <StatusBadge
-                v-if="communication.id === selectedId"
-                text="当前"
-                tone="brand"
-              />
             </span>
             <span class="item-counterparty">
               {{ communication.counterparty?.trim() || "未填写对象" }} ·
               {{ channelLabel(communication) }}
             </span>
             <span class="item-preview">{{ listPreview(communication) }}</span>
-            <span class="item-counts">
-              版本 {{ normalizeVersions(communication).length }} · 附件
-              {{ (communication.attachments ?? []).length }}
-            </span>
           </button>
         </aside>
 
@@ -487,21 +491,14 @@ onBeforeUnmount(() => {
               </h4>
               <p class="detail-meta">
                 {{ formatDateTime(selectedCommunication.occurred_at) }} ·
-                {{ channelLabel(selectedCommunication) }} ·
-                版本 {{ versions.length }} · 附件
-                {{ (selectedCommunication.attachments ?? []).length }}
+                {{ channelLabel(selectedCommunication) }}
               </p>
             </div>
           </header>
 
           <section class="detail-section" aria-label="沟通版本">
             <header class="section-head">
-              <div>
-                <h5 class="section-title">沟通版本</h5>
-                <p class="section-desc">
-                  历史版本只读保留，不覆盖；修改通过追加新版本完成，新版本成为当前版本。
-                </p>
-              </div>
+              <h5 class="section-title">沟通版本</h5>
             </header>
 
             <div class="version-tabs" role="tablist" aria-label="沟通版本列表">
@@ -538,7 +535,7 @@ onBeforeUnmount(() => {
                 :rows="3"
                 :maxlength="20000"
                 show-word-limit
-                placeholder="追加/修改沟通内容，保存后生成新版本；旧版本保留"
+                placeholder="填写修改后的沟通内容，保存后生成新版本"
               />
               <p v-if="versionError !== null" class="field-error">{{ versionError }}</p>
               <div class="version-actions">
@@ -557,12 +554,7 @@ onBeforeUnmount(() => {
 
           <section class="detail-section" aria-label="沟通附件">
             <header class="section-head">
-              <div>
-                <h5 class="section-title">附件</h5>
-                <p class="section-desc">
-                  附件是材料引用；可先在材料页上传，再在新建沟通时选择。已删除材料不提供原文。
-                </p>
-              </div>
+              <h5 class="section-title">附件</h5>
               <span class="section-count">{{ (selectedCommunication.attachments ?? []).length }} 个</span>
             </header>
 
@@ -581,7 +573,6 @@ onBeforeUnmount(() => {
               >
                 <div class="attachment-main">
                   <h6 class="attachment-name">{{ material.original_filename }}</h6>
-                  <p class="attachment-meta">{{ material.mime_type }}</p>
                 </div>
                 <MaterialStatusBadge :material="material" />
                 <el-button size="small" @click="openAttachment(material)">查看详情</el-button>
@@ -621,32 +612,21 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
-.communications-head {
+.communications-toolbar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
   padding-bottom: 10px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--rm-border);
 }
 
-.head-main {
-  min-width: 0;
-}
-
-.head-title {
+.list-title {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: #111827;
-}
-
-.head-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  color: var(--rm-text-strong);
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .head-actions {
@@ -658,8 +638,8 @@ onBeforeUnmount(() => {
 
 .communications-loading {
   margin: 0;
-  font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
 }
 
 .communications-layout {
@@ -672,18 +652,11 @@ onBeforeUnmount(() => {
 .communication-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   padding: 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
-  background: #fafafa;
-}
-
-.list-title {
-  margin: 0 0 4px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #4b5563;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface-subtle);
 }
 
 .communication-item {
@@ -691,21 +664,22 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 3px;
   width: 100%;
-  padding: 8px 9px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
-  background: #ffffff;
+  padding: 10px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface);
   text-align: left;
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .communication-item:hover {
-  border-color: #9cc3fb;
+  border-color: var(--rm-primary-border);
 }
 
 .communication-item-active {
-  border-color: #2e6cc5;
-  background: #f2f7ff;
+  border-color: var(--rm-primary);
+  background: var(--rm-primary-soft);
 }
 
 .item-top {
@@ -718,25 +692,20 @@ onBeforeUnmount(() => {
 .item-date {
   font-size: 12px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .item-counterparty {
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
 .item-preview {
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.5;
   overflow-wrap: anywhere;
-}
-
-.item-counts {
-  font-size: 11px;
-  color: #9ca3af;
 }
 
 .communication-detail {
@@ -744,6 +713,11 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface);
+  box-shadow: var(--rm-shadow-card);
 }
 
 .detail-head {
@@ -758,14 +732,14 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
 .detail-meta {
   margin: 3px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .detail-section {
@@ -773,7 +747,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
   padding-top: 10px;
-  border-top: 1px solid #eef1f5;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .section-head {
@@ -786,21 +760,14 @@ onBeforeUnmount(() => {
 
 .section-title {
   margin: 0;
+  color: var(--rm-text-strong);
   font-size: 14px;
-  font-weight: 600;
-  color: #111827;
-}
-
-.section-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  font-weight: 700;
 }
 
 .section-count {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .version-tabs {
@@ -815,16 +782,16 @@ onBeforeUnmount(() => {
   gap: 6px;
   padding: 5px 8px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: var(--rm-radius);
   background: #ffffff;
   font-size: 12px;
-  color: #374151;
+  color: var(--rm-text);
   cursor: pointer;
 }
 
 .version-tab-active {
-  border-color: #2e6cc5;
-  background: #eaf2ff;
+  border-color: var(--rm-primary-strong);
+  background: var(--rm-primary-soft);
   color: #1d4ed8;
 }
 
@@ -834,29 +801,29 @@ onBeforeUnmount(() => {
 
 .version-current {
   font-size: 10px;
-  color: #15803d;
+  color: var(--rm-success);
 }
 
 .version-time {
   font-size: 10px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .version-meta {
   margin: 2px 0 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .version-content {
   margin: 0;
   padding: 10px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
-  background: #f8fafc;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
   font-size: 13px;
   line-height: 1.7;
-  color: #1f2937;
+  color: var(--rm-text-strong);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 300px;
@@ -878,7 +845,7 @@ onBeforeUnmount(() => {
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .attachment-list {
@@ -893,8 +860,8 @@ onBeforeUnmount(() => {
   gap: 10px;
   flex-wrap: wrap;
   padding: 8px 10px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -907,14 +874,7 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
-  overflow-wrap: anywhere;
-}
-
-.attachment-meta {
-  margin: 3px 0 0;
-  font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
@@ -925,7 +885,7 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 768px) {
-  .communications-head,
+  .communications-toolbar,
   .detail-head {
     align-items: stretch;
     flex-direction: column;

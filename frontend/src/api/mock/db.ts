@@ -364,11 +364,37 @@ function createInitialDb(): MockDb {
   const materialLinks = asDto<MaterialLinkRecord[]>(materialLinksFixture.items)
   const jobs = asDto<Job[]>(jobsFixture.items)
   const viewings = asDto<Viewing[]>(viewingsListFixture.items)
-  const claims = asDto<Claim[]>(claimsListFixture.items)
+  // 最新契约字段补齐：fixture 仍是旧结构，Mock 在装载时补 current_round/created_at，
+  // 不改变已有 id、处置状态或来源。
+  const claims = asDto<Claim[]>(claimsListFixture.items).map((claim) => ({
+    ...claim,
+    created_at: claim.created_at ?? "2026-11-25T19:15:00+08:00",
+    current_round: claim.current_round ?? true,
+  }))
   const issues = asDto<Issue[]>(issuesListFixture.items)
-  const comparisonResults = [asDto<Result>(comparisonResultFixture)]
+  const comparisonResults = [asDto<Result>(comparisonResultFixture)].map((result) => ({
+    ...result,
+    stale_reason: result.stale_reason ?? [],
+    open_issue_count: result.open_issue_count ?? 0,
+  }))
   const comparisonPlans = buildInitialComparisonPlans(properties, comparisonResults)
-  const verificationTasks = [asDto<VerificationTask>(verificationTaskFixture)]
+  // 最新 M08 契约：档案关联状态/替代链/未关联 Claim 快照；旧 fixture 的 excluded
+  // 证据角色已不在公开契约中，装载时移除，保留 display_hint。
+  const verificationTasks = [asDto<VerificationTask>(verificationTaskFixture)].map((task) => ({
+    ...task,
+    closed_reason: task.closed_reason ?? null,
+    supersedes_task_id: task.supersedes_task_id ?? null,
+    unlinked_claims: task.unlinked_claims ?? [],
+    items: task.items.map((item) => ({
+      ...item,
+      archive_link_status:
+        item.archive_link_status ??
+        (item.archive_item_id !== null && item.archive_item_id !== undefined ? "linked" : "unlinked"),
+      evidence: item.evidence.filter(
+        (evidence) => (evidence.role as string | undefined) !== "excluded",
+      ),
+    })),
+  }))
   const adminOverview = asDto<AdminOverview>(adminOverviewFixture)
   const user = asDto<User>(authMeFixture)
   const errorSamples = asDto<MockErrorSample[]>(errorsFixture.samples)

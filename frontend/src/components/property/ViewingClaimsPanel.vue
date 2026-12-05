@@ -26,11 +26,13 @@ import {
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
-import type { Claim, ClaimDisposeAction, Job, Viewing } from "../../types/api"
+import ClaimArchiveDialog from "./ClaimArchiveDialog.vue"
+import type { Claim, ClaimDisposeAction, ClaimPage, Job, Viewing } from "../../types/api"
 
 const props = withDefaults(
   defineProps<{
     viewing: Viewing | null
+    pid: string
     /** 历史轮次只读：允许查看候选，不允许整理或处置 */
     readOnly?: boolean
   }>(),
@@ -49,10 +51,17 @@ const busyClaimId = ref<string | null>(null)
 const busyAction = ref<ClaimDisposeAction | null>(null)
 const actionError = ref<string | null>(null)
 
+const archiveClaim = ref<Claim | null>(null)
+const archiveOpen = ref(false)
+const archiveDraft = ref("")
+
 const F21_DISPOSE_ACTIONS: readonly ClaimDisposeAction[] = ["archive", "create_issue", "keep"]
 
 const pendingCount = computed(
-  () => claims.value.filter((claim) => claim.disposition === "pending").length,
+  () =>
+    claims.value.filter(
+      (claim) => claim.disposition === "pending" && claim.current_round && !props.readOnly,
+    ).length,
 )
 
 const unorganizedCount = computed(() => {
@@ -92,8 +101,10 @@ async function loadClaims(viewingId: string): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const response = await apiRequest<{ items: Claim[] }>({
+    // 展示该看房的全部轮次；current_round=false 的条目只读。
+    const response = await apiRequest<ClaimPage>({
       path: `/viewings/${viewingId}/claims`,
+      query: { include_history: "true" },
     })
     if (seq !== claimsSeq) {
       return
@@ -223,6 +234,10 @@ function isPending(claim: Claim): boolean {
   return claim.disposition === "pending"
 }
 
+function canDispose(claim: Claim): boolean {
+  return isPending(claim) && claim.current_round && !props.readOnly
+}
+
 function isInteractionLocked(): boolean {
   return busyClaimId.value !== null
 }
@@ -297,7 +312,10 @@ function dispositionNote(claim: Claim): string {
   return "待处置：处置前不是已确认事实。"
 }
 
-async function performDispose(claim: Claim, action: ClaimDisposeAction): Promise<void> {
+async function performDispose(
+  claim: Claim,
+  action: Exclude<ClaimDisposeAction, "archive">,
+): Promise<void> {
   if (busyClaimId.value !== null) {
     return
   }
@@ -344,11 +362,13 @@ async function performDispose(claim: Claim, action: ClaimDisposeAction): Promise
 }
 
 async function requestDispose(claim: Claim, action: ClaimDisposeAction): Promise<void> {
-  if (!isPending(claim) || isInteractionLocked() || !F21_DISPOSE_ACTIONS.includes(action)) {
+  if (!canDispose(claim) || isInteractionLocked() || !F21_DISPOSE_ACTIONS.includes(action)) {
     return
   }
-  if (props.readOnly) {
-    actionError.value = "历史轮次只读，不能执行写入档案、转为问题或仅保留。"
+  if (action === "archive") {
+    archiveClaim.value = claim
+    archiveDraft.value = claimContent(claim)
+    archiveOpen.value = true
     return
   }
   const confirmed = await confirmAction({
@@ -360,6 +380,16 @@ async function requestDispose(claim: Claim, action: ClaimDisposeAction): Promise
     return
   }
   await performDispose(claim, action)
+}
+
+async function onArchived(updated: Claim): Promise<void> {
+  archiveOpen.value = false
+  archiveClaim.value = null
+  applyClaim(updated)
+  const viewing = props.viewing
+  if (viewing !== null) {
+    await loadClaims(viewing.id)
+  }
 }
 
 watch(
@@ -402,15 +432,7 @@ onBeforeUnmount(() => {
     <header class="section-head">
       <div>
         <h4 class="section-title">观察整理与候选条目</h4>
-        <p class="section-desc">
-          <template v-if="props.readOnly">
-            历史轮次只读：可查看候选条目，但不能整理观察或执行处置；历史处置结果不可修改。
-          </template>
-          <template v-else>
-            整理只把观察转成待处置候选；候选不是档案事实。当前轮可写入档案、转为问题或仅保留，
-            三种处置都不删除原始观察。
-          </template>
-        </p>
+        <p v-if="!props.readOnly" class="section-desc">候选不是档案事实。</p>
       </div>
       <div class="section-actions">
         <span class="section-count">待处置 {{ pendingCount }} / 共 {{ claims.length }}</span>
@@ -432,25 +454,12 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <el-alert
-      v-if="props.readOnly"
-      type="info"
-      title="历史轮次只读"
-      show-icon
-      :closable="false"
-    >
-      <p class="readonly-note">
-        可查看观察、图片材料与候选条目；不能写入档案、转为问题或仅保留。如需重新核实，
-        请开始新的看房记录或补充新的材料。
-      </p>
-    </el-alert>
-
     <p v-if="organizeMessage !== null" class="organize-status">{{ organizeMessage }}</p>
     <p
       v-if="!props.readOnly && !loading && error === null && unorganizedCount > 0"
       class="organize-status"
     >
-      还有 {{ unorganizedCount }} 条观察未整理；点击“整理观察”生成候选。
+      还有 {{ unorganizedCount }} 条观察未整理。
     </p>
     <el-alert
       v-if="organizeError !== null"
@@ -499,6 +508,11 @@ onBeforeUnmount(() => {
               :text="`来源：${claimSourceText(claim)}`"
             />
             <StatusBadge
+              v-if="!claim.current_round"
+              text="历史轮（只读）"
+              tone="neutral"
+            />
+            <StatusBadge
               v-if="claim.available_for_verification"
               text="可用于核对"
               tone="brand"
@@ -507,24 +521,20 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <p class="claim-content">{{ claimContent(claim) }}</p>
-        <p v-if="claim.excerpt && claim.excerpt.trim() !== ''" class="claim-excerpt">
+        <p
+          v-if="claim.excerpt && claim.excerpt.trim() !== '' && claim.excerpt.trim() !== claimContent(claim).trim()"
+          class="claim-excerpt"
+        >
           原文摘录：{{ claim.excerpt }}
         </p>
 
-        <p class="claim-disposition">{{ dispositionNote(claim) }}</p>
-        <p v-if="claim.resulting_item_id" class="claim-result">
-          已入档信息项：<code>{{ claim.resulting_item_id }}</code>
-        </p>
-        <p v-if="claim.resulting_issue_id" class="claim-result">
-          问题依据：<code>{{ claim.resulting_issue_id }}</code>
-        </p>
+        <p v-if="!isPending(claim)" class="claim-disposition">{{ dispositionNote(claim) }}</p>
 
-        <div v-if="isPending(claim) && !props.readOnly" class="claim-actions">
+        <div v-if="canDispose(claim)" class="claim-actions">
           <el-button
             size="small"
             type="primary"
             class="rm-brand-btn"
-            :loading="busyClaimId === claim.id && busyAction === 'archive'"
             :disabled="isInteractionLocked()"
             @click="requestDispose(claim, 'archive')"
           >
@@ -551,15 +561,12 @@ onBeforeUnmount(() => {
       </article>
     </div>
 
-    <el-alert
-      type="info"
-      :title="
-        props.readOnly
-          ? '历史轮次只读：候选仅用于查看，不能处置；历史处置结果不可修改。'
-          : '当前轮只提供写入档案、转为问题、仅保留三种处置；不提供关联已有问题与忽略。写入档案直接成为已确认信息项，不经过待确认区。'
-      "
-      show-icon
-      :closable="false"
+    <ClaimArchiveDialog
+      v-model="archiveOpen"
+      :claim="archiveClaim"
+      :pid="props.pid"
+      :draft-content="archiveDraft"
+      @archived="onArchived"
     />
   </section>
 </template>
@@ -568,16 +575,16 @@ onBeforeUnmount(() => {
 .claims-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px solid #eef1f5;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .section-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -585,113 +592,96 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .section-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--rm-text-secondary);
+  line-height: 1.5;
 }
 
 .section-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .section-count {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .organize-status {
   margin: 0;
   font-size: 12px;
-  color: #4b5563;
-}
-
-.readonly-note {
-  margin: 4px 0 0;
-  font-size: 12px;
-  line-height: 1.6;
+  color: var(--rm-text-secondary);
 }
 
 .section-loading {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .claim-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 
 .claim-card {
-  padding: 10px 12px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  padding: 7px 9px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
 .claim-badges {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 
 .claim-content {
-  margin: 8px 0 0;
-  font-size: 14px;
+  margin: 5px 0 0;
+  font-size: 13px;
   font-weight: 600;
-  color: #111827;
-  line-height: 1.6;
+  color: var(--rm-text-strong);
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .claim-excerpt {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--rm-text-secondary);
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .claim-disposition {
-  margin: 6px 0 0;
-  font-size: 12px;
-  color: #4b5563;
-  line-height: 1.6;
-}
-
-.claim-result {
-  margin: 4px 0 0;
-  font-size: 11px;
-  color: #6b7280;
-  overflow-wrap: anywhere;
-}
-
-.claim-result code {
-  font-size: 11px;
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--rm-text-secondary);
+  line-height: 1.5;
 }
 
 .claim-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
   flex-wrap: wrap;
-  margin-top: 8px;
+  margin-top: 5px;
 }
 
 .claim-busy {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 @media (max-width: 768px) {

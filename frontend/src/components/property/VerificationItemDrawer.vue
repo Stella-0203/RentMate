@@ -6,7 +6,7 @@
  *       POST /verification-items/{viid}/disposition {action: accept|modify|ignore|manual, excerpt?, note?}。
  * 处置只记录用户判断，不改档案、不给法律结论；manual 写入手填摘录后存储为 modified。
  */
-import { ref, watch } from "vue"
+import { computed, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
 import {
@@ -15,8 +15,11 @@ import {
   isNotFoundError,
   isValidationError,
 } from "../../utils/errors"
+import { confirmAction } from "../../utils/confirm"
+import { fetchAllPages } from "../../utils/paging"
 import { verificationDispositionTone, verificationTextMatchTone } from "../../utils/verifications"
 import {
+  ITEM_CONFIRM_STATUS_TEXT,
   VERIFICATION_DISPOSITION_TEXT,
   VERIFICATION_EVIDENCE_ROLE_TEXT,
   VERIFICATION_ITEM_CODE_TEXT,
@@ -25,9 +28,13 @@ import {
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
-import type { VerificationItem } from "../../types/api"
+import type { Item, VerificationItem, VerificationTaskStatus } from "../../types/api"
 
-const props = defineProps<{ itemId: string | null }>()
+const props = defineProps<{
+  itemId: string | null
+  pid: string
+  taskStatus?: VerificationTaskStatus
+}>()
 const emit = defineEmits<{
   (event: "close"): void
   (event: "updated", item: VerificationItem): void
@@ -45,7 +52,19 @@ const mode = ref<DispositionMode | null>(null)
 const excerptDraft = ref("")
 const noteDraft = ref("")
 
+const archiveItems = ref<Item[]>([])
+const archiveItemsLoading = ref(false)
+const archiveItemsError = ref<string | null>(null)
+const selectedArchiveId = ref("")
+const archiveLinking = ref(false)
+const archiveLinkError = ref<string | null>(null)
+
 let requestSeq = 0
+let archiveSeq = 0
+
+const canEdit = computed(
+  () => props.taskStatus === "processing" && item.value?.disposition === "pending",
+)
 
 function formatLocator(locator: VerificationItem["locator"]): string {
   if (locator === null || locator === undefined) {
@@ -86,6 +105,8 @@ async function loadItem(): Promise<void> {
       return
     }
     item.value = response.body
+    selectedArchiveId.value = response.body.archive_item_id ?? ""
+    void loadArchiveItems()
   } catch (err) {
     if (seq !== requestSeq) {
       return
@@ -98,8 +119,7 @@ async function loadItem(): Promise<void> {
   }
 }
 
-function openMode(next: DispositionMode): void {
-  if (item.value === null || submitting.value) {
+function openMode(next: DispositionMode): void {  if (item.value === null || submitting.value) {
     return
   }
   mode.value = next
@@ -114,6 +134,112 @@ function cancelMode(): void {
   }
   mode.value = null
   submitError.value = null
+}
+
+async function loadArchiveItems(): Promise<void> {
+  if (props.pid === "") {
+    return
+  }
+  archiveSeq += 1
+  const seq = archiveSeq
+  archiveItemsLoading.value = true
+  archiveItemsError.value = null
+  try {
+    const list = await fetchAllPages<Item>(
+      `/properties/${props.pid}/items`,
+      () => seq === archiveSeq,
+    )
+    if (list === null || seq !== archiveSeq) {
+      return
+    }
+    archiveItems.value = list
+  } catch (err) {
+    if (seq === archiveSeq) {
+      archiveItemsError.value = describeApiError(err)
+    }
+  } finally {
+    if (seq === archiveSeq) {
+      archiveItemsLoading.value = false
+    }
+  }
+}
+
+async function linkArchiveItem(): Promise<void> {
+  const current = item.value
+  if (current === null || archiveLinking.value || selectedArchiveId.value === "") {
+    return
+  }
+  archiveLinking.value = true
+  archiveLinkError.value = null
+  try {
+    const response = await apiRequest<VerificationItem>({
+      method: "POST",
+      path: `/verification-items/${current.id}/archive-link`,
+      body: { archive_item_id: selectedArchiveId.value },
+    })
+    if (response.body === null) {
+      archiveLinkError.value = "关联响应为空，请重试。"
+      return
+    }
+    item.value = { ...response.body }
+    emit("updated", { ...response.body })
+    ElMessage.success("已关联档案信息项")
+  } catch (err) {
+    if (isConflictError(err)) {
+      archiveLinkError.value = "当前核对项已处置或任务已结束，不能修改档案关联。"
+    } else if (isNotFoundError(err)) {
+      archiveLinkError.value = "档案信息项不存在或不属于当前房源。"
+    } else {
+      archiveLinkError.value = describeApiError(err)
+    }
+  } finally {
+    archiveLinking.value = false
+  }
+}
+
+async function clearArchiveLink(): Promise<void> {
+  const current = item.value
+  if (current === null || archiveLinking.value) {
+    return
+  }
+  const confirmed = await confirmAction({
+    title: "清除档案关联",
+    message: "清除后本核对项将不再与档案信息项对照；该操作不保留关联历史。",
+    confirmText: "清除关联",
+  })
+  if (!confirmed) {
+    return
+  }
+  archiveLinking.value = true
+  archiveLinkError.value = null
+  try {
+    const response = await apiRequest<VerificationItem>({
+      method: "DELETE",
+      path: `/verification-items/${current.id}/archive-link`,
+    })
+    if (response.body === null) {
+      archiveLinkError.value = "清除响应为空，请重试。"
+      return
+    }
+    item.value = { ...response.body }
+    selectedArchiveId.value = ""
+    emit("updated", { ...response.body })
+    ElMessage.success("已清除档案关联")
+  } catch (err) {
+    if (isConflictError(err)) {
+      archiveLinkError.value = "当前核对项已处置或任务已结束，不能修改档案关联。"
+    } else if (isNotFoundError(err)) {
+      archiveLinkError.value = "核对项不存在或不可访问。"
+    } else {
+      archiveLinkError.value = describeApiError(err)
+    }
+  } finally {
+    archiveLinking.value = false
+  }
+}
+
+function archiveItemLabel(item: Item): string {
+  return `${item.name} · ${ITEM_CONFIRM_STATUS_TEXT[item.confirm_status]}`
 }
 
 async function submitDisposition(action: "accept" | "modify" | "ignore" | "manual"): Promise<void> {
@@ -181,10 +307,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
   >
     <div class="item-drawer">
       <header class="drawer-head">
-        <div>
-          <h3 class="drawer-title">核对单项</h3>
-          <p class="drawer-sub">查看合同摘录与档案值；逐项处置只记录你的判断，不改档案。</p>
-        </div>
+        <h3 class="drawer-title">核对单项</h3>
         <el-button size="small" @click="emit('close')">关闭</el-button>
       </header>
 
@@ -240,8 +363,55 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
 
         <section class="drawer-section" aria-label="档案值">
           <h4 class="section-title">档案有效值</h4>
+          <p class="archive-link-status">
+            {{ item.archive_link_status === "linked" ? "已关联档案信息" : "未关联档案信息" }}
+          </p>
           <p v-if="item.archive_value" class="excerpt">{{ item.archive_value }}</p>
           <EmptyState v-else title="没有可比对的档案值" compact />
+
+          <div class="archive-link-form">
+            <el-select
+              v-model="selectedArchiveId"
+              filterable
+              clearable
+              class="archive-select"
+              :loading="archiveItemsLoading"
+              placeholder="选择本房源档案信息项"
+            >
+              <el-option
+                v-for="candidate in archiveItems"
+                :key="candidate.id"
+                :value="candidate.id"
+                :label="archiveItemLabel(candidate)"
+              />
+            </el-select>
+            <el-button
+              size="small"
+              type="primary"
+              :loading="archiveLinking"
+              :disabled="selectedArchiveId === '' || !canEdit"
+              @click="linkArchiveItem"
+            >
+              关联
+            </el-button>
+            <el-button
+              v-if="item.archive_link_status === 'linked'"
+              size="small"
+              :loading="archiveLinking"
+              :disabled="!canEdit"
+              @click="clearArchiveLink"
+            >
+              清除关联
+            </el-button>
+          </div>
+          <el-alert
+            v-if="archiveItemsError !== null"
+            type="warning"
+            :title="archiveItemsError"
+            :closable="false"
+            show-icon
+          />
+          <p v-if="archiveLinkError !== null" class="field-error">{{ archiveLinkError }}</p>
         </section>
 
         <section class="drawer-section" aria-label="核对证据">
@@ -261,9 +431,11 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
 
         <section class="drawer-section" aria-label="逐项处置">
           <h4 class="section-title">逐项处置</h4>
-          <p class="section-desc">
-            接受 / 修改 / 忽略 / 手填摘录只影响本核对项，不修改档案，也不判断合同法律效力。
+          <p class="section-desc">只影响本核对项，不修改档案，也不判断合同法律效力。</p>
+          <p v-if="!canEdit" class="section-desc">
+            当前任务或该项已结束处置，不能再次修改；如需重新判断，请发起新的核对任务。
           </p>
+          <template v-else>
           <div class="disposition-actions">
             <el-button
               size="small"
@@ -334,6 +506,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
 
           <p v-if="submitting" class="state-loading">正在提交处置…</p>
           <p v-if="submitError !== null" class="field-error">{{ submitError }}</p>
+          </template>
         </section>
 
         <p v-if="item.disposition_note" class="disposition-note">
@@ -361,13 +534,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
 .drawer-title {
   margin: 0;
   font-size: 16px;
-  color: #111827;
-}
-
-.drawer-sub {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-strong);
 }
 
 .drawer-section {
@@ -386,20 +553,20 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
 .item-title {
   margin: 0;
   font-size: 14px;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .section-title {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .section-desc {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -410,20 +577,38 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
   flex-wrap: wrap;
 }
 
+.archive-link-status {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--rm-text-secondary);
+}
+
+.archive-link-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.archive-select {
+  flex: 1;
+  min-width: 180px;
+}
+
 .disposition-form {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-top: 4px;
   padding: 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
-  background: #fafafa;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
 }
 
 .form-label {
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .form-actions {
@@ -435,13 +620,13 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
 .state-loading {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .meta-list {
@@ -459,28 +644,28 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
 
 .meta-row dt {
   flex: 0 0 72px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .meta-row dd {
   margin: 0;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .hint-text {
   margin: 0;
   font-size: 12px;
-  color: #b45309;
+  color: var(--rm-warning);
   line-height: 1.6;
 }
 
 .excerpt {
   margin: 0;
   padding: 8px 10px;
-  border-left: 2px solid #9cc3fb;
-  background: #f8fbff;
+  border-left: 2px solid var(--rm-primary-border);
+  background: var(--rm-primary-soft);
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
@@ -489,7 +674,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
 .manual-excerpt {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .evidence-list {
@@ -503,27 +688,27 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
 
 .evidence-item {
   padding: 8px 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
 .evidence-label {
   margin-left: 8px;
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .evidence-excerpt {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .disposition-note {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 </style>

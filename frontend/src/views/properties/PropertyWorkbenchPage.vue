@@ -497,21 +497,18 @@ onBeforeUnmount(() => {
     </PageError>
 
     <template v-else-if="property !== null">
-      <!-- 页头：房源名称 / 四态 / 来源 / 编辑入口 -->
+      <!-- 房源概况：状态 / 来源 / 操作（房源名称已由页头标题展示，不重复） -->
       <section class="rm-panel property-head" aria-label="房源信息">
         <div class="property-head-main">
-          <div class="property-name-row">
-            <h2 class="property-name">{{ property.name }}</h2>
-            <StatusBadge
-              :text="PROPERTY_STATUS_TEXT[property.status]"
-              :tone="statusTone"
-            />
-          </div>
+          <StatusBadge
+            :text="PROPERTY_STATUS_TEXT[property.status]"
+            :tone="statusTone"
+          />
           <SourceInfo :channel="property.source_channel" :url="property.source_url" />
         </div>
         <div class="head-actions">
           <el-button @click="jobCenterOpen = true">任务</el-button>
-          <el-button class="edit-property-btn" @click="openEditDialog">编辑房源</el-button>
+          <el-button type="primary" class="edit-property-btn" @click="openEditDialog">编辑房源</el-button>
         </div>
       </section>
 
@@ -533,11 +530,6 @@ onBeforeUnmount(() => {
         </nav>
 
         <div class="tab-panel" role="tabpanel" :aria-label="activeTabDef.label">
-          <header class="tab-head">
-            <h3 class="tab-title">{{ activeTabDef.title }}</h3>
-            <p class="tab-desc">{{ activeTabDef.description }}</p>
-          </header>
-
           <ArchiveTab v-if="activeTab === 'archive'" :pid="pid" />
 
           <MaterialsTab v-else-if="activeTab === 'materials'" :pid="pid" />
@@ -623,8 +615,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .hint {
   margin: 0;
-  font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
 }
 
 .page-subtitle {
@@ -643,7 +635,8 @@ onBeforeUnmount(() => {
 .property-head-main {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  align-items: flex-start;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
@@ -655,28 +648,13 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
-.property-name-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.property-name {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  color: #111827;
-  word-break: break-all;
-}
-
 .edit-property-btn {
   flex-shrink: 0;
 }
 
 /* 页签容器 */
 .property-tabs {
-  margin-top: 16px;
+  margin-top: 18px;
   padding: 0;
   overflow: hidden;
 }
@@ -685,8 +663,8 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 2px;
   overflow-x: auto;
-  border-bottom: 1px solid #e5e7eb;
-  padding: 0 8px;
+  border-bottom: 1px solid var(--rm-border);
+  padding: 0 20px;
   scrollbar-width: thin;
 }
 
@@ -695,48 +673,33 @@ onBeforeUnmount(() => {
   border: none;
   border-bottom: 2px solid transparent;
   background: transparent;
-  padding: 12px 14px;
-  font-size: 14px;
-  color: #4b5563;
+  padding: 13px 14px;
+  color: var(--rm-text-secondary);
+  font-size: 13px;
+  font-weight: 550;
   cursor: pointer;
   white-space: nowrap;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
 .tab-btn:hover {
-  color: #3987f6;
+  background: var(--rm-surface-subtle);
+  color: var(--rm-primary-strong);
 }
 
 .tab-btn:focus-visible {
-  outline: 2px solid #3987f6;
+  outline: 2px solid var(--rm-primary-soft-strong);
   outline-offset: -2px;
 }
 
 .tab-btn-active {
-  color: #3987f6;
-  border-bottom-color: #3987f6;
-  font-weight: 600;
+  border-bottom-color: var(--rm-primary);
+  color: var(--rm-primary-strong);
+  font-weight: 700;
 }
 
 .tab-panel {
-  padding: 16px;
-}
-
-.tab-head {
-  margin-bottom: 4px;
-}
-
-.tab-title {
-  margin: 0 0 4px;
-  font-size: 16px;
-  font-weight: 600;
-  color: #111827;
-}
-
-.tab-desc {
-  margin: 0;
-  font-size: 13px;
-  color: #6b7280;
-  line-height: 1.6;
+  padding: 20px;
 }
 
 .tab-blocks {
@@ -747,9 +710,9 @@ onBeforeUnmount(() => {
 }
 
 .tab-block {
-  background: #f9fafb;
+  background: var(--rm-surface-subtle);
   border: 1px dashed #d1d5db;
-  border-radius: 4px;
+  border-radius: var(--rm-radius);
   padding: 12px;
 }
 
@@ -757,22 +720,22 @@ onBeforeUnmount(() => {
   margin: 0 0 4px;
   font-size: 13px;
   font-weight: 600;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .tab-block-hint {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .tab-reserved {
   margin: 12px 0 0;
   padding-top: 10px;
-  border-top: 1px dashed #e5e7eb;
+  border-top: 1px dashed var(--rm-border);
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 /* 弹窗 */
@@ -783,7 +746,7 @@ onBeforeUnmount(() => {
 .form-context {
   margin: 0 0 12px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
@@ -792,24 +755,63 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 768px) {
+  .property-head {
+    gap: 12px;
+    padding: 16px;
+  }
+
   .property-name {
-    font-size: 18px;
+    font-size: 19px;
   }
 
   .edit-property-btn {
-    min-height: 32px;
+    min-height: 36px;
+  }
+
+  .head-actions :deep(.el-button) {
+    min-height: 36px;
+  }
+
+  .tab-bar {
+    padding: 0 12px;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
   }
 
   .tab-btn {
-    padding: 10px 12px;
+    padding: 11px 12px;
+    scroll-snap-align: start;
   }
 
   .tab-panel {
-    padding: 12px;
+    padding: 14px;
   }
 
   .status-select {
     width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .property-head-main {
+    gap: 8px;
+  }
+
+  .head-actions {
+    width: 100%;
+  }
+
+  .head-actions :deep(.el-button) {
+    flex: 1;
+  }
+
+  .tab-btn {
+    padding: 11px 10px;
+    font-size: 12.5px;
+  }
+
+  .tab-panel {
+    padding: 12px;
   }
 }
 </style>

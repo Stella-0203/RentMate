@@ -81,11 +81,11 @@ function excerptText(assertion: Assertion): string {
 .source-empty {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .source-row {
-  border-left: 2px solid #dbeafe;
+  border-left: 2px solid var(--rm-primary-border);
   padding: 6px 0 6px 10px;
 }
 
@@ -98,7 +98,7 @@ function excerptText(assertion: Assertion): string {
 .source-excerpt {
   margin: 6px 0 0;
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -107,6 +107,6 @@ function excerptText(assertion: Assertion): string {
 .source-locator {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 </style>

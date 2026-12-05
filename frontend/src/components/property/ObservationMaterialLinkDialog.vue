@@ -263,30 +263,30 @@ watch(
 .dialog-desc {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .observation-context {
   margin: 0;
   padding: 8px 10px;
-  border-left: 2px solid #9cc3fb;
-  background: #f8fbff;
+  border-left: 2px solid var(--rm-primary-border);
+  background: var(--rm-primary-soft);
   font-size: 12px;
-  color: #374151;
+  color: var(--rm-text);
   line-height: 1.6;
 }
 
 .state-loading {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .field-label {
   margin: 0;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .material-select {
@@ -296,19 +296,19 @@ watch(
 .option-desc {
   margin-left: 8px;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .section-note {
   margin: 0;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
   line-height: 1.6;
 }
 
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 </style>

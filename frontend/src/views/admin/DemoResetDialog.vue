@@ -167,14 +167,14 @@ watch(
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .reset-result {
   padding: 10px 12px;
   border: 1px solid #b7ebc6;
-  border-radius: 4px;
-  background: #f0f9f2;
+  border-radius: var(--rm-radius);
+  background: var(--rm-success-soft);
 }
 
 .result-title {
@@ -187,13 +187,13 @@ watch(
 .result-line {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .result-note {
   margin: 6px 0 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 </style>

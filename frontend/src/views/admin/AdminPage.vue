@@ -4,34 +4,39 @@
  *
  * 正式定义：
  *   - A01 GET /admin/overview：仅聚合计数与任务健康，不含材料/合同/沟通/档案正文；
- *   - A03/A04 POST /admin/demo/reset：只重置带 is_demo 的演示计划，确认弹窗需说明
- *     不影响非演示数据；
- *   - A05 GET /admin/jobs：只看任务元数据，失败不表示档案已被改写，不在此重试。
- *
- * 当前状态（2026-12-05）：A03/A04 已接入正式契约 POST /admin/demo/reset（确认弹窗 +
- * 服务端结果反馈）。Mock 未提供管理员账号，普通用户仍会被 requiresAdmin 守卫重定向，
- * 因此本页只保证管理员可用路径的代码完整，不绕过权限做演示。
+ *   - A05 GET /admin/jobs：只看任务安全元数据（AdminJobSummary），失败不表示档案已被改写；
+ *   - 演示数据重置（A03/A04）已从最新后端契约移除；仅在 Mock 开发环境保留为演示工具，
+ *     真实 API 模式不显示该页签、不调用不存在的接口。
  */
 import { computed, onMounted, ref } from "vue"
 import { useRouter } from "vue-router"
 import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
+import { fetchAllPages } from "../../utils/paging"
 import { describeApiError } from "../../utils/errors"
+import { useMock } from "../../config"
 import { useAuthStore } from "../../stores/auth"
 import EmptyState from "../../components/EmptyState.vue"
 import ErrorState from "../../components/ErrorState.vue"
 import StatusBadge from "../../components/StatusBadge.vue"
 import DemoResetDialog from "./DemoResetDialog.vue"
 import { JOB_STATUS_TEXT, JOB_TASK_TYPE_TEXT } from "../../types/enums"
-import type { AdminOverview, Job, JobStatus } from "../../types/api"
+import type { AdminJobSummary, AdminOverview, JobStatus } from "../../types/api"
 
 type AdminTab = "overview" | "demo" | "jobs"
 
-const ADMIN_TABS: readonly { key: AdminTab; label: string }[] = [
-  { key: "overview", label: "概览" },
-  { key: "demo", label: "演示数据" },
-  { key: "jobs", label: "任务监控" },
-]
+const ADMIN_TABS = computed<readonly { key: AdminTab; label: string }[]>(() =>
+  useMock
+    ? [
+        { key: "overview", label: "概览" },
+        { key: "demo", label: "演示数据" },
+        { key: "jobs", label: "任务监控" },
+      ]
+    : [
+        { key: "overview", label: "概览" },
+        { key: "jobs", label: "任务监控" },
+      ],
+)
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -42,7 +47,7 @@ const overview = ref<AdminOverview | null>(null)
 const overviewLoading = ref(false)
 const overviewError = ref<string | null>(null)
 
-const jobs = ref<Job[]>([])
+const jobs = ref<AdminJobSummary[]>([])
 const jobsLoading = ref(false)
 const jobsError = ref<string | null>(null)
 const jobsLoaded = ref(false)
@@ -85,17 +90,8 @@ function formatDateTime(iso: string | null | undefined): string {
   return iso.replace("T", " ").slice(0, 16)
 }
 
-function resultSummaryText(job: Job): string {
-  const summary = job.result_summary
-  if (summary === null || summary === undefined) {
-    return "—"
-  }
-  if (typeof summary !== "object") {
-    return String(summary)
-  }
-  const record = summary as Record<string, unknown>
-  const parts = Object.entries(record).map(([key, value]) => `${key}: ${String(value)}`)
-  return parts.length === 0 ? "—" : parts.join(" · ")
+function resultSummaryText(job: AdminJobSummary): string {
+  return job.error_summary?.trim() || "—"
 }
 
 async function loadOverview(): Promise<void> {
@@ -119,12 +115,11 @@ async function loadJobs(): Promise<void> {
   jobsLoading.value = true
   jobsError.value = null
   try {
-    const response = await apiRequest<{ items: Job[] }>({ path: "/admin/jobs" })
-    if (response.body === null) {
-      jobsError.value = "任务列表响应为空，请重试"
+    const items = await fetchAllPages<AdminJobSummary>("/admin/jobs", () => true)
+    if (items === null) {
       return
     }
-    jobs.value = response.body.items
+    jobs.value = items
     jobsLoaded.value = true
   } catch (err) {
     jobsError.value = describeApiError(err)
@@ -173,7 +168,7 @@ onMounted(() => {
     <header class="admin-header">
       <div class="admin-brand">
         <h1 class="admin-title">RentMate 管理后台</h1>
-        <p class="admin-sub">概览 / 演示数据 / Agent 任务</p>
+        <p class="admin-sub">{{ useMock ? "概览 / 演示数据 / Agent 任务" : "概览 / Agent 任务" }}</p>
       </div>
       <div class="admin-user">
         <span class="admin-user-name">{{ displayName }}</span>
@@ -298,14 +293,14 @@ onMounted(() => {
               目标：{{ job.target_type ?? "—" }} {{ job.target_id ? job.target_id.slice(0, 8) : "" }}
               · 尝试 {{ job.attempt }}/{{ job.max_attempts }}
             </p>
-            <p v-if="job.error_code || job.error_message" class="job-error">
-              {{ job.error_code ?? "" }} {{ job.error_message ?? "" }}
+            <p v-if="job.error_code || job.error_summary" class="job-error">
+              {{ job.error_code ?? "" }} {{ job.error_summary ?? "" }}
             </p>
             <p class="job-meta">
               排队 {{ formatDateTime(job.queued_at) }} · 开始 {{ formatDateTime(job.started_at) }}
               · 结束 {{ formatDateTime(job.finished_at) }}
             </p>
-            <p class="job-meta">结果摘要：{{ resultSummaryText(job) }}</p>
+            <p class="job-meta">错误摘要：{{ resultSummaryText(job) }}</p>
           </li>
         </ul>
 
@@ -324,7 +319,7 @@ onMounted(() => {
 <style scoped>
 .admin-page {
   min-height: 100vh;
-  background: #f5f7fa;
+  background: var(--rm-bg);
   padding: 0 16px 32px;
   box-sizing: border-box;
 }
@@ -335,21 +330,22 @@ onMounted(() => {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  max-width: 1120px;
+  max-width: 1320px;
   margin: 0 auto;
   padding: 18px 0 12px;
 }
 
 .admin-title {
   margin: 0;
+  color: var(--rm-text-strong);
   font-size: 20px;
-  color: #111827;
+  font-weight: 700;
 }
 
 .admin-sub {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .admin-user {
@@ -360,15 +356,15 @@ onMounted(() => {
 
 .admin-user-name {
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .admin-tabs {
   display: flex;
   gap: 4px;
-  max-width: 1120px;
+  max-width: 1320px;
   margin: 0 auto;
-  border-bottom: 1px solid #e4e7ed;
+  border-bottom: 1px solid var(--rm-border);
   overflow-x: auto;
 }
 
@@ -379,19 +375,19 @@ onMounted(() => {
   background: transparent;
   font: inherit;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   cursor: pointer;
   white-space: nowrap;
 }
 
 .admin-tab-active {
-  color: #2e6cc5;
-  border-bottom-color: #3987f6;
-  font-weight: 600;
+  color: var(--rm-primary-strong);
+  border-bottom-color: var(--rm-primary);
+  font-weight: 700;
 }
 
 .admin-main {
-  max-width: 1120px;
+  max-width: 1320px;
   margin: 16px auto 0;
 }
 
@@ -407,20 +403,20 @@ onMounted(() => {
 .section-title {
   margin: 0;
   font-size: 16px;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .section-desc {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .state-loading {
   margin: 0;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .metric-grid {
@@ -434,26 +430,26 @@ onMounted(() => {
   flex-direction: column;
   gap: 6px;
   padding: 12px;
-  border: 1px solid #e4e7ed;
-  border-radius: 6px;
-  background: #fbfcfe;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
 }
 
 .metric-label {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .metric-value {
   font-size: 22px;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .sub-title {
   margin: 16px 0 8px;
   font-size: 13px;
   font-weight: 600;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .job-count-list {
@@ -471,17 +467,17 @@ onMounted(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .section-note,
 .deferred-note {
   margin: 10px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -493,7 +489,7 @@ onMounted(() => {
   margin: 0;
   padding-left: 18px;
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   line-height: 1.8;
 }
 
@@ -508,8 +504,8 @@ onMounted(() => {
 
 .job-item {
   padding: 10px 12px;
-  border: 1px solid #e4e7ed;
-  border-radius: 6px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -523,13 +519,13 @@ onMounted(() => {
 .job-type {
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .job-meta {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
   word-break: break-word;
 }
@@ -537,7 +533,7 @@ onMounted(() => {
 .job-error {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
   line-height: 1.6;
 }
 

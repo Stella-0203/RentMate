@@ -3,8 +3,8 @@
  * 公共应用外壳（D2-B3-A）
  *
  * 职责边界：
- *   - 只提供「页头骨架 + 页面主体」的公共结构：标题、可选返回入口、可选上下文/操作
- *     插槽、固定右侧账号区域；不写死任何业务页面的标题与上下文；
+ *   - 只提供「品牌 + 页头 + 页面主体」的公共结构：标题、可选返回入口、可选
+ *     上下文/操作插槽、固定右侧账号区域；不写死任何业务页面的标题与上下文；
  *   - 用户信息一律来自 Auth Store（requiresAuth 守卫保证到达本组件时已登录），不硬编码；
  *   - 账号菜单 click 触发（触屏可用）：隐私说明复用共享 PrivacyDialog，
  *     退出登录转调 Auth Store 的 logout——失败时 Store 保留登录态，本组件只提示、不清用户、不跳转；
@@ -45,6 +45,12 @@ const displayName = computed(() => {
   return email !== "" ? email : "账号"
 })
 
+/** 账号头像只做视觉标识，不参与身份判断 */
+const accountInitial = computed(() => {
+  const first = displayName.value.trim().charAt(0)
+  return first !== "" ? first.toUpperCase() : "R"
+})
+
 async function handleLogout(): Promise<void> {
   if (loggingOut.value) {
     return
@@ -76,16 +82,20 @@ function handleCommand(command: string | number | object): void {
   <div class="app-shell">
     <header class="shell-header">
       <div class="shell-header-main">
-        <div class="shell-title-area">
-          <div class="shell-title-row">
-            <router-link v-if="props.backTo" :to="props.backTo" class="shell-back">← 返回</router-link>
-            <h1 class="shell-title">{{ props.title }}</h1>
-          </div>
-          <div
-            v-if="$slots.context"
-            class="shell-context"
-            :class="{ 'shell-context-aligned': props.backTo !== undefined }"
-          >
+        <div class="shell-brand" aria-label="RentMate">
+          <span class="brand-mark">R</span>
+          <span class="brand-word">RentMate</span>
+        </div>
+
+        <span class="shell-divider" aria-hidden="true"></span>
+
+        <div class="shell-title-area" :class="{ 'has-back': props.backTo !== undefined }">
+          <router-link v-if="props.backTo" :to="props.backTo" class="shell-back">
+            <span class="back-arrow" aria-hidden="true">←</span>
+            <span>返回</span>
+          </router-link>
+          <h1 class="shell-title">{{ props.title }}</h1>
+          <div v-if="$slots.context" class="shell-context">
             <slot name="context" />
           </div>
         </div>
@@ -96,8 +106,9 @@ function handleCommand(command: string | number | object): void {
 
         <el-dropdown class="shell-account" trigger="click" placement="bottom-end" @command="handleCommand">
           <button type="button" class="account-trigger">
+            <span class="account-avatar">{{ accountInitial }}</span>
             <span class="account-name">{{ displayName }}</span>
-            <span class="account-caret">▾</span>
+            <span class="account-caret" aria-hidden="true">▾</span>
           </button>
           <template #dropdown>
             <el-dropdown-menu class="account-menu">
@@ -126,88 +137,135 @@ function handleCommand(command: string | number | object): void {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+  background: var(--rm-bg);
 }
 
 .shell-header {
   flex-shrink: 0;
-  background: #eaf2ff;
-  border-bottom: 1px solid #e5e7eb;
-  padding: 0 16px;
+  background: var(--rm-surface);
+  border-bottom: 1px solid var(--rm-border);
+  padding: 0 40px;
 }
 
 .shell-header-main {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 56px;
-  /* 与主体同样的内容上限：>1200px 时页头标题与页面内容左缘对齐 */
-  max-width: 1200px;
+  gap: 22px;
+  min-height: 72px;
+  max-width: 1320px;
   margin: 0 auto;
+}
+
+.shell-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: linear-gradient(145deg, #3b82f6, #2563eb 58%, #1e40af);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: 0 6px 14px rgba(37, 99, 235, 0.2);
+}
+
+.brand-word {
+  color: var(--rm-text-strong);
+  font-size: 16px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.shell-divider {
+  width: 1px;
+  height: 26px;
+  background: var(--rm-border);
+  flex-shrink: 0;
 }
 
 .shell-title-area {
   flex: 1;
   min-width: 0;
-}
-
-.shell-title-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  column-gap: 9px;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
 }
 
-/* 返回按钮：全站统一浅蓝轻量按钮（仅带 backTo 的页面渲染） */
 .shell-back {
-  flex-shrink: 0;
+  grid-column: 1;
+  grid-row: 1;
   display: inline-flex;
   align-items: center;
-  padding: 4px 10px;
-  border-radius: 6px;
-  background: #eaf2ff;
-  color: #2875df;
-  font-size: 13px;
-  line-height: 20px;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
+  color: var(--rm-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
   text-decoration: none;
-  transition: background-color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .shell-back:hover {
-  background: #d8e8ff;
-  color: #2875df;
+  background: var(--rm-primary-soft);
+  color: var(--rm-primary-strong);
 }
 
 .shell-back:focus-visible {
-  outline: 2px solid #2875df;
+  outline: 2px solid var(--rm-primary-soft-strong);
   outline-offset: 1px;
 }
 
+.back-arrow {
+  font-size: 13px;
+  line-height: 1;
+}
+
 .shell-title {
+  grid-column: 1 / -1;
+  grid-row: 1;
   margin: 0;
-  font-size: 24px;
-  font-weight: 700;
-  color: #111827;
   overflow: hidden;
+  color: var(--rm-text-strong);
+  font-size: 19px;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+  line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.shell-context {
-  margin: 2px 0 8px;
-  font-size: 12px;
-  color: #5b6b82;
-  line-height: 1.5;
+.shell-title-area.has-back .shell-title,
+.shell-title-area.has-back .shell-context {
+  grid-column: 2;
 }
 
-/* 有返回按钮时，辅助说明左缘对齐主标题：
-   偏移 = 返回按钮实测宽度（文字 41.9167 + 左右各 10px 内边距）+ 标题行 8px 间距。
-   无返回按钮（计划列表 / 工作台内嵌视图）不加偏移，保持原有左对齐。 */
-.shell-context-aligned {
-  padding-left: 69.9167px;
+.shell-context {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin: 2px 0 0;
+  color: var(--rm-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
 .shell-actions {
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .shell-account {
@@ -217,49 +275,62 @@ function handleCommand(command: string | number | object): void {
 .account-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border: none;
-  border-radius: 4px;
+  gap: 7px;
+  height: 34px;
+  padding: 3px 7px 3px 4px;
+  border: 1px solid transparent;
+  border-radius: var(--rm-radius);
   background: transparent;
+  color: var(--rm-text);
   cursor: pointer;
-  font-size: 14px;
-  color: #374151;
+  font-size: 12px;
 }
 
 .account-trigger:hover,
 .account-trigger:focus-visible {
-  background: #f3f4f6;
+  border-color: var(--rm-border);
+  background: var(--rm-surface-subtle);
+  outline: none;
+}
+
+.account-avatar {
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--rm-primary-soft);
+  color: var(--rm-primary-strong);
+  font-size: 11px;
+  font-weight: 750;
+  line-height: 1;
 }
 
 .account-name {
-  max-width: 140px;
+  max-width: 128px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 600;
 }
 
 .account-caret {
-  font-size: 10px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
+  font-size: 9px;
+  line-height: 1;
 }
 
-/* 账号菜单（teleport 到 body，scoped 属性随元素保留，样式仍生效）：
-   bottom-end 使菜单右缘锚定触发器右缘（触发器必在视口内），避免 popper 自由定位溢出；
-   max-width 兜底约束菜单不超过视口，杜绝窄屏（375px）页面横向滚动 */
 .account-menu {
   max-width: calc(100vw - 24px);
 }
 
-/* 用户信息头（disabled 菜单项仅作展示，不可点击）：EP 菜单项默认 flex 行布局
-   会把名称与邮箱挤成一行并叠加撑宽菜单，这里改为纵向排列。
-   注意：el-dropdown-item 的根 li 不继承本组件 scoped 属性（实测），
-   须经有 scoped 属性的 .account-menu 用 :deep() 穿透才能命中 */
 .account-menu :deep(.account-info) {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
+  height: auto;
+  padding: 7px 9px;
   cursor: default;
 }
 
@@ -268,9 +339,10 @@ function handleCommand(command: string | number | object): void {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
-  font-weight: 600;
-  color: #374151;
+  color: var(--rm-text-strong);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
 }
 
 .account-info-email {
@@ -278,44 +350,102 @@ function handleCommand(command: string | number | object): void {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  color: var(--rm-text-muted);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .shell-body {
   flex: 1;
   width: 100%;
-  /* Day 1：由 892px 放宽到 1200px，给房源六页签与后续比较矩阵留出空间；
-     断点与页面网格仍按 ≤768 / 769–1200 / >1200 三档 */
-  max-width: 1200px;
+  max-width: 1320px;
   margin: 0 auto;
-  padding: 24px 16px 48px;
+  padding: 28px 40px 56px;
   box-sizing: border-box;
 }
 
-@media (max-width: 480px) {
+@media (max-width: 900px) {
   .shell-header {
-    padding: 0 12px;
-  }
-
-  .shell-header-main {
-    gap: 8px;
-    min-height: 52px;
-  }
-
-  .account-name {
-    max-width: 96px;
-  }
-
-  .account-info-name {
-    max-width: 160px;
-  }
-
-  .account-info-email {
-    max-width: 160px;
+    padding: 0 20px;
   }
 
   .shell-body {
-    padding: 16px 12px 40px;
+    padding: 22px 20px 44px;
+  }
+}
+
+@media (max-width: 768px) {
+  .shell-header {
+    padding: 0 16px;
+  }
+
+  .shell-header-main {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "brand . account"
+      "title title title"
+      "actions actions actions";
+    align-items: center;
+    gap: 8px 10px;
+    min-height: 0;
+    padding: 10px 0;
+  }
+
+  .shell-brand {
+    grid-area: brand;
+  }
+
+  .shell-divider {
+    display: none;
+  }
+
+  .shell-title-area {
+    grid-area: title;
+    width: 100%;
+    column-gap: 7px;
+  }
+
+  .shell-title {
+    font-size: 18px;
+  }
+
+  .shell-context {
+    font-size: 11.5px;
+  }
+
+  .shell-actions {
+    grid-area: actions;
+    display: flex;
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .shell-account {
+    grid-area: account;
+    justify-self: end;
+  }
+
+  .account-name {
+    display: none;
+  }
+
+  .account-trigger {
+    padding: 3px;
+  }
+
+  .shell-body {
+    padding: 16px 12px 36px;
+  }
+}
+
+@media (max-width: 480px) {
+  .brand-word {
+    font-size: 15px;
+  }
+
+  .shell-title {
+    font-size: 17px;
   }
 }
 </style>

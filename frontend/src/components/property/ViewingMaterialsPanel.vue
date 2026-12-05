@@ -225,17 +225,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="viewing-materials" aria-label="看房图片与附件">
     <header class="section-head">
-      <div>
-        <h4 class="section-title">图片 / 附件</h4>
-        <p class="section-desc">
-          <template v-if="props.readOnly">
-            历史轮次只读：可查看本次看房已关联的图片/附件，不能新增或关联新材料。
-          </template>
-          <template v-else>
-            通过材料上传添加图片或附件，并关联到本次看房；图片只保存、不解析。查看原文复用材料详情抽屉。
-          </template>
-        </p>
-      </div>
+      <h4 class="section-title">图片 / 附件</h4>
       <div class="section-actions">
         <el-button size="small" :disabled="loading" @click="loadMaterials">刷新</el-button>
         <el-button v-if="!props.readOnly" size="small" @click="showUpload = !showUpload">
@@ -281,11 +271,6 @@ onBeforeUnmount(() => {
       <EmptyState
         v-if="linkedMaterials.length === 0 && linkErrors === 0"
         title="本次看房还没有图片/附件"
-        :description="
-          props.readOnly
-            ? '历史轮次没有已关联的图片/附件。'
-            : '可点击“添加图片/附件”上传，上传后自动关联到本次看房。'
-        "
         compact
       />
 
@@ -297,9 +282,7 @@ onBeforeUnmount(() => {
         >
           <div class="material-main">
             <h5 class="material-name">{{ material.original_filename }}</h5>
-            <p class="material-meta">
-              {{ material.mime_type }} · {{ formatMaterialSize(material.byte_size) }}
-            </p>
+            <p class="material-meta">{{ formatMaterialSize(material.byte_size) }}</p>
           </div>
           <MaterialStatusBadge :material="material" />
           <el-button size="small" @click="openDetail(material)">查看详情</el-button>
@@ -315,16 +298,16 @@ onBeforeUnmount(() => {
 .viewing-materials {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px solid #eef1f5;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .section-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -332,14 +315,7 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
-}
-
-.section-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  color: var(--rm-text-strong);
 }
 
 .section-actions {
@@ -352,7 +328,7 @@ onBeforeUnmount(() => {
 .section-loading {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .material-list {
@@ -367,8 +343,8 @@ onBeforeUnmount(() => {
   gap: 10px;
   flex-wrap: wrap;
   padding: 8px 10px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -381,14 +357,14 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
 .material-meta {
   margin: 3px 0 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 

@@ -29,29 +29,29 @@ withDefaults(
 <style scoped>
 .empty-state {
   text-align: center;
-  padding: 32px 16px;
+  padding: 34px 16px;
 }
 
 .empty-compact {
   text-align: left;
-  padding: 12px 0;
+  padding: 14px 0;
 }
 
 .empty-title {
-  margin: 0 0 6px;
-  font-size: 14px;
-  font-weight: 600;
-  color: #374151;
+  margin: 0 0 5px;
+  color: var(--rm-text);
+  font-size: 13.5px;
+  font-weight: 650;
 }
 
 .empty-desc {
   margin: 0;
-  font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
   line-height: 1.6;
 }
 
 .empty-actions {
-  margin-top: 12px;
+  margin-top: 14px;
 }
 </style>

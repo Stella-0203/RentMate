@@ -15,14 +15,10 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
 import { fetchAllPages } from "../../utils/paging"
-import { describeApiError, isConflictError } from "../../utils/errors"
+import { describeApiError, isConflictError, isNotFoundError } from "../../utils/errors"
 import { confirmAction } from "../../utils/confirm"
 import { formatMaterialSize, isImageMaterial } from "../../utils/materials"
-import {
-  JOB_STATUS_TEXT,
-  MATERIAL_LINK_TARGET_TYPE_TEXT,
-  MATERIAL_ORIGIN_TEXT,
-} from "../../types/enums"
+import { JOB_STATUS_TEXT } from "../../types/enums"
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
 import MaterialDeleteDialog from "./MaterialDeleteDialog.vue"
@@ -30,15 +26,9 @@ import MaterialDetailDrawer from "./MaterialDetailDrawer.vue"
 import MaterialLinkDialog from "./MaterialLinkDialog.vue"
 import MaterialStatusBadge from "./MaterialStatusBadge.vue"
 import MaterialUploadPanel from "./MaterialUploadPanel.vue"
-import type { Job, JobStatus, Material, MaterialImpact, MaterialLink } from "../../types/api"
+import type { Job, JobStatus, Material } from "../../types/api"
 
 const props = defineProps<{ pid: string }>()
-
-interface ImpactState {
-  impact: MaterialImpact | null
-  loading: boolean
-  error: string | null
-}
 
 interface ExtractState {
   /** 提交/轮询进行中 */
@@ -53,7 +43,6 @@ const materials = ref<Material[]>([])
 const loading = ref(false)
 const refreshing = ref(false)
 const error = ref<string | null>(null)
-const impactStates = reactive<Record<string, ImpactState>>({})
 const extractStates = reactive<Record<string, ExtractState>>({})
 
 const detailId = ref<string | null>(null)
@@ -78,49 +67,6 @@ const deletedMaterials = computed(() => materials.value.filter((material) => mat
 
 function formatDateTime(iso: string): string {
   return iso.replace("T", " ").slice(0, 16)
-}
-
-function ensureImpactState(materialId: string): ImpactState {
-  let state = impactStates[materialId]
-  if (state === undefined) {
-    state = { impact: null, loading: false, error: null }
-    impactStates[materialId] = state
-  }
-  return state
-}
-
-async function loadImpacts(list: Material[], seq: number): Promise<void> {
-  await Promise.all(
-    list.map(async (material) => {
-      const state = ensureImpactState(material.id)
-      state.loading = true
-      state.error = null
-      try {
-        const response = await apiRequest<MaterialImpact>({
-          path: `/materials/${material.id}/impact`,
-        })
-        if (seq !== requestSeq) {
-          return
-        }
-        if (response.body === null) {
-          state.error = "引用信息为空，请重试"
-          state.impact = null
-          return
-        }
-        state.impact = response.body
-      } catch (err) {
-        if (seq !== requestSeq) {
-          return
-        }
-        state.impact = null
-        state.error = describeApiError(err)
-      } finally {
-        if (seq === requestSeq) {
-          state.loading = false
-        }
-      }
-    }),
-  )
 }
 
 async function loadMaterials(silent = false): Promise<void> {
@@ -148,13 +94,6 @@ async function loadMaterials(silent = false): Promise<void> {
       return
     }
     materials.value = items.map((material) => ({ ...material }))
-    const ids = new Set(materials.value.map((material) => material.id))
-    for (const key of Object.keys(impactStates)) {
-      if (!ids.has(key)) {
-        delete impactStates[key]
-      }
-    }
-    await loadImpacts(activeMaterials.value, seq)
   } catch (err) {
     if (seq !== requestSeq) {
       return
@@ -173,56 +112,13 @@ async function loadMaterials(silent = false): Promise<void> {
   }
 }
 
-function reloadImpact(material: Material): void {
-  void loadImpacts([material], requestSeq)
-}
-
-function linkLabel(link: MaterialLink): string {
-  const label = link.label?.trim() ?? ""
-  if (label !== "") {
-    return label
-  }
-  return `${MATERIAL_LINK_TARGET_TYPE_TEXT[link.target_type]} #${link.target_id.slice(0, 8)}`
-}
-
-function impactSummary(material: Material): string {
-  if (material.is_deleted) {
-    return "已删除（引用已失效）"
-  }
-  const state = impactStates[material.id]
-  if (state === undefined || (state.loading && state.impact === null)) {
-    return "正在读取引用…"
-  }
-  if (state.error !== null) {
-    return "引用信息不可用"
-  }
-  const links = state.impact?.links ?? []
-  if (links.length === 0) {
-    return "暂无引用"
-  }
-  const labels = links.map(linkLabel)
-  const shown = labels.slice(0, 3).join("、")
-  return `引用 ${links.length} 项：${shown}${labels.length > 3 ? "…" : ""}`
-}
-
-function impactHasError(material: Material): boolean {
-  return impactStates[material.id]?.error !== null && impactStates[material.id]?.error !== undefined
-}
-
-function jobText(material: Material): string {
-  const job = material.latest_job
-  if (job === undefined || job === null) {
-    return ""
-  }
-  return `任务：${JOB_STATUS_TEXT[job.status]} · 第 ${job.attempt} / ${job.max_attempts} 次`
-}
-
 /* ---------------------------------------------------------------------------
  * F05 手动重新提取
  *
  * 契约：POST /materials/{mid}/extract（Idempotency-Key）→ 202/200 {job_id, replayed}；
- * 任务状态复用 GET /jobs/{job_id} 轮询。重新提取与重新上传严格区分：
- * 不创建新材料记录、不恢复墓碑材料、不绕过来源有效性。
+ * 任务状态优先读取 GET /jobs/{job_id}。当前最新后端尚未暴露任务读取接口，
+ * 此时降级读取 GET /materials/{mid} 的 latest_job（同一任务，不伪造状态）。
+ * 重新提取与重新上传严格区分：不创建新材料记录、不恢复墓碑材料、不绕过来源有效性。
  * ------------------------------------------------------------------------- */
 
 const EXTRACT_POLL_INITIAL_MS = 800
@@ -240,8 +136,36 @@ function ensureExtractState(materialId: string): ExtractState {
   return state
 }
 
+/**
+ * 读取提取任务状态。
+ * - 优先 GET /jobs/{jobId}（契约接口，Mock 与未来后端均可用）；
+ * - 该接口 404（当前后端未挂载任务路由）时，读取材料详情的 latest_job；
+ *   尚未挂上同一任务 id 时返回 null，由调用方按 queued 继续等待，不伪造成功。
+ */
+async function readExtractJob(materialId: string, jobId: string): Promise<Job | null> {
+  try {
+    const response = await apiRequest<Job>({ path: `/jobs/${jobId}` })
+    if (response.body === null) {
+      throw new Error("提取任务响应为空，请稍后刷新材料。")
+    }
+    return response.body
+  } catch (err) {
+    if (!isNotFoundError(err)) {
+      throw err
+    }
+    const response = await apiRequest<Material>({ path: `/materials/${materialId}` })
+    if (response.body === null) {
+      throw new Error("材料详情响应为空，请稍后刷新材料。")
+    }
+    const latest = response.body.latest_job ?? null
+    return latest !== null && latest.id === jobId ? latest : null
+  }
+}
+
+
 function canReextract(material: Material): boolean {
-  if (material.is_deleted || isImageMaterial(material)) {
+  // 最新契约：仅已解析的非图片材料可重新提取；parse_failed/extraction_failed 返回 409。
+  if (material.is_deleted || isImageMaterial(material) || material.parse_status !== "parsed") {
     return false
   }
   const state = extractStates[material.id]
@@ -279,16 +203,25 @@ async function pollExtractJob(
     return
   }
   try {
-    const response = await apiRequest<Job>({ path: `/jobs/${jobId}` })
+    const job = await readExtractJob(materialId, jobId)
     if ((extractTokens.get(materialId) ?? 0) !== token) {
       return
     }
-    if (response.body === null) {
-      state.error = "提取任务响应为空，请稍后刷新材料。"
-      state.active = false
+    if (job === null) {
+      // 任务刚受理、材料 latest_job 尚未挂上：按排队继续等待，不伪造结果
+      state.status = "queued"
+      state.message = "任务已受理，正在等待后端状态…"
+      if (Date.now() - startedAt >= EXTRACT_POLL_DEADLINE_MS) {
+        state.message = "任务仍在处理中，可稍后刷新材料查看结果。"
+        state.active = false
+        return
+      }
+      setTimeout(
+        () => void pollExtractJob(materialId, jobId, token, startedAt, Math.min(EXTRACT_POLL_MAX_MS, Math.round(delay * 1.5))),
+        delay,
+      )
       return
     }
-    const job = response.body
     state.status = job.status
     if (job.status === "queued" || job.status === "running") {
       state.message = "正在处理…"
@@ -350,6 +283,8 @@ async function reextract(material: Material): Promise<void> {
       method: "POST",
       path: `/materials/${material.id}/extract`,
       headers: { "Idempotency-Key": crypto.randomUUID() },
+      // 房源页发起时显式指定本次提取房源，避免多房源材料歧义。
+      body: props.pid === "" ? undefined : { property_id: props.pid },
     })
     if ((extractTokens.get(material.id) ?? 0) !== token) {
       return
@@ -429,9 +364,6 @@ watch(
     loading.value = false
     refreshing.value = false
     error.value = null
-    for (const key of Object.keys(impactStates)) {
-      delete impactStates[key]
-    }
     for (const key of Object.keys(extractStates)) {
       delete extractStates[key]
     }
@@ -454,20 +386,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="materials-tab">
-    <header class="materials-head">
-      <div class="materials-heading">
-        <h4 class="materials-title">有效材料（{{ activeMaterials.length }}）</h4>
-        <p class="materials-desc">
-          材料属于当前计划；上传/粘贴后自动关联当前房源。上传成功只代表已受理，
-          解析/提取状态以任务状态为准，不代表 Agent 已完成解析。同一文件可再次上传，
-          会创建新的材料记录；“重新提取”只针对现有材料，不创建新材料记录，也不能恢复已删除材料。
-          已删除材料只保留墓碑记录，不能恢复或重新建立引用。
-        </p>
-      </div>
+    <MaterialUploadPanel :pid="pid" @uploaded="onUploaded" />
+
+    <header class="list-head">
+      <h4 class="list-title">文件列表</h4>
       <el-button size="small" :loading="refreshing" @click="loadMaterials(true)">刷新</el-button>
     </header>
-
-    <MaterialUploadPanel :pid="pid" @uploaded="onUploaded" />
 
     <p v-if="loading" class="materials-loading">正在加载材料…</p>
 
@@ -489,7 +413,7 @@ onBeforeUnmount(() => {
       <EmptyState
         v-else-if="activeMaterials.length === 0"
         title="暂无有效材料"
-        description="当前只保留已删除材料；如仍需使用，请重新上传文件创建新的材料记录。"
+        description="当前只有已删除材料；如需使用请重新上传。"
         compact
       />
 
@@ -499,14 +423,13 @@ onBeforeUnmount(() => {
             <div class="material-heading">
               <h5 class="material-name">{{ material.original_filename }}</h5>
               <p class="material-meta">
-                {{ material.mime_type }} · {{ formatMaterialSize(material.byte_size) }} ·
-                {{ MATERIAL_ORIGIN_TEXT[material.origin] }} · {{ formatDateTime(material.created_at) }}
+                {{ formatMaterialSize(material.byte_size) }} ·
+                {{ formatDateTime(material.created_at) }}
               </p>
             </div>
             <MaterialStatusBadge :material="material" />
           </header>
 
-          <p v-if="jobText(material) !== ''" class="material-job">{{ jobText(material) }}</p>
           <p v-if="extractStateText(material) !== ''" class="material-job">
             重新提取：{{ extractStateText(material) }}
           </p>
@@ -515,23 +438,11 @@ onBeforeUnmount(() => {
           </p>
           <p v-if="material.parse_error" class="material-parse-error">{{ material.parse_error }}</p>
 
-          <p class="material-links" :class="{ 'material-links-error': impactHasError(material) }">
-            {{ impactSummary(material) }}
-            <el-button
-              v-if="impactHasError(material)"
-              size="small"
-              text
-              @click="reloadImpact(material)"
-            >
-              重试
-            </el-button>
-          </p>
-
           <div class="material-actions">
-            <el-button size="small" @click="openDetail(material)">查看详情</el-button>
+            <el-button size="small" text type="primary" @click="openDetail(material)">查看详情</el-button>
             <el-button size="small" @click="openLink(material)">关联</el-button>
             <el-button
-              v-if="!isImageMaterial(material)"
+              v-if="!isImageMaterial(material) && material.parse_status === 'parsed'"
               size="small"
               :loading="extractStates[material.id]?.active === true"
               :disabled="!canReextract(material)"
@@ -539,7 +450,7 @@ onBeforeUnmount(() => {
             >
               重新提取
             </el-button>
-            <el-button size="small" type="danger" plain @click="openDelete(material)">
+            <el-button size="small" text type="danger" @click="openDelete(material)">
               删除
             </el-button>
           </div>
@@ -549,13 +460,9 @@ onBeforeUnmount(() => {
       <!-- B-05-1：墓碑材料独立展示，不与有效材料混排；不提供恢复/关联/重新提取入口。 -->
       <section v-if="deletedMaterials.length > 0" class="deleted-section" aria-label="已删除材料">
         <header class="deleted-head">
-          <h4 class="deleted-title">
-            已删除材料（当前接口可见 {{ deletedMaterials.length }} 条）
-          </h4>
+          <h4 class="deleted-title">已删除材料（{{ deletedMaterials.length }}）</h4>
           <p class="deleted-desc">
-            当前仅展示接口返回的部分已删除材料，不代表完整删除历史。已删除材料只保留墓碑记录，
-            不能恢复、重新关联或从该材料重新提取；如需继续使用，请重新上传文件创建新的材料记录。
-            完整删除材料列表与删除时间待接口支持。
+            仅保留记录，不能恢复、重新关联或重新提取；如需继续使用请重新上传。
           </p>
         </header>
         <div class="material-list">
@@ -568,16 +475,13 @@ onBeforeUnmount(() => {
               <div class="material-heading">
                 <h5 class="material-name">{{ material.original_filename }}</h5>
                 <p class="material-meta">
-                  {{ material.mime_type }} · {{ formatMaterialSize(material.byte_size) }} ·
-                  {{ MATERIAL_ORIGIN_TEXT[material.origin] }} · 创建于
-                  {{ formatDateTime(material.created_at) }}
+                  {{ formatMaterialSize(material.byte_size) }} ·
+                  创建于 {{ formatDateTime(material.created_at) }}
                 </p>
               </div>
               <MaterialStatusBadge :material="material" />
             </header>
-            <p class="deleted-note">
-              已删除材料不再提供原文；删除时间当前接口未提供。
-            </p>
+            <p class="deleted-note">已删除材料不再提供原文。</p>
             <div class="material-actions">
               <el-button size="small" @click="openDetail(material)">查看详情</el-button>
             </div>
@@ -611,66 +515,62 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
-.materials-head {
+.list-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-bottom: 10px;
-  border-bottom: 1px solid #e5e7eb;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rm-border);
 }
 
-.materials-heading {
-  min-width: 0;
-}
-
-.materials-title {
+.list-title {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: #111827;
-}
-
-.materials-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  color: var(--rm-text-strong);
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .materials-loading {
   margin: 0;
-  font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
 }
 
 .material-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .material-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
-  background: #ffffff;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface);
+  box-shadow: var(--rm-shadow-card);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.material-card:hover {
+  border-color: var(--rm-primary-border);
+  box-shadow: var(--rm-shadow-hover);
 }
 
 .material-card-deleted {
-  background: #fafafa;
+  background: var(--rm-surface-subtle);
+  box-shadow: none;
 }
 
 .deleted-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid #e5e7eb;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rm-border);
 }
 
 .deleted-head {
@@ -679,30 +579,30 @@ onBeforeUnmount(() => {
 
 .deleted-title {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: #b91c1c;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
+  font-weight: 650;
 }
 
 .deleted-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  margin: 3px 0 0;
+  color: var(--rm-text-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .deleted-note {
   margin: 0;
-  font-size: 12px;
-  color: #b91c1c;
-  line-height: 1.6;
+  color: var(--rm-text-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .material-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .material-heading {
@@ -711,59 +611,45 @@ onBeforeUnmount(() => {
 
 .material-name {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
 .material-meta {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
+  color: var(--rm-text-secondary);
   font-size: 11px;
-  color: #6b7280;
-  line-height: 1.6;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
 .material-job {
   margin: 0;
-  font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
+  font-size: 11.5px;
 }
 
 .material-parse-error {
   margin: 0;
-  font-size: 12px;
-  color: #b91c1c;
-  line-height: 1.6;
-}
-
-.material-links {
-  margin: 0;
-  font-size: 12px;
-  color: #4b5563;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.material-links-error {
-  color: #b91c1c;
+  color: var(--rm-danger);
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .material-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 3px;
   flex-wrap: wrap;
-  margin-top: 2px;
+  margin-top: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 @media (max-width: 768px) {
-  .materials-head {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
   .material-head {
     flex-direction: column;
   }
@@ -774,6 +660,25 @@ onBeforeUnmount(() => {
 
   .material-actions :deep(.el-button) {
     flex: 1;
+    min-height: 34px;
+  }
+}
+
+@media (max-width: 480px) {
+  .material-actions :deep(.el-button) {
+    flex: 1 1 calc(50% - 6px);
+  }
+
+  .material-name {
+    font-size: 13.5px;
+  }
+
+  .material-meta {
+    font-size: 11.5px;
+  }
+
+  .material-head {
+    gap: 8px;
   }
 }
 </style>

@@ -809,7 +809,7 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
 .hint {
   margin: 0;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -832,22 +832,22 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
   background: transparent;
   padding: 4px 0;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   cursor: pointer;
 }
 
 .req-back:hover,
 .req-back:focus-visible {
-  color: #3987f6;
+  color: var(--rm-primary);
 }
 
 .req-note {
   margin: 0;
   padding: 10px 12px;
-  background: #eaf2ff;
-  border-radius: 4px;
+  background: var(--rm-primary-soft);
+  border-radius: var(--rm-radius);
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   line-height: 1.6;
 }
 
@@ -859,7 +859,7 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
   margin: 0 0 12px;
   font-size: 16px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .overview-grid {
@@ -869,9 +869,9 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
 }
 
 .overview-item {
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
+  background: var(--rm-surface-subtle);
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -881,12 +881,12 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
 .overview-item strong {
   font-size: 20px;
   font-weight: 700;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .overview-item span {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .req-group {
@@ -899,14 +899,14 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
   margin: 4px 0 0;
   font-size: 16px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .subgroup-title {
   margin: 0 0 8px;
   font-size: 13px;
   font-weight: 600;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .req-subgroup + .req-subgroup {
@@ -922,19 +922,19 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
 .req-name {
   font-size: 14px;
   font-weight: 600;
-  color: #374151;
+  color: var(--rm-text);
   word-break: break-all;
 }
 
 .req-dimension {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .req-content {
   margin: 0;
   font-size: 13px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -943,7 +943,7 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
 .req-group-shelved .group-hint {
   margin: 0;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .form-alert {
@@ -953,20 +953,20 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
 .form-context {
   margin: 0 0 12px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
 .readonly-value {
   margin: 0;
   font-size: 14px;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .field-note {
   margin: 2px 0 0;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .structured-note {

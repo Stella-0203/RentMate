@@ -37,7 +37,7 @@ const emit = defineEmits<{ (event: "close"): void }>()
 const route = useRoute()
 const router = useRouter()
 
-type JobTargetType = "material" | "viewing" | "verification_task"
+type JobTargetType = "material" | "viewing_record" | "verification_task"
 
 interface TargetOption {
   id: string
@@ -47,7 +47,7 @@ interface TargetOption {
 
 const TARGET_TYPES: readonly { value: JobTargetType; label: string }[] = [
   { value: "material", label: "材料" },
-  { value: "viewing", label: "看房记录" },
+  { value: "viewing_record", label: "看房记录" },
   { value: "verification_task", label: "核对任务" },
 ]
 
@@ -174,7 +174,7 @@ async function loadTargets(): Promise<void> {
         label: material.original_filename,
         description: `${formatMaterialSize(material.byte_size)}${material.is_deleted ? " · 已删除" : ""}`,
       }))
-    } else if (targetType.value === "viewing") {
+    } else if (targetType.value === "viewing_record") {
       const response = await apiRequest<{ items: Viewing[] }>({
         path: `/properties/${props.pid}/viewings`,
       })
@@ -298,7 +298,7 @@ function jumpToTarget(): void {
   }
   let tab = "materials"
   let extraQuery = ""
-  if (targetType.value === "viewing") {
+  if (targetType.value === "viewing_record") {
     tab = "viewings"
     extraQuery = `&viewing=${selectedTargetId.value}`
   } else if (targetType.value === "verification_task") {
@@ -582,13 +582,13 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 17px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .drawer-sub {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -597,7 +597,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
   padding-bottom: 12px;
-  border-bottom: 1px solid #eef1f5;
+  border-bottom: 1px solid var(--rm-border-soft);
 }
 
 .form-row {
@@ -610,7 +610,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   width: 68px;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .full-select {
@@ -621,20 +621,20 @@ onBeforeUnmount(() => {
 .option-desc {
   margin-left: 8px;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .section-empty,
 .state-loading {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .jobs-section {
@@ -655,13 +655,13 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .section-desc {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -673,7 +673,7 @@ onBeforeUnmount(() => {
 
 .polling-hint {
   font-size: 11px;
-  color: #2e6cc5;
+  color: var(--rm-primary-strong);
 }
 
 .job-list {
@@ -690,8 +690,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 5px;
   padding: 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -705,20 +705,20 @@ onBeforeUnmount(() => {
 .job-type {
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .job-meta {
   margin: 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
 .job-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
   overflow-wrap: anywhere;
 }
 
@@ -731,7 +731,7 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: flex-end;
   padding-top: 10px;
-  border-top: 1px solid #eef1f5;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .detail-list {
@@ -749,17 +749,17 @@ onBeforeUnmount(() => {
 
 .detail-row dt {
   flex: 0 0 76px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .detail-row dd {
   margin: 0;
-  color: #374151;
+  color: var(--rm-text);
   overflow-wrap: anywhere;
 }
 
 .detail-error {
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 @media (max-width: 768px) {

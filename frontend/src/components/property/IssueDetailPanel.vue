@@ -367,7 +367,7 @@ watch(
         <p v-if="(issue.description ?? '').trim() !== ''" class="description">
           {{ issue.description }}
         </p>
-        <EmptyState v-else title="暂无描述" description="该问题创建时未填写描述。" compact />
+        <EmptyState v-else title="暂无描述" compact />
       </section>
 
       <section class="detail-section" aria-label="问题状态">
@@ -403,14 +403,10 @@ watch(
             新增依据
           </el-button>
         </div>
-        <p class="section-desc">
-          依据可能来自信息项、材料、看房记录、提取条目或核对项；新增时只关联真实来源，
-          不修改来源本身，也不自动将候选内容当作已确认事实。
-        </p>
         <EmptyState
           v-if="links.length === 0"
           title="暂无依据"
-          description="手动创建的问题可以没有依据；看房或沟通条目处置产生的问题会自动写入提取条目依据。"
+          description="手动创建的问题可以没有依据。"
           compact
         />
         <ul v-else class="evidence-list">
@@ -511,9 +507,9 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 14px;
-  border: 1px solid #dbeafe;
-  border-radius: 6px;
-  background: #f8fbff;
+  border: 1px solid var(--rm-primary-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-primary-soft);
   padding: 14px;
 }
 
@@ -538,20 +534,20 @@ watch(
 .detail-title {
   margin: 0;
   font-size: 15px;
-  color: #111827;
+  color: var(--rm-text-strong);
   word-break: break-word;
 }
 
 .detail-meta {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .detail-loading {
   margin: 0;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .detail-section {
@@ -571,20 +567,20 @@ watch(
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-  color: #374151;
+  color: var(--rm-text);
 }
 
 .section-desc {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .description {
   margin: 0;
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
@@ -599,7 +595,7 @@ watch(
 
 .status-note {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .evidence-list {
@@ -617,8 +613,8 @@ watch(
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -631,14 +627,14 @@ watch(
 
 .evidence-label {
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   word-break: break-word;
 }
 
 .evidence-note {
   flex-shrink: 0;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .log-list {
@@ -652,7 +648,7 @@ watch(
 
 .log-item {
   padding: 8px 10px;
-  border-left: 2px solid #9cc3fb;
+  border-left: 2px solid var(--rm-primary-border);
   background: #ffffff;
   border-radius: 0 4px 4px 0;
 }
@@ -660,7 +656,7 @@ watch(
 .log-content {
   margin: 0;
   font-size: 13px;
-  color: #374151;
+  color: var(--rm-text);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -670,7 +666,7 @@ watch(
   display: block;
   margin-top: 4px;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .log-form {

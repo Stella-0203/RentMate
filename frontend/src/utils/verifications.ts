@@ -18,10 +18,17 @@ export type VerificationTone = "neutral" | "brand" | "success" | "warning" | "da
 export const VERIFICATION_TASK_STATUS_TEXT: Record<VerificationTaskStatus, string> = {
   processing: "处理中",
   completed: "已完成",
+  closed: "已关闭（已重核）",
 }
 
 export function verificationTaskStatusTone(status: VerificationTaskStatus): VerificationTone {
-  return status === "completed" ? "success" : "brand"
+  if (status === "completed") {
+    return "success"
+  }
+  if (status === "closed") {
+    return "neutral"
+  }
+  return "brand"
 }
 
 export function verificationDispositionTone(

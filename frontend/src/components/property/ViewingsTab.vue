@@ -182,6 +182,9 @@ const checklistDoneCount = computed(
   () => checklistDrafts.value.filter((item) => item.checked).length,
 )
 
+/** 当前看房的观察列表；仅用于前端展示，不改变观察数据本身 */
+const observations = computed(() => selectedViewing.value?.observations ?? [])
+
 /** 当前轮 = 最新一次看房；其余轮次为历史轮，只读 */
 const currentViewingId = computed(() => latestViewingId(viewings.value))
 const selectedIsHistorical = computed(
@@ -620,13 +623,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="viewings-tab">
-    <header class="viewings-head">
-      <div class="head-main">
-        <h4 class="head-title">看房记录</h4>
-        <p class="head-desc">
-          多次看房独立保存，历史记录不被覆盖；清单与观察属于本次看房，不自动进入房源档案。
-        </p>
-      </div>
+    <header class="viewings-toolbar">
+      <h4 class="list-title">看房记录</h4>
       <div class="head-actions">
         <el-button
           size="small"
@@ -637,6 +635,7 @@ onBeforeUnmount(() => {
           刷新
         </el-button>
         <el-button
+          v-if="viewings.length > 0 || loading || error !== null"
           size="small"
           type="primary"
           class="rm-brand-btn"
@@ -644,7 +643,7 @@ onBeforeUnmount(() => {
           :disabled="loading"
           @click="startViewing"
         >
-          开始看房
+          新建看房记录
         </el-button>
       </div>
     </header>
@@ -670,17 +669,16 @@ onBeforeUnmount(() => {
       <EmptyState
         v-if="viewings.length === 0"
         title="还没有看房记录"
-        description="点击“开始看房”记录一次现场看房，并生成基础清单。"
+        description="记录一次现场看房，并生成基础清单。"
         compact
       >
         <el-button type="primary" class="rm-brand-btn" :loading="creating" @click="startViewing">
-          开始看房
+          新建看房记录
         </el-button>
       </EmptyState>
 
       <div v-else class="viewings-layout">
-        <aside class="viewing-list" aria-label="看房历史">
-          <h5 class="list-title">历史看房（{{ viewings.length }}）</h5>
+        <aside class="viewing-list" aria-label="看房记录列表">
           <button
             v-for="viewing in viewings"
             :key="viewing.id"
@@ -695,10 +693,6 @@ onBeforeUnmount(() => {
                 v-if="viewing.id === currentViewingId"
                 text="当前轮"
                 tone="brand"
-              />
-              <StatusBadge
-                v-else-if="viewing.id === selectedId"
-                text="历史轮次"
               />
             </span>
             <span class="item-remark">{{ viewing.remark?.trim() || "无备注" }}</span>
@@ -739,10 +733,7 @@ onBeforeUnmount(() => {
             show-icon
             :closable="false"
           >
-            <p class="history-round-note">
-              可查看清单、观察记录、图片材料与候选条目；不能修改历史记录，也不能执行写入档案、
-              转为问题或仅保留。如需重新核实，请开始新的看房记录或补充新的材料。
-            </p>
+            <p class="history-round-note">不能修改清单、追加观察或处置候选。</p>
           </el-alert>
 
           <el-alert
@@ -760,26 +751,20 @@ onBeforeUnmount(() => {
               type="textarea"
               :rows="2"
               :disabled="selectedIsHistorical"
-              placeholder="本次看房的备注（可选）"
+              placeholder="可选备注"
             />
           </section>
 
           <section class="detail-section" aria-label="看房清单">
             <header class="section-head">
-              <div>
-                <h5 class="section-title">看房清单</h5>
-                <p class="section-desc">
-                  保存时提交完整清单；移除项在保存后删除，空数组表示清空（B13 整份替换）。
-                  清单项由需求/档案生成，本页暂不支持手工新增。
-                </p>
-              </div>
+              <h5 class="section-title">看房清单</h5>
               <span class="section-count">{{ checklistDoneCount }}/{{ checklistDrafts.length }}</span>
             </header>
 
             <EmptyState
               v-if="checklistDrafts.length === 0"
               title="清单为空"
-              description="保存后将以空清单提交；如需重新生成清单，请新建一次看房。"
+              description="如需重新生成清单，请新建一次看房。"
               compact
             />
 
@@ -790,9 +775,6 @@ onBeforeUnmount(() => {
                   <p class="checklist-text">{{ item.text }}</p>
                   <div class="checklist-meta">
                     <StatusBadge :text="CHECKLIST_ITEM_SOURCE_TYPE_TEXT[item.source_type]" />
-                    <span v-if="item.source_ref" class="source-ref">
-                      来源 #{{ item.source_ref.slice(0, 8) }}
-                    </span>
                   </div>
                   <el-input
                     v-model="item.note"
@@ -816,87 +798,74 @@ onBeforeUnmount(() => {
 
           <section class="detail-section" aria-label="观察记录">
             <header class="section-head">
-              <div>
-                <h5 class="section-title">观察记录</h5>
-                <p class="section-desc">
-                  观察只追加、不修改；未经整理和确认的观察不是客观事实，也不是有效档案。
-                  可把已有材料关联到单条观察，作为现场观察的来源；历史轮次只读。
-                </p>
-              </div>
-              <span class="section-count">{{ (selectedViewing.observations ?? []).length }} 条</span>
+              <h5 class="section-title">观察记录</h5>
             </header>
 
-            <p v-if="observationMaterialsLoading" class="section-note">
-              正在读取观察的材料关联…
-            </p>
-            <p v-else-if="observationMaterialsError !== null" class="field-error">
-              观察材料关联读取失败：{{ observationMaterialsError }}
-            </p>
+            <div class="observation-card">
+              <p v-if="observationMaterialsLoading" class="section-note">
+                正在读取材料关联…
+              </p>
+              <p v-else-if="observationMaterialsError !== null" class="field-error">
+                材料关联读取失败：{{ observationMaterialsError }}
+              </p>
 
-            <EmptyState
-              v-if="(selectedViewing.observations ?? []).length === 0"
-              title="暂无观察"
-              description="在下方记录现场看到的内容，例如下水、采光、噪音等。"
-              compact
-            />
+              <p v-if="observations.length === 0" class="observation-empty">
+                {{ selectedIsHistorical ? "暂无观察。" : "暂无观察，可在下方记录。" }}
+              </p>
 
-            <ol v-else class="observation-list">
-              <li
-                v-for="observation in selectedViewing.observations ?? []"
-                :key="observation.id"
-                class="observation-row"
-              >
-                <span class="observation-time">{{ formatDateTime(observation.created_at) }}</span>
-                <p class="observation-content">{{ observation.content }}</p>
-                <div class="observation-foot">
-                  <span
-                    v-if="observationMaterialNames(observation.id) !== ''"
-                    class="observation-materials"
-                  >
-                    关联材料：{{ observationMaterialNames(observation.id) }}
-                  </span>
-                  <span v-else-if="!selectedIsHistorical" class="observation-materials-empty">
-                    未关联材料
-                  </span>
+              <ol v-else class="observation-list">
+                <li
+                  v-for="observation in observations"
+                  :key="observation.id"
+                  class="observation-row"
+                >
+                  <p class="observation-content">{{ observation.content }}</p>
+                  <div class="observation-foot">
+                    <span
+                      v-if="observationMaterialNames(observation.id) !== ''"
+                      class="observation-materials"
+                    >
+                      关联材料：{{ observationMaterialNames(observation.id) }}
+                    </span>
+                    <el-button
+                      v-if="!selectedIsHistorical"
+                      size="small"
+                      text
+                      type="primary"
+                      @click="openObservationLink(observation)"
+                    >
+                      关联材料
+                    </el-button>
+                  </div>
+                </li>
+              </ol>
+
+              <div v-if="!selectedIsHistorical" class="observation-form">
+                <el-input
+                  v-model="observationText"
+                  type="textarea"
+                  :rows="2"
+                  :maxlength="2000"
+                  show-word-limit
+                  placeholder="记录一条现场观察"
+                />
+                <p v-if="observationError !== null" class="field-error">{{ observationError }}</p>
+                <div class="observation-actions">
                   <el-button
-                    v-if="!selectedIsHistorical"
-                    size="small"
-                    text
                     type="primary"
-                    @click="openObservationLink(observation)"
+                    class="rm-brand-btn"
+                    :loading="observationSubmitting"
+                    :disabled="observationText.trim() === ''"
+                    @click="addObservation"
                   >
-                    关联材料
+                    追加观察
                   </el-button>
                 </div>
-              </li>
-            </ol>
-
-            <div class="observation-form">
-              <el-input
-                v-model="observationText"
-                type="textarea"
-                :rows="3"
-                :maxlength="2000"
-                :disabled="selectedIsHistorical"
-                show-word-limit
-                placeholder="记录一条现场观察"
-              />
-              <p v-if="observationError !== null" class="field-error">{{ observationError }}</p>
-              <div class="observation-actions">
-                <el-button
-                  type="primary"
-                  class="rm-brand-btn"
-                  :loading="observationSubmitting"
-                  :disabled="selectedIsHistorical || observationText.trim() === ''"
-                  @click="addObservation"
-                >
-                  追加观察
-                </el-button>
               </div>
             </div>
           </section>
 
-          <ViewingClaimsPanel :viewing="selectedViewing" :read-only="selectedIsHistorical" />
+          <ViewingClaimsPanel :viewing="selectedViewing" :pid="pid" :read-only="selectedIsHistorical" />
 
           <ViewingMaterialsPanel
             :viewing="selectedViewing"
@@ -909,7 +878,7 @@ onBeforeUnmount(() => {
         <EmptyState
           v-else
           title="请选择一次看房"
-          description="从左侧历史列表选择记录，或点击“开始看房”新建。"
+          description="从左侧看房记录选择，或点击“新建看房记录”。"
           compact
         />
       </div>
@@ -934,32 +903,21 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
-.viewings-head {
+.viewings-toolbar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
   padding-bottom: 10px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--rm-border);
 }
 
-.head-main {
-  min-width: 0;
-}
-
-.head-title {
+.list-title {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: #111827;
-}
-
-.head-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  color: var(--rm-text-strong);
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .head-actions {
@@ -971,8 +929,8 @@ onBeforeUnmount(() => {
 
 .viewings-loading {
   margin: 0;
-  font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
 }
 
 .viewings-layout {
@@ -985,18 +943,11 @@ onBeforeUnmount(() => {
 .viewing-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   padding: 10px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
-  background: #fafafa;
-}
-
-.list-title {
-  margin: 0 0 4px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #4b5563;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface-subtle);
 }
 
 .viewing-item {
@@ -1004,21 +955,22 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 3px;
   width: 100%;
-  padding: 8px 9px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
-  background: #ffffff;
+  padding: 10px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface);
   text-align: left;
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .viewing-item:hover {
-  border-color: #9cc3fb;
+  border-color: var(--rm-primary-border);
 }
 
 .viewing-item-active {
-  border-color: #2e6cc5;
-  background: #f2f7ff;
+  border-color: var(--rm-primary);
+  background: var(--rm-primary-soft);
 }
 
 .item-top {
@@ -1031,19 +983,19 @@ onBeforeUnmount(() => {
 .item-date {
   font-size: 12px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .item-remark {
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .item-counts {
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .viewing-detail {
@@ -1051,6 +1003,11 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius-lg);
+  background: var(--rm-surface);
+  box-shadow: var(--rm-shadow-card);
 }
 
 .detail-head {
@@ -1065,13 +1022,13 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .detail-date {
   margin: 3px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .history-round-note {
@@ -1089,15 +1046,15 @@ onBeforeUnmount(() => {
 
 .dirty-hint {
   font-size: 11px;
-  color: #b45309;
+  color: var(--rm-warning);
 }
 
 .detail-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid #eef1f5;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .section-head {
@@ -1110,21 +1067,14 @@ onBeforeUnmount(() => {
 
 .section-title {
   margin: 0;
+  color: var(--rm-text-strong);
   font-size: 14px;
-  font-weight: 600;
-  color: #111827;
-}
-
-.section-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.6;
+  font-weight: 700;
 }
 
 .section-count {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .checklist {
@@ -1138,8 +1088,8 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 8px;
   padding: 9px 10px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
   background: #ffffff;
 }
 
@@ -1154,7 +1104,7 @@ onBeforeUnmount(() => {
 .checklist-text {
   margin: 0;
   font-size: 13px;
-  color: #111827;
+  color: var(--rm-text-strong);
   font-weight: 500;
   line-height: 1.6;
   overflow-wrap: anywhere;
@@ -1167,35 +1117,39 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
-.source-ref {
-  font-size: 11px;
-  color: #9ca3af;
+.observation-card {
+  padding: 2px 12px 10px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface);
+}
+
+.observation-empty {
+  margin: 8px 0 2px;
+  font-size: 12.5px;
+  color: var(--rm-text-secondary);
 }
 
 .observation-list {
   margin: 0;
   padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 .observation-row {
-  padding: 8px 10px;
-  border-left: 2px solid #dbeafe;
-  background: #fafcff;
+  padding: 9px 0;
+  border-top: 1px dashed var(--rm-border-soft);
 }
 
-.observation-time {
-  font-size: 11px;
-  color: #9ca3af;
+.observation-row:first-child {
+  padding-top: 8px;
+  border-top: none;
 }
 
 .observation-content {
-  margin: 4px 0 0;
+  margin: 0;
   font-size: 13px;
-  color: #1f2937;
+  color: var(--rm-text-strong);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1204,32 +1158,30 @@ onBeforeUnmount(() => {
 .observation-foot {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-  margin-top: 6px;
+  margin-top: 3px;
 }
 
 .observation-materials {
-  font-size: 12px;
-  color: #2e6cc5;
+  font-size: 11.5px;
+  color: var(--rm-primary-strong);
   overflow-wrap: anywhere;
 }
 
-.observation-materials-empty {
-  font-size: 12px;
-  color: #9ca3af;
-}
-
 .section-note {
-  margin: 0;
+  margin: 8px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .observation-form {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  margin-top: 8px;
+  padding-top: 9px;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .observation-actions {
@@ -1240,7 +1192,7 @@ onBeforeUnmount(() => {
 .field-error {
   margin: 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 @media (max-width: 900px) {
@@ -1250,7 +1202,7 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 768px) {
-  .viewings-head,
+  .viewings-toolbar,
   .detail-head {
     align-items: stretch;
     flex-direction: column;

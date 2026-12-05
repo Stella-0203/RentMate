@@ -387,7 +387,7 @@ watch(
 .form-hint {
   margin: 0 0 12px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -398,7 +398,7 @@ watch(
 .field-note {
   margin: -6px 0 12px;
   font-size: 11px;
-  color: #b45309;
+  color: var(--rm-warning);
   line-height: 1.6;
 }
 

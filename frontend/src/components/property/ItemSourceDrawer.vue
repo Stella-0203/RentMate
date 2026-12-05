@@ -600,40 +600,40 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 17px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .drawer-subtitle {
   margin: 4px 0 0;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
 .drawer-section {
   padding-top: 12px;
-  border-top: 1px solid #eef1f5;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .section-title {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .section-desc {
   margin: 4px 0 10px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
 .item-summary {
   padding: 10px 12px;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
-  background: #fafafa;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
 }
 
 .summary-line {
@@ -654,20 +654,20 @@ onBeforeUnmount(() => {
 .summary-label {
   flex-shrink: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .summary-text {
   font-size: 16px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
 .summary-meta {
   margin: 6px 0 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -675,13 +675,13 @@ onBeforeUnmount(() => {
 .section-loading {
   margin: 8px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .section-empty {
   margin: 8px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -693,9 +693,9 @@ onBeforeUnmount(() => {
 
 .source-chip {
   border: 1px solid #d1d5db;
-  border-radius: 3px;
+  border-radius: var(--rm-radius-sm);
   background: #ffffff;
-  color: #374151;
+  color: var(--rm-text);
   font-size: 12px;
   line-height: 24px;
   padding: 0 8px;
@@ -706,21 +706,21 @@ onBeforeUnmount(() => {
 }
 
 .source-chip-active {
-  border-color: #2e6cc5;
-  background: #eaf2ff;
+  border-color: var(--rm-primary-strong);
+  background: var(--rm-primary-soft);
   color: #1d4ed8;
 }
 
 .chip-note {
   margin-left: 4px;
-  color: #b91c1c;
+  color: var(--rm-danger);
   font-size: 11px;
 }
 
 .carrier-line {
   margin: 8px 0 0;
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
@@ -731,19 +731,19 @@ onBeforeUnmount(() => {
 .original-meta {
   margin: 8px 0 6px;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
 .original-text {
   margin: 0;
   padding: 10px;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
-  background: #f8fafc;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
   font-size: 13px;
   line-height: 1.7;
-  color: #1f2937;
+  color: var(--rm-text-strong);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 320px;
@@ -753,15 +753,15 @@ onBeforeUnmount(() => {
 .original-image {
   display: block;
   max-width: 100%;
-  border: 1px solid #e5e7eb;
-  border-radius: 4px;
+  border: 1px solid var(--rm-border);
+  border-radius: var(--rm-radius);
 }
 
 .download-link {
   display: inline-block;
   margin-top: 4px;
   font-size: 13px;
-  color: #2e6cc5;
+  color: var(--rm-primary-strong);
 }
 
 .history-list {
@@ -774,7 +774,7 @@ onBeforeUnmount(() => {
 }
 
 .history-row {
-  border-left: 2px solid #dbeafe;
+  border-left: 2px solid var(--rm-primary-border);
   padding: 4px 0 4px 10px;
 }
 
@@ -788,33 +788,33 @@ onBeforeUnmount(() => {
 .history-event {
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .history-time {
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .history-change {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
 .history-before {
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .history-arrow {
   margin: 0 6px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .history-after {
-  color: #111827;
+  color: var(--rm-text-strong);
   font-weight: 500;
 }
 

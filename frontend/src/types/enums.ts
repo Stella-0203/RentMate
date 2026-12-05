@@ -95,6 +95,7 @@ export const MATERIAL_PARSE_STATUS_TEXT: Record<MaterialParseStatus, string> = {
   parsed: "已解析",
   parse_failed: "解析失败",
   extraction_failed: "提取失败",
+  stored: "已保存（仅保存，不解析）",
 }
 
 /* ENUM_DICTIONARY §4 material_link.target_type（仅此六值） */
@@ -240,7 +241,6 @@ export const VERIFICATION_DISPOSITION_TEXT: Record<VerificationDisposition, stri
 export const VERIFICATION_EVIDENCE_ROLE_TEXT: Record<VerificationEvidenceRole, string> = {
   archive: "档案有效信息",
   communication_claim: "沟通记录中的单方陈述",
-  excluded: "不参与",
 }
 
 /* ENUM_DICTIONARY §11 比较 */

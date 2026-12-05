@@ -553,26 +553,26 @@ watch(
 .dialog-context {
   margin: 0;
   font-size: 13px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
 }
 
 .link-section {
   padding-top: 10px;
-  border-top: 1px solid #eef1f5;
+  border-top: 1px solid var(--rm-border-soft);
 }
 
 .section-title {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--rm-text-strong);
 }
 
 .section-desc {
   margin: 4px 0 10px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 
@@ -580,7 +580,7 @@ watch(
 .section-empty {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rm-text-secondary);
 }
 
 .deleted-hint {
@@ -607,7 +607,7 @@ watch(
 
 .link-label {
   font-size: 13px;
-  color: #1f2937;
+  color: var(--rm-text-strong);
   overflow-wrap: anywhere;
 }
 
@@ -622,7 +622,7 @@ watch(
   flex-shrink: 0;
   width: 64px;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rm-text-secondary);
 }
 
 .full-select {
@@ -633,13 +633,13 @@ watch(
 .option-desc {
   margin-left: 8px;
   font-size: 11px;
-  color: #9ca3af;
+  color: var(--rm-text-muted);
 }
 
 .field-error {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--rm-danger);
 }
 
 .dialog-actions {
