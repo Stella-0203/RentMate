@@ -228,6 +228,12 @@ class ItemPage(BaseModel):
     total: int
 
 
+class MaterialClaims(BaseModel):
+    """MAT-08: the information items one material produced. Not paged; not ExtractedClaim rows."""
+
+    items: list[ItemDTO]
+
+
 class HistoryPage(BaseModel):
     items: list[HistoryDTO]
 

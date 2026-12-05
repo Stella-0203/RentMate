@@ -69,6 +69,7 @@ _DB_TEST_MODULES = frozenset(
         "test_history_append_only.py",
         "test_information_items.py",
         "test_material_candidates.py",
+        "test_material_claims_api.py",
         "test_material_link_targets.py",
         "test_materials.py",
         "test_organize_observation_handler.py",

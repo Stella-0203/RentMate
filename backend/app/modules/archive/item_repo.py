@@ -230,6 +230,30 @@ def count_other_available_sources(db: Session, item_id: uuid.UUID, material_id: 
     return int(found or 0)
 
 
+def items_for_material(db: Session, material_id: uuid.UUID) -> list[InformationItem]:
+    """Every item this material currently supports, in the ITEM-01 order. No owner filter.
+
+    The carrier CHECK makes an assertion that carries a material id a material
+    assertion, so communication, viewing, and manual sources cannot leak in.
+    """
+    item_ids = sorted({row.item_id for row in available_material_assertions(db, material_id)})
+    if not item_ids:
+        return []
+    return list(
+        db.scalars(
+            select(InformationItem)
+            .where(InformationItem.id.in_(item_ids))
+            .order_by(
+                InformationItem.category.asc(),
+                InformationItem.group_id.asc().nulls_last(),
+                InformationItem.item_code.asc().nulls_last(),
+                InformationItem.created_at.asc(),
+                InformationItem.id.asc(),
+            )
+        )
+    )
+
+
 def add(db: Session, row: object) -> None:
     db.add(row)
     db.flush()

@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session
 from app.core.settings import Settings
 from app.modules.agent.jobs import enqueue, load_job_payload
 from app.modules.archive.files import UploadRejected, check_upload, storage_name
-from app.modules.archive.items_service import apply_material_deletion, assess_material_deletion
+from app.modules.archive.item_schemas import ItemDTO
+from app.modules.archive.items_service import (
+    apply_material_deletion,
+    assess_material_deletion,
+    material_candidate_items,
+)
 from app.modules.archive.models import Material, MaterialLink
 from app.modules.archive.parse import parse_text
 from app.modules.archive.repo import (
@@ -198,6 +203,16 @@ def impact_for(
             labels[link.target_id] = None
     impact = assess_material_deletion(db, material.id)
     return material, links, labels, (impact.will_clear, impact.will_keep, impact.will_clear_assertions)
+
+
+def material_candidates(db: Session, user: CurrentUser, material_id: uuid.UUID) -> list[ItemDTO]:
+    """MAT-08: the candidate information items this material produced (not claims).
+
+    Same owner check as the material detail and impact reads. No status filter
+    and no round filter: each item reports its own confirm status.
+    """
+    get_owned_material(db, user, material_id)
+    return material_candidate_items(db, material_id)
 
 
 def _validate_link_target(

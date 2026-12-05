@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.settings import Settings
 from app.db.session import get_db, register_storage_compensation
+from app.modules.archive.item_schemas import MaterialClaims
 from app.modules.archive.schemas import (
     ExtractAccepted,
     ExtractIn,
@@ -30,6 +31,7 @@ from app.modules.archive.service import (
     impact_for,
     latest_job,
     list_property_materials,
+    material_candidates,
     read_content,
     reextract,
     remove_link,
@@ -135,6 +137,14 @@ async def get_impact(
         affected_items=AffectedItems(will_clear=will_clear, will_keep=will_keep),
         will_clear_assertions=will_clear_assertions,
     )
+
+
+async def get_material_claims(
+    mid: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+) -> MaterialClaims:
+    return MaterialClaims(items=material_candidates(db, user, mid))
 
 
 async def delete_one(
@@ -248,6 +258,12 @@ router.add_api_route(
 router.add_api_route("/materials/{mid}", get_material, methods=["GET"])
 router.add_api_route("/materials/{mid}/content", download_content, methods=["GET"])
 router.add_api_route("/materials/{mid}/impact", get_impact, methods=["GET"], response_model=ImpactOut)
+router.add_api_route(
+    "/materials/{mid}/claims",
+    get_material_claims,
+    methods=["GET"],
+    response_model=MaterialClaims,
+)
 router.add_api_route("/materials/{mid}", delete_one, methods=["DELETE"], status_code=204)
 router.add_api_route(
     "/materials/{mid}/extract",

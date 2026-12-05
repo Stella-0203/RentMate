@@ -201,7 +201,7 @@
 | GET /materials/{mid}/content | 鉴权原文/文件下载 |
 | DELETE /materials/{mid} | 墓碑删除（提示影响由 GET /materials/{mid}/impact 预查） |
 | POST /materials/{mid}/extract | 手动重新提取（Idempotency-Key 必填）→ 202 {job_id, replayed} |
-| GET /materials/{mid}/claims | 本轮/历史提取条目 |
+| GET /materials/{mid}/claims | 该材料提取产生的候选信息项（Item，含 confirm_status，不区分轮次；2026-12-05 按契约 MAT-08 更正，原表述与 D-93 的材料候选语义不符） |
 
 ### 4.5 档案与信息项
 

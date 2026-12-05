@@ -315,7 +315,13 @@ def test_material_api_and_openapi(tmp_path: Path) -> None:
             "/api/v1/materials/{mid}/links/{target_type}/{target_id}",
         ):
             assert path in paths
-        assert "/api/v1/materials/{mid}/claims" not in paths
+        # MAT-08 lists the candidate information items of one material (not claims).
+        claims_get = paths["/api/v1/materials/{mid}/claims"]["get"]
+        claims_schema = claims_get["responses"]["200"]["content"]["application/json"]["schema"]
+        assert claims_schema["$ref"] == "#/components/schemas/MaterialClaims"
+        claims_items = spec["components"]["schemas"]["MaterialClaims"]["properties"]["items"]
+        assert claims_items["type"] == "array"
+        assert claims_items["items"]["$ref"] == "#/components/schemas/ItemDTO"
         extract_post = paths["/api/v1/materials/{mid}/extract"]["post"]
         extract_body = extract_post["requestBody"]
         assert not extract_body.get("required", False)

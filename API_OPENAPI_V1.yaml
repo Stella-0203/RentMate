@@ -208,6 +208,13 @@ components:
         latest_job: { oneOf: [{ $ref: '#/components/schemas/Job' }, { type: "null" }] }
         created_at: { type: string, format: date-time }
 
+    MaterialClaims:
+      type: object
+      description: "该材料提取产生的候选信息项（MAT-08）。不分页；没有候选时 items 为空数组"
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Item' } }
+
     Item:
       type: object
       required: [id, property_id, name, category, nature, value_type, confirm_status, has_open_difference, source_status, assertion_count, version, updated_at]
@@ -452,6 +459,16 @@ components:
               id: { type: string, format: uuid }
               content: { type: string }
               created_at: { type: string, format: date-time }
+
+    CommunicationVersion:
+      type: object
+      description: "一个不可变的沟通版本。POST /communications/{cid}/versions 的 201 返回新建的版本对象（阶段五 §3.6 appendOrEdit → 新 VersionDTO），不是完整 Communication"
+      required: [id, version_no, content, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        version_no: { type: integer, minimum: 1 }
+        content: { type: string }
+        created_at: { type: string, format: date-time }
 
     Communication:
       type: object
@@ -1200,16 +1217,19 @@ paths:
       - { name: mid, in: path, required: true, schema: { type: string, format: uuid } }
     get:
       tags: [materials]
-      summary: 本轮/历史提取候选
+      summary: 该材料提取产生的候选信息项
+      description: >-
+        返回指定材料提取产生的候选信息项（Item，不是 Claim）：该材料当前可用断言关联的全部信息项，
+        各自带 confirm_status（pending/confirmed/recheck/excluded），不区分提取轮次，不分页。
+        归属校验同材料详情：不存在或非本人材料返回 404 OVERREACH。
       responses:
         '200':
           description: OK
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  items: { type: array, items: { $ref: '#/components/schemas/Item' } }
+              schema: { $ref: '#/components/schemas/MaterialClaims' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /materials/{mid}/links:
     parameters:
@@ -1719,6 +1739,9 @@ paths:
     post:
       tags: [communications]
       summary: 修改/追加（生成新版本，触发提取）
+      description: >-
+        生成新版本并自动入队 extract_commitments。201 返回新建的版本对象（CommunicationVersion），
+        不是完整沟通记录；完整记录用 GET /communications/{cid} 获取。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
@@ -1730,7 +1753,7 @@ paths:
               properties:
                 content: { type: string, maxLength: 20000 }
       responses:
-        '201': { description: 新版本已创建, content: { application/json: { schema: { $ref: '#/components/schemas/Communication' } } } }
+        '201': { description: 新版本已创建, content: { application/json: { schema: { $ref: '#/components/schemas/CommunicationVersion' } } } }
 
   /communications/{cid}/claims:
     parameters:

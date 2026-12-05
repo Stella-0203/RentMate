@@ -52,6 +52,7 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/materials/{mid}",
         "/api/v1/materials/{mid}/content",
         "/api/v1/materials/{mid}/impact",
+        "/api/v1/materials/{mid}/claims",
         "/api/v1/materials/{mid}/extract",
         "/api/v1/materials/{mid}/links",
         "/api/v1/materials/{mid}/links/{target_type}/{target_id}",

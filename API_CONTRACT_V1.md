@@ -130,7 +130,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | API-MAT-05 | GET `/materials/{mid}/impact` | 删除影响预览 | 归属 | F19 | 阶段五 §4.4（预查） | 已有 |
 | API-MAT-06 | DELETE `/materials/{mid}` | 墓碑删除＋入队清理 | 归属 | F17/F19 | 同上 | 已有 |
 | API-MAT-07 | POST `/materials/{mid}/extract` | 手动重新提取。可选 body `{property_id: uuid}`；多房源未指定时 422，指定须为同计划 active property link | 归属 | F17 | 同上 | 已有 |
-| API-MAT-08 | GET `/materials/{mid}/claims` | 本轮/历史提取候选 | 归属 | F13 | 同上 | 已有 |
+| API-MAT-08 | GET `/materials/{mid}/claims` | 该材料提取产生的候选信息项：返回该材料关联的全部信息项（Item，不是 Claim）及当前 `confirm_status`，不区分提取轮次；`200 {items: Item[]}`，无候选时为空数组 | 归属 | F13 | 同上 | 已有 |
 | **API-MAT-09** | POST `/materials/{mid}/links` | 建立引用。目标六类型见 ENUM；目标须存在且与材料同计划，否则 `404 OVERREACH` | 归属 | F21/F23 附件 | 阶段五 §3.4 | **补充** |
 | **API-MAT-10** | DELETE `/materials/{mid}/links/{target_type}/{target_id}` | 解除引用（不改材料本体）。`target_type` 与建立引用相同 | 归属 | 接口保留，本期页面无按钮 | 需求 §3.4 | **补充** |
 
@@ -168,7 +168,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | API-COMM-01 | GET `/properties/{pid}/communications` | 沟通列表（分页 page/size） | 归属 | F22/F23 | 阶段五 §4.7 | 已有 |
 | API-COMM-02 | POST `/properties/{pid}/communications` | 新建沟通（自动入队提取） | 归属 | F22 | 同上 | 已有 |
 | API-COMM-03 | GET `/communications/{cid}` | 详情（当前版本＋历史＋附件＋条目） | 归属 | F23 | 同上 | 已有 |
-| API-COMM-04 | POST `/communications/{cid}/versions` | 修改/追加（生成新版本） | 归属 | F23 | 同上 | 已有 |
+| API-COMM-04 | POST `/communications/{cid}/versions` | 修改/追加：生成新版本并自动入队提取。`201` 返回**新版本对象** `{id, version_no, content, created_at}`（OpenAPI `CommunicationVersion`；阶段五 §3.6 `appendOrEdit → 新 VersionDTO`），不是完整 `Communication` | 归属 | F23 | 同上 | 已有 |
 | API-COMM-05 | GET `/communications/{cid}/claims` | 条目列表。默认当前版本当前轮；`disposition`/`job_id`/`include_history`/`version_id` 可选，历史轮只读 | 归属 | F23 | 同上 | 已有 |
 | API-CLAIM-01 | POST `/claims/{clid}/dispose` | 五档处置。archive 必须明确目标 Item 或新 Item 元数据；看房条目执行 `link_issue` 返回 422 | 归属 | F21/F23 | 同上 | 已有 |
 
@@ -392,7 +392,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | `observations` | `{id,content,created_at}[]` | 只增不改 |
 | `Communication.id` / `property_id` | uuid | 单个房源 |
 | `occurred_at` / `counterparty` / `channel` / `content` | 多 | `channel`：`wechat`/`phone`/`offline`/`other` |
-| `current_version` / `versions` | `{id,version_no,content,created_at}[]` | 版本不可变 |
+| `current_version` / `versions` | `{id,version_no,content,created_at}[]` | 版本不可变。`POST /communications/{cid}/versions` 的 `201` 返回同一个版本对象 |
 | `attachments` | `MaterialDTO[]` | |
 
 ### 3.10 `IssueDTO` / `VerificationDTO`

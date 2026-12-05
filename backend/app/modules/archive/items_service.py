@@ -31,6 +31,7 @@ from app.modules.archive.item_repo import (
     differences_for,
     history_for,
     item_owner,
+    items_for_material,
     list_non_excluded_items,
     lock_item,
     open_difference_ids,
@@ -446,6 +447,17 @@ def list_items(
         limit=size,
     )
     return _many(db, rows), total
+
+
+def material_candidate_items(db: Session, material_id: uuid.UUID) -> list[ItemDTO]:
+    """MAT-08 rows: every information item this material produced, whatever its confirm status.
+
+    Read-only. The caller has already checked the material's owner. There is no
+    round filter: the material path has no claim rounds (D-93), and a material
+    assertion that is no longer available (its material was deleted) drops out.
+    """
+
+    return _many(db, items_for_material(db, material_id))
 
 
 def effective_values(
