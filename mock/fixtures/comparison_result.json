@@ -11,7 +11,8 @@
   ],
   "rows": [
     {
-      "dimension": { "name": "租金", "source": "default", "sort_order": 1, "item_code": "rent_amount", "note": null },
+      "dimension": { "name": "租金", "source": "default", "sort_order": 1, "item_code": "rent_monthly", "note": null },
+      "condition_label": null,
       "cells": [
         {
           "property_id": "20000000-0000-4000-8000-000000000001",
@@ -37,6 +38,7 @@
     },
     {
       "dimension": { "name": "押金", "source": "default", "sort_order": 2, "item_code": "deposit_amount", "note": null },
+      "condition_label": null,
       "cells": [
         {
           "property_id": "20000000-0000-4000-8000-000000000001",
@@ -62,6 +64,7 @@
     },
     {
       "dimension": { "name": "物业费", "source": "custom", "sort_order": 3, "item_code": "other_fees", "note": "自定义维度" },
+      "condition_label": null,
       "cells": [
         {
           "property_id": "20000000-0000-4000-8000-000000000001",

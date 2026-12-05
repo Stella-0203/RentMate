@@ -12,7 +12,7 @@
       "operator": "lte",
       "value_number": 4500,
       "value_text": null,
-      "item_code": "rent_amount",
+      "item_code": "rent_monthly",
       "importance": 3,
       "status": "active",
       "created_at": "2026-11-20T10:02:00+08:00",

@@ -1,0 +1,67 @@
+{
+  "_scenario": "P-2 多条件/多值：同维度按 condition_label 多行；同条件多个信息项且无法唯一确定时 no_info + 明确 display，不任选。API 不返回 candidates（仅 snapshot 内部保留）。",
+  "id": "91000000-0000-4000-8000-000000000002",
+  "comparison_id": "90000000-0000-4000-8000-000000000002",
+  "created_at": "2026-12-04T09:00:00+08:00",
+  "stale": false,
+  "stale_reason": [],
+  "columns": [
+    { "property_id": "20000000-0000-4000-8000-000000000001", "property_name": "徐汇两室" },
+    { "property_id": "20000000-0000-4000-8000-000000000002", "property_name": "淮海路一室" }
+  ],
+  "rows": [
+    {
+      "dimension": { "name": "租金", "source": "default", "sort_order": 1, "item_code": "rent_monthly", "note": null },
+      "condition_label": "含物业费",
+      "cells": [
+        {
+          "property_id": "20000000-0000-4000-8000-000000000001",
+          "info_status": "confirmed",
+          "match_status": "match",
+          "value": 4500,
+          "value_display": "4500 元/月（含物业费）",
+          "source_item_id": "30000000-0000-4000-8000-000000000001",
+          "source_status": "available",
+          "evidence_count": 1
+        },
+        {
+          "property_id": "20000000-0000-4000-8000-000000000002",
+          "info_status": "no_info",
+          "match_status": "undetermined",
+          "value": null,
+          "value_display": "同一条件下存在 2 个信息项，无法确定唯一来源",
+          "source_item_id": null,
+          "source_status": "available",
+          "evidence_count": 0
+        }
+      ]
+    },
+    {
+      "dimension": { "name": "租金", "source": "default", "sort_order": 1, "item_code": "rent_monthly", "note": null },
+      "condition_label": "不含物业费",
+      "cells": [
+        {
+          "property_id": "20000000-0000-4000-8000-000000000001",
+          "info_status": "no_info",
+          "match_status": "undetermined",
+          "value": null,
+          "value_display": "—",
+          "source_item_id": null,
+          "source_status": "available",
+          "evidence_count": 0
+        },
+        {
+          "property_id": "20000000-0000-4000-8000-000000000002",
+          "info_status": "confirmed",
+          "match_status": "match",
+          "value": 4200,
+          "value_display": "4200 元/月（不含物业费）",
+          "source_item_id": "30000000-0000-4000-8000-000000000021",
+          "source_status": "available",
+          "evidence_count": 1
+        }
+      ]
+    }
+  ],
+  "open_issue_count": 0
+}

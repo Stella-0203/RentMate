@@ -616,10 +616,11 @@ components:
 
     ComparisonDimension:
       type: object
+      additionalProperties: false
       required: [name, source, sort_order]
       properties:
-        name: { type: string }
-        item_code: { type: [string, "null"] }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        item_code: { type: [string, "null"], maxLength: 64 }
         note: { type: [string, "null"] }
         source: { type: string, enum: [default, custom] }
         sort_order: { type: integer, minimum: 1 }
@@ -630,7 +631,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         plan_id: { type: string, format: uuid }
-        name: { type: string }
+        name: { type: string, maxLength: 120 }
         dimensions:
           type: array
           items: { $ref: '#/components/schemas/ComparisonDimension' }
@@ -640,6 +641,7 @@ components:
 
     ResultCell:
       type: object
+      description: "P-3: 不暴露 M04 confirm_status。P-2: 同条件多值且无法唯一确定时 info_status=no_info、match_status=undetermined，value_display 说明多候选；不任选。"
       required: [property_id, info_status, value_display, source_status, evidence_count]
       properties:
         property_id: { type: string, format: uuid }
@@ -655,7 +657,7 @@ components:
 
     Result:
       type: object
-      required: [id, comparison_id, created_at, stale, columns, rows]
+      required: [id, comparison_id, created_at, stale, stale_reason, columns, rows, open_issue_count]
       properties:
         id: { type: string, format: uuid }
         comparison_id: { type: string, format: uuid }
@@ -668,6 +670,7 @@ components:
           type: array
           items:
             type: object
+            required: [property_id, property_name]
             properties:
               property_id: { type: string, format: uuid }
               property_name: { type: string }
@@ -678,6 +681,7 @@ components:
             required: [dimension, cells]
             properties:
               dimension: { $ref: '#/components/schemas/ComparisonDimension' }
+              condition_label: { type: [string, "null"], description: "P-2: 同维度按条件多行；无条件为 null" }
               cells:
                 type: array
                 items: { $ref: '#/components/schemas/ResultCell' }
@@ -2062,16 +2066,20 @@ paths:
       summary: 方案列表
       responses:
         '200':
-          description: OK
+          description: 按 created_at DESC，不分页
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/ComparisonPlan' } }
+        '404': { $ref: '#/components/responses/NotFound' }
     post:
       tags: [comparisons]
-      summary: 创建方案
+      summary: 创建方案（服务端写入默认维度 rent_monthly/deposit_amount）
+      description: >-
+        property_ids 的请求顺序即房源顺序，也是结果矩阵的列顺序。创建时不要求两套，
+        也不按房源状态过滤。无 Idempotency-Key，重复提交会创建新方案。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
@@ -2079,14 +2087,17 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [name]
               properties:
-                name: { type: string }
+                name: { type: string, minLength: 1, maxLength: 120 }
                 property_ids:
                   type: array
                   items: { type: string, format: uuid }
       responses:
         '201': { description: 已创建, content: { application/json: { schema: { $ref: '#/components/schemas/ComparisonPlan' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
 
   /comparisons/{cid}:
     parameters:
@@ -2096,9 +2107,15 @@ paths:
       summary: 方案＋维度
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ComparisonPlan' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
     patch:
       tags: [comparisons]
       summary: 维度整体替换（含排序）
+      description: >-
+        整体替换。顺序以数组为准，服务端把 sort_order 归一为 1..n；请求里的 sort_order 必填且不小于 1，
+        但不决定顺序。source=default 时 (name,item_code) 必须等于默认维度之一；允许空数组。
+        只有维度的 name/item_code/note/source 序列实际变化才更新 comparison_plans.updated_at。
+        409 为同一方案的锁等待超时（2s）。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
@@ -2106,6 +2123,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [dimensions]
               properties:
                 dimensions:
@@ -2113,6 +2131,8 @@ paths:
                   items: { $ref: '#/components/schemas/ComparisonDimension' }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ComparisonPlan' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
 
   /comparisons/{cid}/properties:
@@ -2121,6 +2141,9 @@ paths:
     post:
       tags: [comparisons]
       summary: 加入房源
+      description: >-
+        房源须属于当前用户且与比较方案同计划；新房源追加到末尾。不按房源状态过滤
+        （已放弃/已签约可显式加入）。不更新 comparison_plans.updated_at。409 为同一方案的锁等待超时（2s）。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
@@ -2128,11 +2151,14 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [property_id]
               properties:
                 property_id: { type: string, format: uuid }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ComparisonPlan' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '422': { description: 跨计划或重复 }
 
   /comparisons/{cid}/properties/{property_id}:
@@ -2142,10 +2168,12 @@ paths:
     delete:
       tags: [comparisons]
       summary: 移除房源（补充接口 CMP-06，替代 DELETE+body）
+      description: 关联不存在或重复 DELETE 均为 404。不更新 comparison_plans.updated_at。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       responses:
-        '204': { description: 已移除 }
+        '204': { description: 已移除，无正文 }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 同一方案的锁等待超时（2s） }
 
   /comparisons/{cid}/generate:
     parameters:
@@ -2153,6 +2181,9 @@ paths:
     post:
       tags: [comparisons]
       summary: 生成比较快照（同步）
+      description: >-
+        同一 Idempotency-Key 重放同一结果（replayed=true，输入已变化也不重算）；换新 Key 生成新结果，旧结果不变。
+        独立的 REPEATABLE READ 会话：先取方案的 advisory lock，再取方案行锁，然后读取输入并写入快照；失败整体回滚。
       parameters:
         - { $ref: '#/components/parameters/CsrfToken' }
         - { $ref: '#/components/parameters/IdempotencyKey' }
@@ -2168,8 +2199,16 @@ paths:
                     required: [replayed]
                     properties:
                       replayed: { type: boolean }
-        '422': { description: 参与房源不足两套 }
-        '409': { $ref: '#/components/responses/Conflict' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: >-
+            四种来源，响应码相同，只能靠 message 区分：锁等待超时（2s）；同一 Idempotency-Key 用于其他比较方案；
+            同一 Key 的并发请求冲突；比较配置写入与生成重叠。调用方不应对所有 409 自动重试：
+            同 Key 用于其他方案须换 Key，其余三种用同一个 Key 重试即可。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422': { description: 缺少或非法 Idempotency-Key（去首尾空白后 8–128）；参与房源不足两套（仅首次生成时校验） }
 
   /comparisons/{cid}/results:
     parameters:
@@ -2179,7 +2218,7 @@ paths:
       summary: 结果列表
       responses:
         '200':
-          description: OK
+          description: 按 created_at DESC，不分页；逐条计算 stale
           content:
             application/json:
               schema:
@@ -2189,10 +2228,17 @@ paths:
                     type: array
                     items:
                       type: object
+                      required: [id, created_at, stale, stale_reason]
                       properties:
                         id: { type: string, format: uuid }
                         created_at: { type: string, format: date-time }
                         stale: { type: boolean }
+                        stale_reason:
+                          type: array
+                          items:
+                            type: string
+                            enum: [requirement_changed, item_changed, dimension_changed]
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /results/{rid}:
     parameters:
@@ -2201,7 +2247,7 @@ paths:
       tags: [comparisons]
       summary: 结果详情（含 A3 派生的 stale）
       responses:
-        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Result' } } } }
+        '200': { description: columns/rows/open_issue_count 来自生成时的快照，不因 stale 改变, content: { application/json: { schema: { $ref: '#/components/schemas/Result' } } } }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /jobs/{job_id}:

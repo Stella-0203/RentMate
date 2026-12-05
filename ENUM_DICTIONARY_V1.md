@@ -80,6 +80,8 @@
 
 初始示例（不是闭集）：`rent_amount` 租金 ｜ `deposit_amount` 押金 ｜ `payment_cycle` 付款周期 ｜ `other_fees` 其他费用 ｜ `lease_term` 租期 ｜ `handover_condition` 交付条件 ｜ `repair_liability` 维修责任 ｜ `usage_restriction` 使用限制 ｜ `early_termination` 退租条件 ｜ `deposit_refund` 押金退还 ｜ `layout` 户型 ｜ `area` 面积
 
+> **Alpha 正式目录 v1（M10-0）：** `rent_monthly`（月租金）、`payment_terms`（付款方式）、`deposit_amount`（押金）。默认比较维度为 `rent_monthly`、`deposit_amount`；`payment_terms` 为可选维度，不默认加入。上述其余 code 仍为候选/自定义，不因本表出现而自动升格为正式目录。正式目录以 `app/domain/constants.py` 为准。示例中的 `rent_amount` 是早期写法，租金的正式 code 为 `rent_monthly`。
+
 > 未知代码原样读写和展示，不拒收，不编造中文标签。前端按 `category` 分组。未知代码不得写入核对十项，也不得按名称自动配对到十项代码。
 
 ## 6. 差异
@@ -173,16 +175,23 @@
 
 | 枚举 | 码值 | 中文文案 | 说明 |
 |---|---|---|---|
-| `comparison.info_status` | `confirmed` | 已确认 | 五值保留。Alpha 不主动返回 `not_applicable` |
-| | `pending` | 待确认 | |
-| | `no_info` | 暂无信息 | |
-| | `difference` | 存在差异 | |
+| `comparison.info_status` | `confirmed` | 已确认 | 已确认且无未决差异。五值保留。Alpha 不主动返回 `not_applicable` |
+| | `pending` | 待确认 | 待确认；或 M04 待复核且无未决差异（`value_display` 为「待复核（参考值：…）」，P-3） |
+| | `no_info` | 暂无信息 | 该房源在该条件下没有非 excluded 信息项；或同条件多候选无法确定唯一值（P-2）；或自定义维度未填 `item_code` |
+| | `difference` | 存在差异 | 已确认或待复核，且存在未决差异 |
 | | `not_applicable` | 不适用 | 五值保留。本期不主动产出，不阻塞冻结 |
-| `comparison.match_status` | `match` | 符合 | 仅在存在对应需求时返回 |
-| | `mismatch` | 不符合 | |
-| | `undetermined` | 待判断 | 缺信息、冲突或运算符无法解释时不得判“不符合” |
-| `comparison.dimension.source` | `default` | 系统默认 | 阶段四存储码 |
-| | `custom` | 用户自定义 | |
+| `comparison.match_status` | `match` | 符合 | 仅对 `confirmed` 的 cell、按该维度对应的硬性需求计算（契约 §4.9.5） |
+| | `mismatch` | 不符合 | 任一对应的硬性需求不符 |
+| | `undetermined` | 待判断 | 缺信息、冲突、运算符无法解释、存在未决差异、待复核或多候选时不得判“不符合” |
+| | `null` | — | 该维度没有对应的硬性需求时不做判断（仅待确认或无信息的 cell 会出现） |
+| `comparison.stale_reason` | `requirement_changed` | 需求已变化 | 生效需求的集合变化，或任一生效需求晚于结果更新。读取时派生，不落库 |
+| | `item_changed` | 档案信息已变化 | 历史参与房源的非 excluded 信息项数量变化，或其最新更新时间晚于结果 |
+| | `dimension_changed` | 比较维度已变化 | `comparison_plans.updated_at` 晚于结果；该时间只在维度实际变化时更新 |
+| | `[]` | 未过期 | `stale=false` 时为空数组；多个原因按上述顺序全部返回 |
+| `comparison.dimension.source` | `default` | 系统默认 | 阶段四存储码。`(name,item_code)` 必须等于默认维度之一（租金 `rent_monthly`、押金 `deposit_amount`） |
+| | `custom` | 用户自定义 | `item_code` 可选 |
+
+> ResultCell 不含 M04 原始 `confirm_status`（P-3）；M04 的待复核与 M08 合同核验的重核无关。`comparison_results.stale_at/stale_reason` 两列保留但本期不写入，接口的 `stale`/`stale_reason` 均为读取时派生。
 
 ## 12. Agent 任务
 

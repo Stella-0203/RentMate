@@ -73,7 +73,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | 端点类型 | 规则 |
 |---|---|
 | 手动触发且异步受理（`/extract`、`/organize`、`/verifications`） | `Idempotency-Key` **必填**。首次 `202`，重复提交 `200`；正文都含 `replayed` |
-| 手动触发且同步完成（`/generate`） | 同样必填。首次与重复都是 `200`（阶段五规定同步返回结果），正文含 `replayed` |
+| 手动触发且同步完成（`/generate`） | 同样必填。首次与重复都是 `200`（阶段五规定同步返回结果），正文含 `replayed`；同一 Key 用于其他比较方案或并发冲突为 `409 STATE_ILLEGAL`（四种来源与重试规则见 §4.9.2） |
 | 自动触发（上传材料、沟通新版本） | 服务端 `enqueue_key` 保证；客户端无需带头 |
 | 状态处置（confirm/exclude/recheck/resolve/dispose） | 同 action 重复 → `200` 幂等；改 action 或终态后改 → `409 STATE_ILLEGAL` |
 | 核对项处置（VER-05） | 核验项已处置或任务已完成后再提交 → `409 STATE_ILLEGAL`；不按同 action 幂等 |
@@ -424,15 +424,24 @@ POST /auth/logout → 204；服务端置 revoked_at
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `ComparisonPlan.id` / `plan_id` / `name` | uuid/string | |
-| `dimensions` | `{name,item_code?,note?,source,sort_order}[]` | `source` 为 `default`/`custom`；`sort_order` 从 1 连续 |
-| `property_ids` | uuid[] | 参与房源 |
+| `dimensions` | `{name,item_code?,note?,source,sort_order}[]` | `source` 为 `default`/`custom`；`sort_order` 从 1 连续，顺序即数组顺序；`item_code`/`note` 可空但键恒在 |
+| `property_ids` | uuid[] | 参与房源，顺序即加入顺序（CMP-02 按请求顺序，CMP-05 追加末尾），也是结果矩阵的列顺序 |
 | `Result.id` / `comparison_id` | uuid | |
 | `created_at` | datetime | 快照生成时间 |
-| `stale` | bool | **A3 派生**：任一输入 `updated_at > created_at` |
-| `stale_reason` | string[] | `requirement_changed`/`item_changed`/`dimension_changed` |
-| `columns` | `{property_id,property_name}[]` | |
-| `rows` | `Row[]` | `{dimension, cells:[{property_id, info_status, match_status?, value, value_display, source_item_id?, source_status, evidence_count}]}` |
-| `open_issue_count` | int | 未处理问题数（仅参考） |
+| `stale` | bool | **A3 派生**，读取时计算、不落库；判定见 §4.9.4 |
+| `stale_reason` | string[] | `requirement_changed`/`item_changed`/`dimension_changed`，固定顺序，返回全部命中项；未过期为 `[]`，键恒在 |
+| `columns` | `{property_id,property_name}[]` | 生成时的房源快照；不随房源改名或方案后续变化 |
+| `rows` | `Row[]` | `{dimension, condition_label, cells:[{property_id, info_status, match_status, value, value_display, source_item_id, source_status, evidence_count}]}`；可空字段返回 `null`，不省略键 |
+| `open_issue_count` | int | 生成时参与房源的未处理（tracking）问题总数；仅参考，变化不触发 stale |
+| `ResultSummary`（CMP-08 列表项） | object | `{id, created_at, stale, stale_reason}`；不含 `columns/rows` |
+
+**P-2 多条件/多值：** `Row.condition_label` 可空；同一维度按条件生成多行。ResultCell 不暴露 M04 原始 `confirm_status`，信息状态仍为五值。同一维度、同一条件命中多个非 excluded 信息项且无法确定唯一值时，cell 使用 `info_status=no_info`、`match_status=undetermined`，`value_display` 明确说明多候选/歧义，不任选一个；`condition_labels` 与全部候选值仅保存在快照内部，不新增公开 API 字段。只有恰好一个非 excluded 项时才允许正常展示并参与匹配。行按条件键划分；条件键用 M07 `normalize_text` 归一（去首尾空白、连续空白折叠为一个空格、casefold，**保留词语内部空格**），「含 物业费」与「含物业费」是两个条件键。不新增 Condition 实体，不用 `group_id` 跨房源对齐。
+
+**P-1 默认维度：** CMP-02 创建方案时服务端写入 `rent_monthly`（租金）与 `deposit_amount`（押金）两项默认维度；`payment_terms` 是可选目录 code，不默认加入。
+
+**P-3 不暴露 `confirm_status`：** ResultCell 不含 M04 原始 `confirm_status`，不新增第六个 `info_status`。M04 待复核（recheck）且有未决差异 → `difference`；无未决差异 → `pending`，`value_display` 为「待复核（参考值：…）」；两种情况 `match_status` 都是 `undetermined`。M04 的待复核与 M08 合同核验的重核无关。
+
+**P-4 过期信号：** 已确认信息项的有效来源失效必须让相关结果过期；仅新增同值证据且来源状态不变则不过期。判定见 §4.9.4。
 
 ### 3.12 `JobDTO` / `PageMeta`
 | 字段 | 类型 | 说明 |
@@ -569,10 +578,84 @@ POST /auth/logout → 204；服务端置 revoked_at
 - 旧 task closed 后只读：VER-05/06/07 均 409；VER-03/04 仍可读取历史。
 - 错误：`404 OVERREACH`、`409 STATE_ILLEGAL`、`422 VALIDATION_FAILED`、`500 INTERNAL_ERROR`。
 
-### 4.9 API-CMP-09 `GET /results/{rid}`（A3）
-- 200：`ResultDTO`，其中 `stale` 与 `stale_reason[]` **读取时派生**：
-  `requirements.updated_at`、参与房源 `information_items.updated_at`、`comparison_dimensions.updated_at` 任一 `> result.created_at` 即 `stale=true`
-- 快照字段（`rows/columns/snapshot_version`）**永不因 stale 改变**
+### 4.9 比较接口 API-CMP-01～09（含 A3 stale）
+
+通用：登录用户；归属链 `user → plan → comparison → result`，不存在与不属于当前用户一律 `404 OVERREACH`。写接口（CMP-02/04/05/06/07）必须带 `X-CSRF-Token`，否则 `403 CSRF_INVALID`。校验失败为 `422 VALIDATION_FAILED`，`details:[{field,issue}]`；多余字段与类型非法由请求模型拒绝。CMP-01/CMP-08 不分页，返回全量。
+
+#### 4.9.1 API-CMP-01～06 比较方案配置
+- CMP-01 `GET /plans/{plan_id}/comparisons`：`{items: ComparisonPlan[]}`，按 `created_at DESC`。计划不存在或不属于当前用户 → `404 OVERREACH`。
+- CMP-02 `POST /plans/{plan_id}/comparisons`：Body `{name:string(1–120), property_ids?:uuid[]}`，`201 ComparisonPlan`。
+  - 服务端写入两项默认维度（P-1）：`租金/rent_monthly`、`押金/deposit_amount`，`source=default`，`sort_order` 为 1、2。
+  - `name` 去首尾空白后不能为空（`name/required`）。`property_ids` 不得重复（`property_ids/duplicate`），且必须属于该计划；不存在、跨计划或属于他人都是 `property_ids/cross_plan`。
+  - `property_ids` 是用户的显式选择：创建时不要求 ≥2 套，也不按房源状态过滤。
+  - **`property_ids` 的请求顺序就是房源顺序，也是生成结果的列顺序。**
+  - 无 `Idempotency-Key`；重复提交会创建新方案，前端需做按钮锁。
+- CMP-03 `GET /comparisons/{cid}`：`ComparisonPlan`。
+- CMP-04 `PATCH /comparisons/{cid}`：Body `{dimensions:[{name, item_code?, note?, source, sort_order}]}`，整体替换，`200 ComparisonPlan`。
+  - 顺序**以数组为准**，服务端把 `sort_order` 归一为 1..n；请求里的 `sort_order` 必填且 ≥1，但不决定顺序。
+  - `name` 去首尾空白后不能为空（`name/required`）且不得重复（`name/duplicate`）；`item_code` 最长 64。
+  - `source=default` 时 `(name,item_code)` 必须等于两项默认维度之一，否则 `source/default_mismatch`；用户新增维度用 `source=custom`，`item_code` 可选。允许空数组（0 维度）。
+  - 只有维度的 `name/item_code/note/source` 序列实际变化才写库，并更新 `comparison_plans.updated_at`（「维度已变化」的信号，见 §4.9.4）。原样重提不写、不更新时间；只有 `sort_order` 数值不同也不算变化。
+- CMP-05 `POST /comparisons/{cid}/properties`：Body `{property_id:uuid}`，`200 ComparisonPlan`。
+  - 房源不存在或不属于当前用户 → `404 OVERREACH`；属于其他计划 → `property_id/cross_plan`；已在方案中 → `property_id/duplicate`。
+  - 新房源追加到末尾。不按房源状态过滤：「已放弃/已签约默认不进入新比较」由 F09 选择列表执行（M10 P0 设计结论），服务端接受显式加入。不更新 `comparison_plans.updated_at`。
+- CMP-06 `DELETE /comparisons/{cid}/properties/{property_id}`：`204` 无正文。关联不存在（含重复 DELETE）→ `404 OVERREACH`。不更新 `comparison_plans.updated_at`。
+- 并发：CMP-04/05/06 与 CMP-07 对同一方案共用一把事务级 advisory lock（等待上限 2s），再取方案行锁；等待超时 → `409 STATE_ILLEGAL`，重试即可。
+- 不提供删除比较方案的接口；比较方案没有状态字段。
+
+#### 4.9.2 API-CMP-07 `POST /comparisons/{cid}/generate`
+- Header `Idempotency-Key` **必填**，去首尾空白后 8–128 字符；缺失或非法 → `422 VALIDATION_FAILED`（`details:[{field:"Idempotency-Key",issue:"required"|"invalid"}]`）。无 Body。
+- 首次 `200`：`ResultDTO` 加顶层 `replayed:false`。同一 Key 再次请求 `200`，`replayed:true`，返回同一结果（`id` 相同），**输入已变化也不重算**；要得到新结果必须换新 Key。
+- 幂等身份：`request_hash = sha256(用户 id, 比较方案 id)`，与 Key 一起落库。Key 的作用域是「用户 × Key」：同一 Key 只能用于同一用户的同一比较方案，用于其他比较方案 → `409 STATE_ILLEGAL`。
+- 生成条件（只在首次生成时校验，重放不校验）：方案至少 2 套房源，否则 `422`（`property_ids/min_two`）。
+- 读取范围：M02 生效需求（active）、M04 参与房源的非 excluded 信息项、M09 未处理问题数、M03 房源 id/名称/状态。M08 合同核验结果不参与比较。
+- 事务：独立的 `REPEATABLE READ` 会话；先取方案的 advisory lock，再取方案行锁，然后读取全部输入并写入 `comparison_results`。由路由统一提交，任何失败整体回滚，不留下半条结果。
+- 快照：`snapshot_version=1`，内容为 `version/requirements/dimensions/properties/rows/open_issue_count/input_state`；`input_fingerprint = sha256(canonical_json(input_state + dimensions))`。`stale_at/stale_reason` 两列本期不写。
+- 不可变：结果生成后没有修改接口；换新 Key 生成是新增一行，旧结果内容不变。
+- 错误汇总：`403 CSRF_INVALID`、`404 OVERREACH`、`409 STATE_ILLEGAL`、`422 VALIDATION_FAILED`、`500 INTERNAL_ERROR`（快照结构或上游数据不一致，事务回滚）。
+
+`409 STATE_ILLEGAL` 有四种来源。响应码相同，只能靠 `message` 区分（文案以服务端为准）：
+
+| # | 来源 | `message` | 调用方处理 |
+|---|---|---|---|
+| 1 | 锁等待超时：另一请求持有同一方案的锁超过 2s | 比较方案正在被其他请求修改，请稍后重试 | 稍后用同一个 Key 重试 |
+| 2 | 同一 Key 已用于其他比较方案 | 幂等键已用于其他比较方案 | 换新 Key；原 Key 重试不会成功 |
+| 3 | 同一 Key 的并发请求冲突：另一同 Key 请求先提交，本次事务读不到它、无法重放 | 比较结果正在生成，请使用同一幂等键重试 | 用同一个 Key 重试，得到 `replayed:true` |
+| 4 | 比较配置写入与生成重叠：等待锁期间 CMP-04 已提交 | 比较方案正在被其他请求修改，请稍后重试 | 稍后用同一个 Key 重试 |
+
+**调用方不应对所有 409 自动重试**：第 2 种必须换 Key，其余三种用同一个 Key 重试即可。本期不新增 `details.reason`。
+
+#### 4.9.3 API-CMP-08 `GET /comparisons/{cid}/results` / API-CMP-09 `GET /results/{rid}`
+- CMP-08：`{items:[{id, created_at, stale, stale_reason}]}`，按 `created_at DESC`；逐条计算 stale。
+- CMP-09：`ResultDTO`。`columns/rows/open_issue_count` 来自生成时写入的快照，**永不因 stale 改变**；读取不重新查询 M04/M07/M08。
+- 两个接口都只读，不写 `stale_at/stale_reason`。结果不存在或不属于当前用户 → `404 OVERREACH`。
+
+#### 4.9.4 stale 判定（A3，读取时派生；P-4）
+以 `result.created_at` 为基准，下表任一条件成立即 `stale=true`；`stale_reason` 按表中顺序返回全部命中的原因。
+
+| `stale_reason` | 信号来源 | 命中条件 |
+|---|---|---|
+| `requirement_changed` | M02 生效需求 | 生效需求的 id 集合与快照不一致；或任一生效需求的 `updated_at` 晚于结果生成时间 |
+| `item_changed` | M04 信息项 | 快照中任一**历史参与房源**的非 excluded 信息项数量与快照不一致；或这些信息项的最大 `updated_at` 晚于结果生成时间 |
+| `dimension_changed` | 本方案维度配置 | `comparison_plans.updated_at` 晚于结果生成时间（仅 CMP-04 实际改变维度时更新） |
+
+- 语义（P-4）：已确认信息项的有效来源被删除而失效 → 必须 stale；仅新增同值证据且 `source_status` 不变、有效值与状态不变 → 不 stale；新增证据改变了有效值、来源有效性或信息状态 → 必须 stale。差异开启/关闭由 M04 更新 `information_items.updated_at` 提供信号，M10 不做补偿。
+- 不触发 stale：房源改名或改状态、方案的参与房源增减、未处理问题数变化、维度只改 `sort_order` 数值。历史快照保留当时的列名与列集合。
+
+#### 4.9.5 单元格规则（P-2 / P-3）
+- 行：每个维度至少一行。带 `item_code` 的维度按条件分行：无条件行在前，其余按条件键升序。条件键用 M07 `normalize_text` 归一（去首尾空白、连续空白折叠为一个空格、casefold，**保留词语内部空格**），「含 物业费」与「含物业费」是两个条件键。
+- `info_status`（五值；不暴露 M04 `confirm_status`）：
+  - 已确认且无未决差异 → `confirmed`；已确认且有未决差异 → `difference`
+  - 待确认 → `pending`
+  - M04 待复核（recheck）：有未决差异 → `difference`；无未决差异 → `pending`，`value_display` 为「待复核（参考值：…）」
+  - 该房源在该条件下没有非 excluded 信息项 → `no_info`
+  - `not_applicable` 保留，本期不产出
+- 多候选（P-2）：同一维度、同一条件、同一房源下有多个非 excluded 信息项且无法确定唯一值时，只返回一个 cell：`info_status=no_info`、`match_status=undetermined`、`value=null`、`source_item_id=null`，`value_display` 为「同一条件下存在 N 个信息项，无法确定唯一来源」。全部候选值与来源只保存在快照内部，API 不返回，不任选其一。恰好一个信息项时才正常展示并参与匹配。
+- `match_status`：只对 `confirmed` 的 cell 计算，且只看该维度对应的硬性需求（`item_code` 相同的需求；没有时退回「未填 `item_code` 且维度名相同」的需求）。数值比较支持 `>= <= > < =`（含 `gte/lte/gt/lt/eq` 别名，按 4 位小数比较），文本比较支持 `=`/`contains`；单位不一致、类型不一致或运算符不支持时无法判定。任一硬性需求不符 → `mismatch`；否则任一无法判定 → `undetermined`；全部符合 → `match`。
+  - `difference`、待复核、多候选 cell 恒为 `undetermined`；待确认与无信息的 cell 在存在硬性需求时为 `undetermined`，否则为 `null`。
+- `value`：仅 `confirmed` 时为有效值（number/string/boolean），其余为 `null`。`value_display` 是展示文案；来源为 `partial_deleted`/`unavailable` 时追加「（来源不可查证）」。
+- `source_status`：`available`/`partial_deleted`/`unavailable`；`evidence_count`：来源陈述总数。
+- 自定义维度未填 `item_code` 时，该行所有 cell 为 `no_info`，`value_display` 显示维度备注，没有备注时显示「—」。
 
 ### 4.10 API-JOB-01 `GET /jobs/{job_id}`
 - 200：`JobDTO`；`status∈{failed,needs_manual}` 时前端展示失败态与“手动录入”入口
@@ -750,14 +833,17 @@ POST /auth/logout → 204；服务端置 revoked_at
     {"property_id":"20000000-0000-4000-8000-000000000001","property_name":"徐汇两室"},
     {"property_id":"20000000-0000-4000-8000-000000000002","property_name":"淮海路一室"}
   ],
-  "rows":[{"dimension":{"name":"租金","source":"default","sort_order":1},
+  "rows":[{"dimension":{"name":"租金","item_code":"rent_monthly","note":null,"source":"default","sort_order":1},
+    "condition_label":null,
     "cells":[
       {"property_id":"20000000-0000-4000-8000-000000000001","info_status":"confirmed","match_status":"match","value":4500,"value_display":"4500 元/月","source_item_id":"30000000-0000-4000-8000-000000000001","source_status":"available","evidence_count":2},
-      {"property_id":"20000000-0000-4000-8000-000000000002","info_status":"difference","match_status":"undetermined","value":null,"value_display":"—","source_item_id":"30000000-0000-4000-8000-000000000021","source_status":"available","evidence_count":2}
+      {"property_id":"20000000-0000-4000-8000-000000000002","info_status":"difference","match_status":"undetermined","value":null,"value_display":"存在待处理差异","source_item_id":"30000000-0000-4000-8000-000000000021","source_status":"available","evidence_count":2}
     ]}],
   "open_issue_count":1
 }
 ```
+
+CMP-07 的响应在此基础上多一个顶层 `replayed`（首次 `false`，重放 `true`）。
 
 ### 5.6 错误响应
 ```json

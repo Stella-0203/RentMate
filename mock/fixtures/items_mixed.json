@@ -4,7 +4,7 @@
     {
       "id": "30000000-0000-4000-8000-000000000001",
       "property_id": "20000000-0000-4000-8000-000000000001",
-      "item_code": "rent_amount",
+      "item_code": "rent_monthly",
       "name": "租金",
       "category": "租金与费用",
       "nature": "费用信息",
