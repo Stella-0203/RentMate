@@ -17,7 +17,7 @@ import { apiRequest } from "../../api/client"
 import { fetchAllPages } from "../../utils/paging"
 import { describeApiError, isConflictError, isNotFoundError } from "../../utils/errors"
 import { confirmAction } from "../../utils/confirm"
-import { formatMaterialSize, isImageMaterial } from "../../utils/materials"
+import { canOfferReextract, formatMaterialSize, isImageMaterial } from "../../utils/materials"
 import { JOB_STATUS_TEXT } from "../../types/enums"
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
@@ -164,8 +164,9 @@ async function readExtractJob(materialId: string, jobId: string): Promise<Job | 
 
 
 function canReextract(material: Material): boolean {
-  // 最新契约：仅已解析的非图片材料可重新提取；parse_failed/extraction_failed 返回 409。
-  if (material.is_deleted || isImageMaterial(material) || material.parse_status !== "parsed") {
+  // 最新契约：已解析或提取失败（extraction_failed）的非图片材料可重新提取；
+  // parse_failed（解析失败）及已删除/图片材料仍返回 409，不开放入口。
+  if (!canOfferReextract(material)) {
     return false
   }
   const state = extractStates[material.id]
@@ -442,7 +443,7 @@ onBeforeUnmount(() => {
             <el-button size="small" text type="primary" @click="openDetail(material)">查看详情</el-button>
             <el-button size="small" @click="openLink(material)">关联</el-button>
             <el-button
-              v-if="!isImageMaterial(material) && material.parse_status === 'parsed'"
+              v-if="canOfferReextract(material)"
               size="small"
               :loading="extractStates[material.id]?.active === true"
               :disabled="!canReextract(material)"

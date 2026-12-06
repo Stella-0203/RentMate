@@ -9,6 +9,9 @@
  *
  * F07：发起核对使用 JSON material_id 分支；逐项处置由 VerificationItemDrawer 提交
  * POST /verification-items/{viid}/disposition。固定十项，不扩展核对项。
+ *
+ * E5：重新核对入口以关联 Job 状态为准（仅 failed/cancelled），不把 task.status
+ * 当作 Job 状态；Job 通过 GET /jobs?target_type=verification_task&target_id={vid} 读取。
  */
 import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
@@ -24,6 +27,7 @@ import {
   VERIFICATION_TASK_STATUS_TEXT,
 } from "../../utils/verifications"
 import {
+  JOB_STATUS_TEXT,
   VERIFICATION_DISPOSITION_TEXT,
   VERIFICATION_ITEM_CODE_TEXT,
   VERIFICATION_TEXT_MATCH_TEXT,
@@ -36,6 +40,7 @@ import MaterialStatusBadge from "./MaterialStatusBadge.vue"
 import VerificationCreateDialog from "./VerificationCreateDialog.vue"
 import VerificationItemDrawer from "./VerificationItemDrawer.vue"
 import type {
+  Job,
   Material,
   UnlinkedClaim,
   VerificationCreateResult,
@@ -69,11 +74,68 @@ const createOpen = ref(false)
 const createdJobId = ref<string | null>(null)
 const rechecking = ref(false)
 
+/**
+ * E5：重新核对是否开放由关联 Job 状态决定，而不是 task.status。
+ * 契约：GET /jobs?target_type=verification_task&target_id={vid} 返回目标相关 Job；
+ * 后端仅当该任务的合同检索 Job 为 failed/cancelled 时接受 recheck，其余状态返回 409。
+ */
+const taskJobs = ref<Job[]>([])
+const taskJobsLoading = ref(false)
+const taskJobsError = ref<string | null>(null)
+
 let tasksSeq = 0
 let taskSeq = 0
 let materialSeq = 0
+let taskJobsSeq = 0
 
 const taskItemCount = computed(() => task.value?.items.length ?? 0)
+
+/**
+ * 合同 Job：后端契约要求每个核对任务至多且恰好一个。
+ * 仅筛选 extract_contract_items，其他类型 Job 不参与数量判断。
+ */
+const contractJobs = computed(() =>
+  taskJobs.value.filter((job) => job.task_type === "extract_contract_items"),
+)
+
+/**
+ * 只有数量恰好为 1 的合同 Job 才进入状态判断。
+ * 0 条（无 Job）与多条（内部异常）均 fail-closed，不能取最新一条。
+ */
+const contractJob = computed<Job | null>(() =>
+  contractJobs.value.length === 1 ? (contractJobs.value[0] ?? null) : null,
+)
+
+const canRecheck = computed(
+  () =>
+    task.value !== null &&
+    task.value.status === "processing" &&
+    !taskJobsLoading.value &&
+    contractJobs.value.length === 1 &&
+    contractJob.value !== null &&
+    (contractJob.value.status === "failed" || contractJob.value.status === "cancelled"),
+)
+
+const recheckHint = computed(() => {
+  if (taskJobsLoading.value) {
+    return "正在读取检索任务状态…"
+  }
+  if (taskJobsError.value !== null) {
+    return "暂时无法读取检索任务状态，重新核对入口未开放。"
+  }
+  const jobs = contractJobs.value
+  if (jobs.length === 0) {
+    return "尚未读取到检索任务，重新核对入口未开放。"
+  }
+  if (jobs.length > 1) {
+    return "检索任务状态异常（存在多个合同任务），重新核对入口未开放。"
+  }
+  const job = contractJob.value
+  if (job === null) {
+    return "尚未读取到检索任务，重新核对入口未开放。"
+  }
+  return `检索任务状态：${JOB_STATUS_TEXT[job.status]}；仅失败或取消时可重新核对。`
+})
 
 function shortId(id: string): string {
   return id.slice(0, 8)
@@ -128,6 +190,39 @@ async function loadMaterial(materialId: string): Promise<void> {
   }
 }
 
+async function loadTaskJobs(verificationId: string): Promise<void> {
+  taskJobsSeq += 1
+  const seq = taskJobsSeq
+  taskJobs.value = []
+  taskJobsError.value = null
+  taskJobsLoading.value = true
+  try {
+    const response = await apiRequest<{ items: Job[] }>({
+      path: "/jobs",
+      query: { target_type: "verification_task", target_id: verificationId },
+    })
+    if (seq !== taskJobsSeq) {
+      return
+    }
+    if (response.body === null) {
+      taskJobsError.value = "检索任务状态响应为空，请刷新后重试"
+      return
+    }
+    taskJobs.value = response.body.items
+  } catch (err) {
+    if (seq !== taskJobsSeq) {
+      return
+    }
+    taskJobsError.value = isNotFoundError(err)
+      ? "检索任务状态不可访问"
+      : describeApiError(err)
+  } finally {
+    if (seq === taskJobsSeq) {
+      taskJobsLoading.value = false
+    }
+  }
+}
+
 async function selectTask(id: string): Promise<void> {
   selectedId.value = id
   syncQuery(id)
@@ -137,6 +232,10 @@ async function selectTask(id: string): Promise<void> {
   taskError.value = null
   taskLoading.value = true
   itemId.value = null
+  taskJobsSeq += 1
+  taskJobs.value = []
+  taskJobsError.value = null
+  taskJobsLoading.value = false
   try {
     const response = await apiRequest<VerificationTask>({ path: `/verifications/${id}` })
     if (seq !== taskSeq) {
@@ -148,6 +247,9 @@ async function selectTask(id: string): Promise<void> {
     }
     task.value = response.body
     void loadMaterial(response.body.material_id)
+    if (response.body.status === "processing") {
+      void loadTaskJobs(response.body.id)
+    }
   } catch (err) {
     if (seq !== taskSeq) {
       return
@@ -200,6 +302,9 @@ async function loadTasks(silent = false): Promise<void> {
         : tasks.value[0].id)
     if (target !== selectedId.value || task.value === null) {
       await selectTask(target)
+    } else if (task.value.status === "processing") {
+      // 刷新列表时同步刷新关联 Job 状态，避免按钮停留在旧判断。
+      void loadTaskJobs(target)
     }
   } catch (err) {
     if (seq === tasksSeq) {
@@ -233,7 +338,7 @@ async function onVerificationCreated(verificationId: string, jobId: string): Pro
 
 async function recheckTask(): Promise<void> {
   const current = task.value
-  if (current === null || rechecking.value) {
+  if (current === null || rechecking.value || !canRecheck.value) {
     return
   }
   const confirmed = await confirmAction({
@@ -263,6 +368,8 @@ async function recheckTask(): Promise<void> {
   } catch (err) {
     if (isConflictError(err)) {
       ElMessage.warning(describeApiError(err))
+      // 409 说明本地 Job/task 状态已过期：立即重读任务与 Job，收回过期入口。
+      await selectTask(current.id)
     } else if (isNotFoundError(err)) {
       ElMessage.error("核对任务不存在或不可访问")
     } else {
@@ -296,6 +403,7 @@ watch(
     tasksSeq += 1
     taskSeq += 1
     materialSeq += 1
+    taskJobsSeq += 1
     tasks.value = []
     selectedId.value = null
     task.value = null
@@ -307,6 +415,9 @@ watch(
     materialDrawer.value = null
     createOpen.value = false
     createdJobId.value = null
+    taskJobs.value = []
+    taskJobsError.value = null
+    taskJobsLoading.value = false
     void loadTasks()
   },
   { immediate: true },
@@ -329,6 +440,7 @@ onBeforeUnmount(() => {
   tasksSeq += 1
   taskSeq += 1
   materialSeq += 1
+  taskJobsSeq += 1
 })
 </script>
 
@@ -414,9 +526,10 @@ onBeforeUnmount(() => {
                   任务 {{ shortId(task.id) }} · 共 {{ taskItemCount }} 项
                 </p>
                 <div v-if="task.status === 'processing'" class="detail-actions">
-                  <el-button size="small" :loading="rechecking" @click="recheckTask">
+                  <el-button v-if="canRecheck" size="small" :loading="rechecking" @click="recheckTask">
                     重新核对
                   </el-button>
+                  <p v-else class="detail-note">{{ recheckHint }}</p>
                 </div>
                 <p v-if="task.closed_reason === 'user_recheck'" class="detail-note">
                   该任务已被用户重核替代；新任务已另行创建。

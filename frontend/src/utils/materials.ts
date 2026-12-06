@@ -45,13 +45,19 @@ export function materialStatusTone(
   return "warning"
 }
 
-/** 仅已解析、非图片、未删除材料提供重新提取入口（与后端 extract 状态校验一致） */
+/**
+ * 可重新提取的材料：已解析（重新提取）或提取失败（修复后重试），且非图片、未删除。
+ * 与后端 extract 状态校验一致；parse_failed（解析失败）不在其列。
+ */
 export function canOfferReextract(
   material: Pick<Material, "mime_type" | "is_deleted" | "parse_status"> & {
     material_type?: MaterialType
   },
 ): boolean {
-  return !material.is_deleted && !isImageMaterial(material) && material.parse_status === "parsed"
+  if (material.is_deleted || isImageMaterial(material)) {
+    return false
+  }
+  return material.parse_status === "parsed" || material.parse_status === "extraction_failed"
 }
 
 /** 图片/已删除材料不轮询 Job；其余仅在 queued/running 时轮询 */

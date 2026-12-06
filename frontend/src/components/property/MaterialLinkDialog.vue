@@ -4,6 +4,8 @@
  *
  * 当前引用：GET /materials/{mid}/impact（契约唯一暴露 links 的接口；无独立 GET links）。
  * 建立引用：POST /materials/{mid}/links（property 已由上传自动关联，不在本弹窗重复调用）。
+ *   公开关联目标不含 verification_task：该类型仅由 M08 内部 trusted link 建立，
+ *   公开 link API 对该类型 fail-closed（404）；已有 trusted link 只展示、不提供公开解除入口。
  * 解除引用：DELETE /materials/{mid}/links/{target_type}/{target_id}（MAT-10）。
  *   - 解除只断开引用，不删除材料、不删除目标对象；与墓碑删除严格区分；
  *   - 房源引用由上传自动建立，解除后该材料不再出现在本房源材料列表，需谨慎确认。
@@ -26,7 +28,6 @@ import type {
   MaterialImpact,
   MaterialLink,
   MaterialLinkTargetType,
-  VerificationTaskSummary,
   Viewing,
 } from "../../types/api"
 
@@ -46,10 +47,14 @@ interface LinkTargetOption {
   description: string
 }
 
+/**
+ * 公开材料关联可选目标：不含 property（上传自动关联）与 verification_task
+ * （仅 M08 trusted link 内部建立，公开 API fail-closed）。
+ */
 const TARGET_TYPE_OPTIONS = (
   Object.entries(MATERIAL_LINK_TARGET_TYPE_TEXT) as [MaterialLinkTargetType, string][]
 )
-  .filter(([value]) => value !== "property")
+  .filter(([value]) => value !== "property" && value !== "verification_task")
   .map(([value, label]) => ({ value, label }))
 
 const impact = ref<MaterialImpact | null>(null)
@@ -112,6 +117,14 @@ function linkKey(link: MaterialLink): string {
   return `${link.target_type}:${link.target_id}`
 }
 
+/**
+ * verification_task 引用由 M08 内部 trusted link 建立，公开用户没有解除权限；
+ * 仅展示关联，不渲染公开解除入口。
+ */
+function isTrustedLink(link: MaterialLink): boolean {
+  return link.target_type === "verification_task"
+}
+
 function unlinkImpactText(link: MaterialLink): string {
   const target = MATERIAL_LINK_TARGET_TYPE_TEXT[link.target_type]
   if (link.target_type === "property") {
@@ -133,6 +146,7 @@ async function unlinkLink(link: MaterialLink): Promise<void> {
   if (
     material === null ||
     material.is_deleted ||
+    isTrustedLink(link) ||
     unlinkingKey.value !== null ||
     adding.value
   ) {
@@ -271,17 +285,8 @@ async function fetchTargetOptions(type: MaterialLinkTargetType): Promise<LinkTar
   }
 
   if (type === "verification_task") {
-    const response = await apiRequest<{ items: VerificationTaskSummary[] }>({
-      path: `/properties/${props.pid}/verifications`,
-    })
-    if (response.body === null) {
-      throw new Error("核对任务列表响应为空，请重试")
-    }
-    return response.body.items.map((task) => ({
-      id: task.id,
-      label: `核对任务 #${task.id.slice(0, 8)}`,
-      description: `状态：${task.status}`,
-    }))
+    // 公开关联不开放该类型；仅在类型被外部注入时安全返回空列表。
+    return []
   }
 
   const response = await apiRequest<{ items: Issue[] }>({
@@ -449,7 +454,13 @@ watch(
               <StatusBadge :text="MATERIAL_LINK_TARGET_TYPE_TEXT[link.target_type]" />
               <span class="link-label">{{ linkLabel(link) }}</span>
               <StatusBadge v-if="link.target_type === 'property'" text="上传自动关联" tone="brand" />
+              <StatusBadge
+                v-if="isTrustedLink(link)"
+                text="核对任务自动关联"
+                tone="brand"
+              />
               <el-button
+                v-if="!isTrustedLink(link)"
                 size="small"
                 text
                 type="danger"
@@ -468,7 +479,7 @@ watch(
       <section v-if="!isDeleted" class="link-section" aria-label="建立关联">
         <h4 class="section-title">建立关联</h4>
         <p class="section-desc">
-          房源关联由上传自动建立，无需重复提交；可显式关联到沟通、看房、核对任务或问题。
+          房源关联由上传自动建立，无需重复提交；可显式关联到沟通、看房或问题。
         </p>
         <div class="form-row">
           <label class="form-label" for="material-link-type">目标类型</label>

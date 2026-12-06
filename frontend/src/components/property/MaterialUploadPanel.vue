@@ -4,6 +4,7 @@
  *
  * 契约：POST /properties/{pid}/materials
  *   - multipart `file` 或 JSON `content_text`（≤ 20000 字）；
+ *   - 粘贴文本可选 original_filename（≤ 200 字符，仅展示名；留空由后端回落 paste.txt）；
  *   - 202 返回 { material, job }；上传成功只表示已受理/已入队，
  *     不表示 Agent 已完成解析或提取；
  *   - 上传成功后由服务端自动建立 property 关联，前端不再调用 MAT-09 重复关联。
@@ -12,11 +13,13 @@ import { ref } from "vue"
 import { apiRequest } from "../../api/client"
 import { describeApiError, isHttpStatus } from "../../utils/errors"
 import {
+  MAX_PASTED_FILENAME_LENGTH,
   MAX_PASTED_TEXT_LENGTH,
   MAX_UPLOAD_BYTES,
   buildMaterialFileFormData,
   buildPastedMaterialBody,
   validateMaterialFile,
+  validatePastedMaterialFilename,
   validatePastedMaterialText,
 } from "../../utils/upload"
 import { formatMaterialSize } from "../../utils/materials"
@@ -37,6 +40,7 @@ const dragging = ref(false)
 const text = ref("")
 const textFilename = ref("")
 const textError = ref<string | null>(null)
+const textFilenameError = ref<string | null>(null)
 
 const uploading = ref(false)
 const uploadError = ref<string | null>(null)
@@ -120,6 +124,7 @@ function resetTextState(): void {
   text.value = ""
   textFilename.value = ""
   textError.value = null
+  textFilenameError.value = null
   uploadError.value = null
 }
 
@@ -163,7 +168,13 @@ async function uploadText(): Promise<void> {
     textError.value = problem
     return
   }
+  const filenameProblem = validatePastedMaterialFilename(textFilename.value)
+  if (filenameProblem !== null) {
+    textFilenameError.value = filenameProblem
+    return
+  }
   textError.value = null
+  textFilenameError.value = null
   uploading.value = true
   uploadError.value = null
   try {
@@ -258,8 +269,13 @@ async function uploadText(): Promise<void> {
       <el-input
         v-model="textFilename"
         class="filename-input"
-        placeholder="可选：文本材料名称，例如 中介聊天记录.txt"
+        :maxlength="MAX_PASTED_FILENAME_LENGTH"
+        show-word-limit
+        aria-label="材料名称（可选）"
+        placeholder="可选：材料名称；留空则为 paste.txt"
+        @input="textFilenameError = null"
       />
+      <p v-if="textFilenameError !== null" class="field-error">{{ textFilenameError }}</p>
       <div class="upload-actions">
         <el-button
           type="primary"

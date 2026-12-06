@@ -3003,11 +3003,17 @@ const mockRoutes: MockRoute[] = [
             { field: "original_filename", issue: "type" },
           ])
         }
+        if (typeof rawFilename === "string" && rawFilename.trim().length > 200) {
+          throw mockError(422, "VALIDATION_FAILED", "材料信息校验失败", [
+            { field: "original_filename", issue: "max_length" },
+          ])
+        }
         contentText = rawContent
+        // 契约：原文件名为可选展示名，未提供时后端回落到 paste.txt。
         filename =
           typeof rawFilename === "string" && rawFilename.trim() !== ""
             ? rawFilename.trim()
-            : "粘贴文本.txt"
+            : "paste.txt"
         mimeType = "text/plain"
         byteSize = new Blob([rawContent]).size
       }
@@ -3112,6 +3118,10 @@ const mockRoutes: MockRoute[] = [
       if (issues.length > 0 || targetType === null || typeof rawTargetId !== "string") {
         throw mockError(422, "VALIDATION_FAILED", "材料引用参数校验失败", issues)
       }
+      // 公开 link API 对 verification_task fail-closed（404）；该类型仅 M08 trusted link 内部建立。
+      if (targetType === "verification_task") {
+        throw mockError(404, "OVERREACH", "资源不存在")
+      }
       const targetPlan = targetPlanId(targetType, rawTargetId)
       if (targetPlan === null || targetPlan !== material.plan_id) {
         throw mockError(404, "OVERREACH", "资源不存在")
@@ -3149,6 +3159,10 @@ const mockRoutes: MockRoute[] = [
         throw mockError(422, "VALIDATION_FAILED", "材料引用参数校验失败", [
           { field: "target_type", issue: "invalid" },
         ])
+      }
+      // 公开 DELETE 同样拒绝解除 verification_task trusted link（fail-closed）。
+      if (targetType === "verification_task") {
+        throw notFound()
       }
       if (!removeMockMaterialLink(material.id, targetType, params.target_id)) {
         throw notFound()
@@ -3245,8 +3259,8 @@ const mockRoutes: MockRoute[] = [
       if (material.is_deleted) {
         throw mockError(409, "STATE_ILLEGAL", "已删除材料不能重新提取")
       }
-      if (material.parse_status !== "parsed") {
-        throw mockError(409, "STATE_ILLEGAL", "材料尚未解析成功")
+      if (material.parse_status !== "parsed" && material.parse_status !== "extraction_failed") {
+        throw mockError(409, "STATE_ILLEGAL", "材料尚未解析成功，或状态不允许重新提取")
       }
       const idempotencyKey =
         headers["Idempotency-Key"] ?? headers["idempotency-key"] ?? ""
@@ -4233,8 +4247,26 @@ const mockRoutes: MockRoute[] = [
       if (task === undefined) {
         throw notFound()
       }
+      if (task.status === "completed") {
+        throw mockError(409, "STATE_ILLEGAL", "核验任务已完成")
+      }
       if (task.status === "closed") {
         throw mockError(409, "STATE_ILLEGAL", "核验任务已关闭")
+      }
+      // 契约：仅当关联的合同检索 Job 为 failed/cancelled 时才允许用户重核。
+      const contractJob = mockJobs
+        .all()
+        .find(
+          (job) =>
+            job.task_type === "extract_contract_items" &&
+            job.target_type === "verification_task" &&
+            job.target_id === task.id,
+        )
+      if (contractJob === undefined) {
+        throw mockError(409, "STATE_ILLEGAL", "核验任务尚无可重核的终态任务")
+      }
+      if (contractJob.status !== "failed" && contractJob.status !== "cancelled") {
+        throw mockError(409, "STATE_ILLEGAL", "核验任务尚未进入可重核终态")
       }
       const now = nowIso()
       const newTask: VerificationTask = {
@@ -4266,11 +4298,28 @@ const mockRoutes: MockRoute[] = [
         closed_reason: "user_recheck",
       })
       mockVerificationTasks.add(newTask)
+      const jobId = crypto.randomUUID()
+      mockJobs.add({
+        id: jobId,
+        task_type: "extract_contract_items",
+        status: "queued",
+        attempt: 1,
+        max_attempts: 3,
+        target_type: "verification_task",
+        target_id: newTask.id,
+        error_code: null,
+        error_message: null,
+        result_summary: null,
+        replayed: false,
+        queued_at: now,
+        started_at: null,
+        finished_at: null,
+      })
       return {
         status: 202,
         body: {
           verification_id: newTask.id,
-          job_id: crypto.randomUUID(),
+          job_id: jobId,
           replayed: false,
         },
       }

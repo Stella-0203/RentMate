@@ -13,6 +13,9 @@ export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 /** 契约：粘贴文本 maxLength 20000（OpenAPI MAT-02） */
 export const MAX_PASTED_TEXT_LENGTH = 20000
 
+/** 契约：粘贴文本展示名（original_filename）最长 200 字符；仅展示，不参与存储键 */
+export const MAX_PASTED_FILENAME_LENGTH = 200
+
 /** 返回可展示错误；合法返回 null */
 export function validateMaterialFile(file: File): string | null {
   if (file.size <= 0) {
@@ -38,6 +41,14 @@ export function validatePastedMaterialText(text: string): string | null {
   }
   if (text.length > MAX_PASTED_TEXT_LENGTH) {
     return "文本不能超过 20000 个字符"
+  }
+  return null
+}
+
+/** 返回可展示错误；合法返回 null。空值合法（后端回落 paste.txt）。 */
+export function validatePastedMaterialFilename(filename: string): string | null {
+  if (filename.trim().length > MAX_PASTED_FILENAME_LENGTH) {
+    return `材料名称不能超过 ${MAX_PASTED_FILENAME_LENGTH} 个字符`
   }
   return null
 }
