@@ -1,0 +1,25 @@
+{
+  "_scenario": "F13 待确认候选的原始来源摘录（仅 text/number；无 Boolean）",
+  "assertions": [
+    {
+      "id": "32000000-0000-4000-8000-000000000001",
+      "item_id": "30000000-0000-4000-8000-000000000002",
+      "source_type": "material",
+      "carrier_id": "40000000-0000-4000-8000-000000000001",
+      "excerpt": "押二付一，押金 4500 元",
+      "locator": { "page": 1, "char_start": 0, "char_end": 14 },
+      "source_status": "available",
+      "is_baseline": false
+    },
+    {
+      "id": "32000000-0000-4000-8000-000000000002",
+      "item_id": "30000000-0000-4000-8000-000000000007",
+      "source_type": "material",
+      "carrier_id": "40000000-0000-4000-8000-000000000001",
+      "excerpt": "周末可正常使用",
+      "locator": { "page": 1, "char_start": 20, "char_end": 27 },
+      "source_status": "available",
+      "is_baseline": false
+    }
+  ]
+}

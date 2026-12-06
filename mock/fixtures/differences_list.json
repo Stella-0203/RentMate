@@ -1,0 +1,39 @@
+{
+  "_scenario": "F14 租金差异：已确认 4500 元/月，沟通来源提出 4200。_candidate_value 仅供 Mock adopt 使用，客户端会剥离下划线元数据，不进入 API 响应。",
+  "items": [
+    {
+      "id": "d1000000-0000-4000-8000-000000000001",
+      "item_id": "30000000-0000-4000-8000-000000000001",
+      "status": "open",
+      "resolution_type": null,
+      "resolution_note": null,
+      "assertions": [
+        {
+          "id": "d2000000-0000-4000-8000-000000000001",
+          "item_id": "30000000-0000-4000-8000-000000000001",
+          "source_type": "material",
+          "carrier_id": "40000000-0000-4000-8000-000000000001",
+          "role": "baseline",
+          "excerpt": "租金 4500 元/月",
+          "locator": { "page": 1, "char_start": 120, "char_end": 136 },
+          "source_status": "available",
+          "is_baseline": true
+        },
+        {
+          "id": "d2000000-0000-4000-8000-000000000002",
+          "item_id": "30000000-0000-4000-8000-000000000001",
+          "source_type": "communication",
+          "carrier_id": "81000000-0000-4000-8000-000000000002",
+          "role": "challenger",
+          "excerpt": "中介说可以谈到 4200",
+          "locator": { "char_start": 15, "char_end": 31 },
+          "source_status": "available",
+          "is_baseline": false
+        }
+      ],
+      "opened_at": "2026-11-26T10:20:00+08:00",
+      "resolved_at": null,
+      "_candidate_value": { "value_number": 4200, "value_unit": "元/月" }
+    }
+  ]
+}
