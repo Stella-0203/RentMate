@@ -49,7 +49,7 @@ modules/communication/
 
 ## 7. 关键流程与状态
 
-- **新建**：`occurred_at` + `content` 必填 → 建记录 → 建 v1（`version_no=1`）→ 附件逐个 `link` → 入队 `extract_commitments`（`enqueue_key` 含 record id）→ 201。
+- **新建**：`occurred_at` + `content` 必填 → 建记录 → 建 v1（`version_no=1`）→ 附件逐个 `link` → 入队 `extract_commitments`（`enqueue_key` 含 version id）→ 201。
 - **修改/追加**：插入新版本（不 UPDATE 旧行）→ 入队新提取 → **旧任务不回收**（其候选指向旧版本，符合 INV-06）。
 - **状态**：记录本身无状态机；版本无状态；条目状态在 M07。
 
@@ -59,14 +59,14 @@ modules/communication/
 |---|---|
 | 记录不属于当前用户 | 404 |
 | `content` 为空/超长 | 422 |
-| 附件材料跨计划 | 422（由 M04 校验后返回） |
+| 附件材料跨计划 | M06 端点 422；M04 API 按 API-MAT-09 返回 404 OVERREACH |
 | 重复提交同一次修改 | 允许（产生新版本）；前端应防重复点击 |
 | 记录不存在 | 404 |
 
 ## 9. 与其他模块协作
 
-1. **附件**：只调用 `MaterialLinkService.link(material_id, 'communication_record', cid)`，不直接写 `material_links`。
-2. **入队**：`JobService.enqueue('extract_commitments', 'communication_record', cid, key, payload)`。
+1. **附件**：只调用 `MaterialLinkService.link(material_id, 'communication', cid)`，不直接写 `material_links`。
+2. **入队**：`JobService.enqueue('extract_commitments', 'communication_version', version_id, key, payload)`。
 3. **M07 读版本**：通过 `CommunicationQuery.getVersion(id)` 提供只读 DTO；**禁止** M07 直接查 `communication_versions`。
 4. **待复核联动（D-104）**：新版本导致断言变化时，由 M04 在写断言时触发待复核，本模块不感知。
 

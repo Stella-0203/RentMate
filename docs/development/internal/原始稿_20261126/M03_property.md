@@ -29,11 +29,11 @@
 | PROP-02 | `POST /plans/{plan_id}/properties` | 轻量创建：仅名称必填 |
 | PROP-03 | `GET /properties/{pid}` | 详情 |
 | PROP-04 | `PATCH /properties/{pid}` | **含四态**；非法枚举 422 |
-| PROP-05 | `GET /properties/{pid}/overview` | 四分区计数＋徽标汇总，**聚合调用 M04/M09** |
+| PROP-05 | `GET /properties/{pid}/overview` | 四分区计数＋徽标汇总（M04）；`open_issue_count` 属 PropertyDTO，不在本聚合 DTO |
 
 ## 5. 依赖与被依赖
 
-- **依赖**：M02（计划归属）、M01（用户归属）；PROP-05 调 M04 的 `ItemQuery` 与 M09 的 `IssueQuery`。
+- **依赖**：M02（计划归属）、M01（用户归属）；PROP-05 调 M04 的 `ItemQuery`；PropertyDTO 派生计数调 M09 的 `IssueQuery`（`open_issue_count`）。
 - **被依赖**：M04、M05、M06、M08、M09、M10（均以 property 为归属锚点）。
 
 ## 6. 代码结构与分层（A1：简单模块）
@@ -51,7 +51,8 @@ modules/property/
 - **创建**：名称必填 → `plan_id` 由路径决定 → 默认 `to_learn`。
 - **四态**：`to_learn｜considering｜abandoned｜signed`，**唯一变更入口是 PROP-04**；系统任何自动流程不得修改。
 - **默认排除**：`abandoned`/`signed` 默认不进入**新**比较（由 M10 读取时判断），历史结果不受影响。
-- **PROP-05 聚合**：并发读 M04 分区计数 + M09 未处理问题数；任一模块异常时降级返回已得部分并标 `partial=true`（待契约确认，见 §8）。
+- **PropertyDTO 派生计数**：列表/详情/创建/更新读取 M04 材料与待确认计数，以及 M09 仅 `tracking` 的未处理问题数；`open_issue_count` 不在 PropertyOverviewDTO 中。
+- **PROP-05 聚合**：并发读 M04 分区计数；任一模块异常时降级返回已得部分并标 `partial=true`（待契约确认，见 §8）。
 
 ## 8. 主要异常
 

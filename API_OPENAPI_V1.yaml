@@ -187,9 +187,9 @@ components:
           type: object
           required: [difference, recheck, source_unavailable]
           properties:
-            difference: { type: integer }
-            recheck: { type: integer }
-            source_unavailable: { type: integer }
+            difference: { type: integer, description: 有 open difference 且非 excluded 的 item 数 }
+            recheck: { type: integer, description: recheck item 数 }
+            source_unavailable: { type: integer, description: deleted source assertion 行数（当前冻结单位，非 distinct item） }
 
     Material:
       type: object
@@ -717,8 +717,8 @@ components:
         target_id: { type: string, format: uuid }
         attempt: { type: integer }
         max_attempts: { type: integer }
-        error_code: { type: [string, "null"] }
-        error_message: { type: [string, "null"] }
+        error_code: { type: [string, "null"], description: "失败时；成功后清空上一次重试遗留值" }
+        error_message: { type: [string, "null"], description: "失败时；成功后为 null" }
         result_summary: {}
         replayed: { type: boolean }
         queued_at: { type: string, format: date-time }
@@ -770,6 +770,7 @@ components:
 
     AdminJobPage:
       type: object
+      description: COUNT 与 page 是独立读；并发写时 total 与 len(items) 可以不一致。
       required: [items, page, size, total]
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/AdminJobSummary' } }
@@ -1094,7 +1095,7 @@ paths:
               required: [content_text]
               properties:
                 content_text: { type: string, maxLength: 20000 }
-                original_filename: { type: string }
+                original_filename: { type: string, maxLength: 200 }
       responses:
         '202':
           description: 已受理
@@ -1175,7 +1176,7 @@ paths:
     post:
       tags: [materials]
       summary: 手动重新提取
-      description: 仅对已解析的非图片材料有效；图片（parse_status=stored）返回 409 STATE_ILLEGAL，不创建 AgentJob。多房源材料可选 property_id 明确本次提取房源。
+      description: 适用于 parse_status=parsed 或 extraction_failed（后者保留 parsed_text，成功后恢复 parsed）；图片/stored/pending/parse_failed 返回 409 STATE_ILLEGAL。同一材料已有 queued/running extract_material Job 时返回 409。多房源材料可选 property_id 明确本次提取房源；同一 Idempotency-Key 仅对同一 material+property 重放，跨目标返回 422 VALIDATION_FAILED。
       parameters:
         - { $ref: '#/components/parameters/CsrfToken' }
         - { $ref: '#/components/parameters/IdempotencyKey' }
@@ -1237,6 +1238,7 @@ paths:
     post:
       tags: [materials]
       summary: 建立材料引用。目标须存在且与材料属于同一计划，否则 404 OVERREACH
+      description: verification_task 仅由 M08 trusted link 内部创建/管理，公开 API 不接受该目标（404 OVERREACH）。
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
@@ -1246,7 +1248,7 @@ paths:
               type: object
               required: [target_type, target_id]
               properties:
-                target_type: { type: string, enum: [property, communication, viewing_record, viewing_observation, verification_task, issue] }
+                target_type: { type: string, enum: [property, communication, viewing_record, viewing_observation, issue] }
                 target_id: { type: string, format: uuid }
       responses:
         '201': { description: 已建立 }
@@ -1255,7 +1257,7 @@ paths:
   /materials/{mid}/links/{target_type}/{target_id}:
     parameters:
       - { name: mid, in: path, required: true, schema: { type: string, format: uuid } }
-      - { name: target_type, in: path, required: true, schema: { type: string, enum: [property, communication, viewing_record, viewing_observation, verification_task, issue] } }
+      - { name: target_type, in: path, required: true, schema: { type: string, enum: [property, communication, viewing_record, viewing_observation, issue] } }
       - { name: target_id, in: path, required: true, schema: { type: string, format: uuid } }
     delete:
       tags: [materials]
@@ -1641,6 +1643,7 @@ paths:
     post:
       tags: [viewings]
       summary: 触发观察整理（手动）
+      description: Idempotency-Key 作用域为 viewing；同一 Key 同 viewing 返回 replayed=true，跨 viewing 返回 422 VALIDATION_FAILED（Idempotency-Key/mismatch）。
       parameters:
         - { $ref: '#/components/parameters/CsrfToken' }
         - { $ref: '#/components/parameters/IdempotencyKey' }

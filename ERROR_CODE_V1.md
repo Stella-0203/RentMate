@@ -41,7 +41,7 @@
 | `AUTH_REQUIRED` | 401 | 无会话 Cookie 或会话不存在 | 跳登录页，丢弃当前路由状态 | 阶段五 §4.1 |
 | `AUTH_EXPIRED` | 401 | 会话过期或被撤销（`revoked_at`/`session_version` 不匹配） | 提示“登录已失效”，跳登录页 | 阶段五 §4.1、A2 |
 | `REGISTRATION_DISABLED` | 403 | `ALLOW_REGISTER=false` 时调用注册 | 隐藏/禁用注册入口并提示 | D-105 |
-| `CSRF_INVALID` | 403 | `X-CSRF-Token` 缺失或与 Cookie 不匹配 | 刷新页面重新获取 CSRF，重试一次 | 阶段二 §9.4 |
+| `CSRF_INVALID` | 403 | `X-CSRF-Token` 缺失或与 Cookie 不匹配，或 `Origin`/`Referer` 缺失、格式非法、不在白名单、两者不一致 | 刷新页面重新获取 CSRF；检查 `ALLOWED_ORIGINS` 与访问来源，重试一次 | 阶段二 §9.4 |
 | `OVERREACH` | 404 | 资源存在但不属于当前用户（归属链校验失败） | **提示“不存在”**，不暴露越权事实（防枚举） | 阶段二 §9.4 |
 | `NOT_FOUND` | 404 | 资源确实不存在（含已墓碑的材料原文） | 提示不存在并返回上一页 | 阶段五 §4.1 |
 | `VALIDATION_FAILED` | 422 | 字段缺失、类型/长度/枚举非法、账号重复 | 按 `details[].field` 定位表单控件 | 阶段五 §4.1 |

@@ -91,7 +91,7 @@ rentmate/
 ### 3.2 关键实现约定
 
 - **Pydantic 双模型**：`schemas.py`（API 请求/响应）与领域实体分离；转换在 service 层完成；ORM 模型不外泄（阶段二“ORM 不跨模块”）。
-- **事务**：FastAPI 依赖注入 `Session`；service 方法默认单事务（`with session.begin()`）；API 层不 begin。嵌套用例经应用服务调用，不开启新事务。
+- **事务**：FastAPI 依赖注入请求级 `Session`；service 方法不自行 commit，事务由路由/事务所有者负责。关键写路由在构造 2xx 响应前调用 `commit_or_compensate`，提交失败回滚并执行存储补偿；只读接口可沿用依赖退出时提交；M10 `generate` 使用独立 `REPEATABLE READ` 会话并由路由显式提交。
 - **统一异常**：`shared.errors.AppError(code, message, http_status, details)`；`main.py` 全局 handler 映射 §4.1 错误码；未知异常→500＋`request_id`。
 - **日志**：structlog/JSON；字段 `request_id/user_id/module/action/latency`；LLM 日志只记 `agent_job_id/token/耗时/错误码`，不落原文。
 - **认证（A2，2026-11-26 修订）**：Argon2（`argon2-cffi`）＋**单一服务端会话令牌**写 HttpOnly Cookie（`SameSite=Lax`，`Secure` 按环境开启）＋`csrf_token` 双提交 Cookie＋`Origin` 校验。会话行存 `user_sessions`（`refresh_token_hash` 存会话令牌的 SHA-256），`expires_at`/`revoked_at`/`last_seen_at`/`session_version` 语义不变；`session_version` 递增使该用户全部会话失效。**不使用 JWT，不引入 `pyjwt`，不实现 access/refresh 双令牌与刷新轮换。** `CurrentUser` 依赖注入解析并缓存。
@@ -178,7 +178,7 @@ Worker 主循环（asyncio）:
 ```
 
 - **状态/业务分离**：job 事务只写候选表（待确认/待处置）；确认/入档走独立同步端点（§5.4）。
-- **目标检查分支**：提取类要求目标活跃；`cleanup_material_file` 要求已墓碑（阶段二 §6.5.8）；材料删除事务先入队清理任务（payload 固化 `storage_key`），后清空材料内容字段。
+- **目标检查分支**：提取类要求目标活跃；`cleanup_material_file` 要求目标已墓碑（阶段二 §6.5.8）。材料删除事务先取 `storage_key`、置墓碑/清列/解链，再用固化的 `{material_id,storage_key}` 入队清理任务（同一事务）；Worker 在真正删除文件前再次只读校验 material 仍为墓碑，失败不删文件并按 cleanup 失败语义记录。
 
 ### 5.4 L4 用户确认与 L5 正式写入（独立同步操作）
 
@@ -238,18 +238,26 @@ CREATE ROLE app LOGIN PASSWORD '…';
 GRANT CONNECT ON DATABASE rentmate TO app;
 GRANT USAGE ON SCHEMA public TO app;
 GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA public TO app;
+REVOKE ALL ON alembic_version FROM app;
 GRANT UPDATE (stale_at, stale_reason) ON comparison_results TO app;
-GRANT UPDATE (text_match, disposition, manual_excerpt, disposition_note, disposed_by, disposed_at, archive_item_id) ON verification_items TO app;
+-- W1/D-5：Agent 回调/处置/档案关联实际写入列（证据快照列仍不可变）
+GRANT UPDATE (found, excerpt, locator, archive_item_id, archive_link_status,
+              archive_value_snapshot, text_match, disposition, manual_excerpt,
+              disposition_note, disposed_by, disposed_at, updated_at)
+  ON verification_items TO app;
 GRANT UPDATE (source_status, excerpt, superseded_by) ON source_assertions TO app;
 GRANT UPDATE (parse_status, parse_error, deleted_at, content_deleted_at, content_text, parsed_text, storage_key, byte_size, mime_type, updated_at) ON materials TO app;
+-- W1/D-4：已验收 CMP-04/CMP-06 需要硬删除配置行；其余业务表 app 无 DELETE
+GRANT DELETE ON comparison_dimensions, comparison_plan_properties TO app;
 -- 其余可变表：GRANT SELECT, INSERT, UPDATE
 -- 追加表（history/issue_logs/summaries/versions/observations/audit）：仅 SELECT, INSERT
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO app;
 ```
 
 - 追加表加 `BEFORE UPDATE OR DELETE` 守卫触发器（双保险，成本低）。
 - 演示重置/审计查询使用 `migrator` 连接（`ops/reset_demo.py`）。
-- **注意**：`app` 角色无 DELETE——所有“删除”均为墓碑/软删除/状态化（与阶段四 §5 一致）；级联删除仅由 migrator 重置脚本触发。
+- **注意**：`app` 角色原则上无 DELETE——所有“删除”均为墓碑/软删除/状态化（与阶段四 §5 一致）；唯一例外是 W1/D-4 批准的 `comparison_dimensions`、`comparison_plan_properties`（M10 CMP-04/CMP-06 硬删除配置行）。级联删除/演示重置仍由 migrator 重置脚本触发。
 
 ### 7.4 并发/锁/幂等实现注意
 
@@ -441,7 +449,7 @@ D0 仓库/Compose/CI/迁移框架/auth/shared 错误
 
 ### 12.3 与阶段一至五的冲突核查结论
 
-未发现冲突。两处实现级确认（非冲突）：①材料删除“清空 storage_key”必须在清理任务入队**之后**（阶段四 §3.4.1 已按此修订）；②`verification_items.archive_item_id` 与 `comparison_plan_properties` 的跨计划校验由应用事务＋巡检承担（阶段四已注明）。
+未发现冲突。两处实现级确认（非冲突）：①材料删除事务先读取并固化 `storage_key`，再置墓碑/清列/解链并最后入队清理任务；payload 已保存路径，顺序不影响清理；②`verification_items.archive_item_id` 与 `comparison_plan_properties` 的跨计划校验由应用事务＋巡检承担（阶段四已注明）。
 
 ---
 

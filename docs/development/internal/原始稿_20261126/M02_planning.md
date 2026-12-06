@@ -30,7 +30,7 @@
 | PLAN-02 | `POST /plans` | 允许无需求、无房源 |
 | PLAN-03 | `GET /plans/{id}` | 详情 |
 | PLAN-04 | `PATCH /plans/{id}` | 名称/城市/区域/备注 |
-| REQ-01 | `GET /plans/{id}/requirements` | 支持 `status` 过滤 |
+| REQ-01 | `GET /plans/{id}/requirements` | 仅支持 `status=active` 或 `status=shelved` 过滤；`deleted` 为软删终态，不通过普通列表查询 |
 | REQ-02 | `POST /plans/{id}/requirements` | 默认 `active` |
 | REQ-03 | `PATCH /requirements/{rid}` | **暂搁 = `status=shelved`**；不提供恢复（Q-API-2 未定） |
 | REQ-04 | `DELETE /requirements/{rid}` | **软删除**（`status=deleted` + `deleted_at`） |

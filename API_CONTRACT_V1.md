@@ -27,7 +27,7 @@
 
 - 基址：`/api/v1`
 - 认证：**单会话令牌 + HttpOnly Cookie**（A2）。响应 Set-Cookie；客户端不读取令牌。
-- CSRF：写请求必须带 `X-CSRF-Token` 头，值取自非 HttpOnly 的 `csrf_token` Cookie（双提交）。
+- CSRF：写请求必须带 `X-CSRF-Token` 头，值取自非 HttpOnly 的 `csrf_token` Cookie（双提交）。所有 POST/PUT/PATCH/DELETE 同时校验 `Origin`/`Referer` 白名单：Origin 优先；Origin 缺失时用 Referer 的来源回退；两者不一致、缺失或不在白名单均返回 `403 CSRF_INVALID`。登录/注册/登出同样执行来源校验；登录/注册不新增 CSRF 要求，登出保留原 Service 层 CSRF。
 - 幂等：手动触发类端点必须带 `Idempotency-Key`（见 §1.6）。
 - 归属：服务端沿 `user → plan → resource` 校验，越权一律 `404 OVERREACH`，不接受请求中的 `user_id`。
 
@@ -65,7 +65,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 
 ### 1.5 文件上传
 
-`multipart/form-data`，字段 `file`；或 JSON `{"content_text": "..."}`（纯文本粘贴）。
+`multipart/form-data`，字段 `file`；或 JSON `{"content_text": "...", "original_filename": "可选展示名"}`（纯文本粘贴；名称最长 200，缺省 `paste.txt`）。
 白名单：`.txt/.md/.pdf/.docx/.png/.jpg/.jpeg`；上限 `MAX_UPLOAD_MB`（默认 20）；服务端校验 magic bytes；文件名安全化后落盘。
 
 ### 1.6 幂等
@@ -79,6 +79,14 @@ POST /auth/logout → 204；服务端置 revoked_at
 | 核对项处置（VER-05） | 核验项已处置或任务已完成后再提交 → `409 STATE_ILLEGAL`；不按同 action 幂等 |
 | 核对档案关联（VER-06／VER-07） | 不要求 `Idempotency-Key`；同一目标重复 `POST`、已 unlinked 时重复 `DELETE` 均幂等 |
 | `dispose` 的 archive 二段式确认 | 第一次 confirmed 不同值返回 `409 STATE_ILLEGAL`，不算成功、零写入；第二次必须带 `confirm_replace=true` + `expected_item_version`，成功后才 `200`。成功后同一请求重复提交仍 `200`；历史轮即使同 action 也 `409` |
+
+### 1.7 事务与响应
+
+- 请求使用请求级 `Session`；业务 service 不自行提交，事务由路由/事务所有者负责。
+- 关键写路由（M01 注册/登录/登出、M04 上传/删除/重新提取/引用增删、M05 看房/观察/整理、M06 沟通创建/追加、M07 处置、M08 创建/重核/逐项处置/档案关联、M09 创建/状态/日志/链接）在构造 2xx 响应前通过 `commit_or_compensate` 提交；提交失败必须回滚并返回错误，不得返回假成功。
+- 只读接口可以沿用依赖退出时提交；M10 `generate` 使用独立 REPEATABLE READ 事务并由路由显式提交。
+- 未列入上述清单的 M02/M03 单表写入仍由请求依赖退出时提交；它们不产生本轮 W3 范围内的跨模块副作用。
+- 存储文件在提交失败时按请求补偿删除；提交成功后清空补偿登记。
 
 ---
 
@@ -131,8 +139,8 @@ POST /auth/logout → 204；服务端置 revoked_at
 | API-MAT-06 | DELETE `/materials/{mid}` | 墓碑删除＋入队清理 | 归属 | F17/F19 | 同上 | 已有 |
 | API-MAT-07 | POST `/materials/{mid}/extract` | 手动重新提取。可选 body `{property_id: uuid}`；多房源未指定时 422，指定须为同计划 active property link | 归属 | F17 | 同上 | 已有 |
 | API-MAT-08 | GET `/materials/{mid}/claims` | 该材料提取产生的候选信息项：返回该材料关联的全部信息项（Item，不是 Claim）及当前 `confirm_status`，不区分提取轮次；`200 {items: Item[]}`，无候选时为空数组 | 归属 | F13 | 同上 | 已有 |
-| **API-MAT-09** | POST `/materials/{mid}/links` | 建立引用。目标六类型见 ENUM；目标须存在且与材料同计划，否则 `404 OVERREACH` | 归属 | F21/F23 附件 | 阶段五 §3.4 | **补充** |
-| **API-MAT-10** | DELETE `/materials/{mid}/links/{target_type}/{target_id}` | 解除引用（不改材料本体）。`target_type` 与建立引用相同 | 归属 | 接口保留，本期页面无按钮 | 需求 §3.4 | **补充** |
+| **API-MAT-09** | POST `/materials/{mid}/links` | 建立引用。公开目标为 `property/communication/viewing_record/viewing_observation/issue`；`verification_task` 仅由 M08 trusted link 内部创建，公开请求返回 `404 OVERREACH`。目标须存在且与材料同计划 | 归属 | F21/F23 附件 | 阶段五 §3.4 | **补充** |
+| **API-MAT-10** | DELETE `/materials/{mid}/links/{target_type}/{target_id}` | 解除引用（不改材料本体）。公开目标与 MAT-09 相同；`verification_task` trusted link 不由公开 API 解除，返回 `404 OVERREACH` | 归属 | 接口保留，本期页面无按钮 | 需求 §3.4 | **补充** |
 
 ### 2.5 信息项、历史与冲突（ITEM／DIFF）
 
@@ -158,7 +166,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | API-VIEW-03 | GET `/viewings/{vid}` | 看房详情（含清单、观察） | 归属 | F21 | 同上 | 已有 |
 | API-VIEW-04 | PATCH `/viewings/{vid}` | 更新备注与清单 | 归属 | F21 | 同上 | 已有 |
 | API-VIEW-05 | POST `/viewings/{vid}/observations` | 追加文字观察 | 归属 | F21 | 同上 | 已有 |
-| API-VIEW-06 | POST `/viewings/{vid}/organize` | 触发观察整理（手动） | 归属 | F21 | 同上 | 已有 |
+| API-VIEW-06 | POST `/viewings/{vid}/organize` | 触发观察整理（手动）；Idempotency-Key 作用域为 viewing | 归属 | F21 | 同上 | 已有 |
 | API-VIEW-07 | GET `/viewings/{vid}/claims` | 整理出的候选条目。默认当前轮；`disposition`/`job_id`/`include_history` 可选，历史轮只读 | 归属 | F21 | 同上 | 已有 |
 
 ### 2.7 沟通与条目（COMM／CLAIM）
@@ -308,7 +316,7 @@ POST /auth/logout → 204；服务端置 revoked_at
 | `material_count` / `pending_item_count` / `open_issue_count` | int | 是 | `PropertyDTO` 派生计数 |
 | **Overview 额外** | | | |
 | `sections.pending` / `.confirmed` / `.recheck` / `.excluded` | int | 是 | 四分区计数 |
-| `badges.difference` / `.recheck` / `.source_unavailable` | int | 是 | 徽标汇总 |
+| `badges.difference` / `.recheck` / `.source_unavailable` | int | 是 | 徽标汇总。`difference` = 有 open difference 且非 excluded 的 item 数；`recheck` = recheck item 数；`source_unavailable` 当前按 **deleted assertion 行数** 统计（非 distinct item 数，已冻结为展示单位） |
 
 ### 3.5 `MaterialDTO`
 | 字段 | 类型 | 必填 | 可空 | 说明 |
@@ -455,6 +463,8 @@ POST /auth/logout → 204；服务端置 revoked_at
 | `queued_at`/`started_at`/`finished_at` | datetime | |
 | `PageMeta` | `{page,size,total}` | |
 
+> Job 成功完成后 `error_code`/`error_message` 为 null；claim 重新领取或成功完成时清空上一次重试遗留的 `error_code`、`last_error`、`next_attempt_at` 与失效的 `finished_at`。失败中的 Job 保留当前失败信息。
+
 ### 3.13 `AdminJobSummary` / `AdminJobPage`（D-111）
 
 | 字段 | 类型 | 说明 |
@@ -470,6 +480,8 @@ POST /auth/logout → 204；服务端置 revoked_at
 | `AdminJobPage` | `{items: AdminJobSummary[], page, size, total}` | `page` 默认 1；`size` 默认 20，上限 100 |
 
 > 不返回 `payload`/`result_json`/`result_summary`/`last_error`/`error_message`/堆栈/模型原始响应/用户标识；不提供详情、取消、重试。
+>
+> `AdminJobPage.total` 与 `items` 是两次独立读（COUNT + page），并发写时允许 `total != len(items)`；这是监控展示语义，不提供强一致分页。
 
 ---
 
@@ -518,10 +530,16 @@ POST /auth/logout → 204；服务端置 revoked_at
 - 错误：`409 STATE_ILLEGAL`（已 resolved）、`422`（split 缺 conditions）
 
 ### 4.6 API-MAT-02 `POST /properties/{pid}/materials`
-- Content-Type：`multipart/form-data`（`file`）或 `application/json`（`content_text`）
+- Content-Type：`multipart/form-data`（`file`）或 `application/json`（`content_text`，可选 `original_filename` 作为展示名；缺省 `paste.txt`，最长 200）
 - 202：`{material: MaterialDTO, job: JobDTO|null}`；不可解析类型 `job=null`
 - 错误：`413 PAYLOAD_TOO_LARGE`、`415 UNSUPPORTED_FORMAT`，正文均为统一错误结构；`404 OVERREACH`
 - 校验：材料写入**计划**；可解析文本材料自动入队 `extract_material`；图片只存不解析，返回 `parse_status=stored`、`job=null`、`parse_error=null`，不产生 AgentJob；对图片调用 API-MAT-07 返回 `409 STATE_ILLEGAL`
+
+#### 4.6.1 API-MAT-07 `POST /materials/{mid}/extract`
+- 前置：材料属于当前用户，且 `parse_status` 为 `parsed` 或 `extraction_failed`；`extraction_failed` 保留上一次成功的 `parsed_text`，成功后恢复 `parsed`。`parse_failed`/`pending`/`stored`（图片）返回 `409 STATE_ILLEGAL`。
+- 同一材料已有 `queued`/`running` 的 `extract_material` Job → `409 STATE_ILLEGAL`；终态后可重新发起。服务端不会因同一材料再建第二个 active 提取 Job。
+- Header `Idempotency-Key` 必填。同一 Key 且同一 material + 本次 property 参数 → `200 {job_id, replayed:true}`；同一 Key 用于其他 material 或 property → `422 VALIDATION_FAILED`（`details:[{field:"Idempotency-Key",issue:"mismatch"}]` 或 `property_id/mismatch`）。
+- 首次受理 `202 {job_id, replayed:false}`；多房源材料未指定 `property_id` 时 422，指定值须为同计划 active property link。
 
 ### 4.7 API-MAT-05 `GET /materials/{mid}/impact`
 - 200：`{material_id, links:[{target_type,target_id,label}], affected_items:{will_clear:int, will_keep:int}, will_clear_assertions:int}`
@@ -703,6 +721,12 @@ POST /auth/logout → 204；服务端置 revoked_at
 - `ChecklistItem`：`id`（已有项保留原 ID；新项由客户端生成 UUID）、`text`、`source_type`（`requirement`/`confirmed_item`/`pending_item`/`difference_item`）、`source_ref?`、`checked`、`note?`、`order`。
 - 服务端不按数组重排 `order`，不做局部合并；前端应提交完整、已归一化的数组。
 - 错误：`404 OVERREACH`、`422 VALIDATION_FAILED`（清单结构非法/`checklist:null`）。
+
+#### 4.13.1 API-VIEW-06 `POST /viewings/{vid}/organize`
+- Header `Idempotency-Key` 必填，长度 8–128；缺失/非法 → `422 VALIDATION_FAILED`。
+- 首次受理 `202 {job_id, replayed:false}`；同一 Key 且同一 viewing → `200 {job_id, replayed:true}`。
+- Key 作用域为 viewing：同一 Key 用于其他 viewing → `422 VALIDATION_FAILED`，`details:[{field:"Idempotency-Key",issue:"mismatch"}]`；不得返回另一条看房记录的 Job。
+- 该接口只入队，不直接改写看房记录或观察；任务成功后的条目由 M07 写入。
 
 ### 4.14 API-CLAIM-01 `POST /claims/{clid}/dispose`（archive 扩展）
 

@@ -38,7 +38,7 @@
 | `material.parse_status` | `pending` | 待处理 | 技术状态，与确认状态三层分离（D-3） |
 | | `parsed` | 已解析 | 有可解析文本；可进入提取 |
 | | `parse_failed` | 解析失败 | 原件保留，可手动录入 |
-| | `extraction_failed` | 提取失败 | 阶段四 §3.4.1 的存储码 |
+| | `extraction_failed` | 提取失败 | 阶段四 §3.4.1 的存储码；保留已成功的 `parsed_text`，允许手动重新提取，成功后恢复 `parsed` |
 | | `stored` | 已保存（无需解析） | 图片等仅保存材料：不产生 AgentJob、不进入提取、不要求 `parsed_text`；不是 `pending`，也不是 `parsed` |
 | `material.origin` | `upload` | 用户上传 | |
 | | `communication` | 沟通附件 | |
@@ -49,7 +49,7 @@
 | | `communication` | 沟通记录 | |
 | | `viewing_record` | 看房记录 | |
 | | `viewing_observation` | 看房观察 | 看房图片指向观察，不指向整次看房 |
-| | `verification_task` | 核对任务 | |
+| | `verification_task` | 核对任务 | 仅由 M08 trusted link 内部创建/管理；公开 MAT-09/10 不接受该目标 |
 | | `issue` | 问题 | |
 
 ## 5. 信息项（三维状态，**不得合并为单枚举**）

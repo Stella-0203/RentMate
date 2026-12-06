@@ -262,7 +262,7 @@
 - 删除后内容为空：`CHECK (deleted_at IS NULL OR (content_text IS NULL AND parsed_text IS NULL AND storage_key IS NULL))`。
 - `INDEX (plan_id,created_at DESC)`、`(plan_id,parse_status)`、`(checksum_sha256)`。
 - `UNIQUE(storage_key) WHERE storage_key IS NOT NULL`：P0 一材料一文件（`storage_key=uploads/{uuid}`），不做物理文件去重，防止删除时误删共享文件。
-- **删除语义（DB 与文件分离）**：同一 DB 事务内——置 `deleted_at`、`content_deleted_at`；**先入队 `cleanup_material_file` 清理任务**（`enqueue_key=hash('cleanup_material_file',material_id,deleted_at)`，`payload={material_id,storage_key}` 固化路径）；清空 `content_text/parsed_text/storage_key`；`material_links` 全部活跃引用置 `unlinked_at=now()`；`source_assertions` 置 `source_status='deleted'`、`excerpt=NULL`；候选记录/元数据保留（D5/D-97）。**物理文件删除在事务提交后由 Worker 执行**（文件不存在视为成功；失败按任务重试，最终 needs_manual＋告警）。目标检查按任务类型分支：清理任务允许目标已墓碑（阶段二 §6.5.8）。B′ 若采纳，加 `material_versions`，本表不动。
+- **删除语义（DB 与文件分离）**：同一 DB 事务内——读取并固化 `storage_key`；置 `deleted_at`、`content_deleted_at`；清空 `content_text/parsed_text/storage_key`；`material_links` 全部活跃引用置 `unlinked_at=now()`；`source_assertions` 置 `source_status='deleted'`、`excerpt=NULL`；最后入队 `cleanup_material_file`（`enqueue_key=hash('cleanup_material_file',material_id,deleted_at)`，`payload={material_id,storage_key}`）；候选记录/元数据保留（D5/D-97）。**物理文件删除在事务提交后由 Worker 执行**，执行前再次只读校验目标仍为墓碑；文件不存在视为成功；失败按任务重试，最终 needs_manual 并记录 terminal 日志。目标检查按任务类型分支：清理任务允许目标已墓碑（阶段二 §6.5.8）。B′ 若采纳，加 `material_versions`，本表不动。
 
 #### 3.4.2 `material_links`
 用途：材料与业务对象的独立引用；解除≠删除。
@@ -707,8 +707,8 @@
 | next_attempt_at | timestamptz | Y | — | 退避重试 |
 | lease_expires_at | timestamptz | Y | — | 租约 |
 | worker_id | varchar(64) | Y | — | 领取者 |
-| last_error | text | Y | — | — |
-| error_code | varchar(32) | Y | — | 可重试分类 |
+| last_error | text | Y | — | 当前失败信息；成功 claim/complete 清空上一次重试遗留值 |
+| error_code | varchar(32) | Y | — | 可重试分类/当前失败码；成功后清空 |
 | payload | jsonb | N | — | 只读上下文引用/参数 |
 | result_json | jsonb | Y | — | 任务产物（非业务事实源） |
 | enqueue_key | varchar(200) | N | — | 建任务幂等键；`UNIQUE(user_id,enqueue_key)`；自动=hash(task_type,target_type,target_id)，手动=客户端 Idempotency-Key |
@@ -727,9 +727,9 @@
 - `CHECK status <> 'running' OR (worker_id IS NOT NULL AND lease_expires_at IS NOT NULL)`。
 - `CHECK status NOT IN ('succeeded','failed','cancelled') OR finished_at IS NOT NULL`。
 - `UNIQUE(user_id,enqueue_key)`。
-- 部分索引：`(status,next_attempt_at) WHERE status='queued'`；`(status,lease_expires_at) WHERE status='running'`；`INDEX (user_id,created_at DESC)`、`(target_type,target_id)`。
+- 部分索引：`(status,next_attempt_at) WHERE status='queued'`；`(status,lease_expires_at) WHERE status='running'`；`INDEX (user_id,created_at DESC)`、`(target_type,target_id)`。实现迁移 `0017_extract_job_active` 另建部分唯一索引 `ux_agent_jobs_extract_target_active(target_type,target_id) WHERE task_type='extract_material' AND status IN ('queued','running')`，保证同材料最多一个 active 提取任务。
 - `target_id` 为多态目标，无 DB 级 FK；应用层校验目标存在且属当前用户/计划，并定期巡检孤儿任务。**目标检查按任务类型分支**：提取类要求目标活跃；`cleanup_material_file` 要求目标已墓碑（阶段二 §6.5.8）。
-- `cleanup_material_file` 的 `payload` 固化 `{material_id, storage_key}`（材料删除事务先入队、后清列）；文件不存在视为成功；失败重试至 needs_manual＋告警。
+- `cleanup_material_file` 的 `payload` 固化 `{material_id, storage_key}`（材料删除事务先取 key、置墓碑/清列/解链，最后在同一事务入队）；Worker 在物理删除前再次只读校验 material 仍为墓碑，失效任务不删除文件；文件不存在视为成功；失败重试至 needs_manual 并记录可观测日志。
 
 ---
 
@@ -932,6 +932,8 @@ COMMIT;
 | 演示重置 | 按 §5 顺序删除 | 单事务；失败回滚 |
 | 材料删除 | 墓碑＋清列＋解链＋断言 deleted＋入队清理任务（同事务） | READ COMMITTED；物理文件删除在提交后由清理任务执行 |
 
+关键写路由（M01/M04/M05/M06/M07/M08/M09）由请求级 Session 承载，路由在构造 2xx 响应前调用 `commit_or_compensate`；提交失败回滚并执行存储补偿，不返回假成功。M08 创建/重核的十项快照使用 M04 单查询 items 与 EXISTS link，不把请求事务改为 REPEATABLE READ；仍按 READ COMMITTED 的语句时点读取。M10 `generate` 使用独立 REPEATABLE READ 会话。
+
 ### 7.3 并发与竞态
 
 - 信息项用户操作：`version` 乐观锁；冲突返回 409，前端刷新。
@@ -939,6 +941,7 @@ COMMIT;
 - 同一材料并发删除：`materials.deleted_at` 条件更新（`WHERE deleted_at IS NULL`），幂等。
 - 同一任务重复领取：`FOR UPDATE SKIP LOCKED`＋状态条件；重复执行由 `enqueue_key`/候选 `dedupe_key` 兜底。
 - 比较结果写入：快照只 INSERT；过期标记用 `stale_at` 条件更新，不碰 `snapshot`。
+- 软删除/墓碑：业务实体（材料、需求）不提供物理删除；`verification_items.archive_item_id/disposed_by` 与 `extracted_claims.disposed_by` 的 `SET NULL` 与 CHECK 冲突，直接硬删除会被数据库拒绝。生产 Service/Repository/路由中没有用户/计划/房源/信息项/Claim/核对实体的硬删除路径；未来清理必须走显式解链/软删流程。
 
 ### 7.4 追加/不可变保护
 
@@ -953,14 +956,14 @@ COMMIT;
 ### 8.1 模型组织
 
 - `app/db/base.py`：`DeclarativeBase`＋`MetaData(naming_convention=...)`（统一约束/索引命名）。
-- 每模块 `app/modules/<module>/infra/models.py` 定义本模块表；跨模块 FK 以字符串表名引用，避免 import 循环。
+- 每模块 `app/modules/<module>/models.py` 定义本模块表；跨模块 FK 以字符串表名引用，避免 import 循环。
 - 枚举常量：`app/domain/constants.py`（信息项目录、十项代码、状态值）；DB 不建 enum 类型，CHECK 使用常量清单生成。
 - 共享类型：`UUID`、`TIMESTAMPTZ`、`JSONB`、`Numeric(14,4)` 在 `app/db/types.py` 统一。
 
 ### 8.2 Alembic
 
-- `alembic/`：`env.py` 读取 `DATABASE_URL`；`target_metadata` 汇总各模块 metadata。
-- 初始迁移 `0001_initial`：29 表＋索引＋约束；后续按模块前缀（如 `0002_archive_add_claim_ref`）。
+- `alembic/`：`env.py` 读取 `DATABASE_URL_MIGRATOR`（迁移/owner 角色）；`target_metadata` 汇总各模块 metadata。
+- 初始迁移 `0001_sprint0_base` 建立基础表，29 张业务表由 `0001–0017` 单链增量创建（0016 role grants、0017 active extract 部分唯一索引）。
 - 开发：`alembic revision --autogenerate` 后人工审查（尤其部分索引、CHECK、DEFERRABLE FK，autogenerate 可能不完整）。
 - 部署：`alembic upgrade head` 先于 api/worker 启动；失败即停，不回滚已提交迁移（按版本修复）。
 - 禁止生产 `create_all()`；测试可用迁移建库。
@@ -996,7 +999,7 @@ PostgreSQL 支持列级 `GRANT UPDATE(col,...)`：未列出的列不可更新，
 | 表 | `app` 可 UPDATE 的列 | 追加/只读 |
 |---|---|---|
 | `comparison_results` | `stale_at, stale_reason` | 其余不可变 |
-| `verification_items` | `text_match, disposition, manual_excerpt, disposition_note, disposed_by, disposed_at, archive_item_id` | 证据快照列不可变 |
+| `verification_items` | `found, excerpt, locator, archive_item_id, archive_link_status, archive_value_snapshot, text_match, disposition, manual_excerpt, disposition_note, disposed_by, disposed_at, updated_at` | 证据快照列（`claim_snapshot`、`snapshot_version`、`item_code`）不可变 |
 | `source_assertions` | `source_status, excerpt, superseded_by` | 陈述内容/载体/时点不可变 |
 | `information_history` | 无 UPDATE（仅 SELECT/INSERT） | 追加 |
 | `issue_logs` | 无 UPDATE（仅 SELECT/INSERT） | 追加 |
@@ -1005,8 +1008,10 @@ PostgreSQL 支持列级 `GRANT UPDATE(col,...)`：未列出的列不可更新，
 | `viewing_observations` | 无 UPDATE（仅 SELECT/INSERT） | 追加 |
 | `materials` | `parse_status, parse_error, deleted_at, content_deleted_at`＋删除事务清空列 | 墓碑后内容不可复活 |
 
-- **级联删除/演示重置**：列级 UPDATE 权限不影响 DELETE；但追加表的 DELETE 由 `migrator`/`admin` 角色执行（`app` 日常无 DELETE），演示重置以受控脚本运行。
-- 集成测试：尝试 UPDATE 不可变列/DELETE 追加表应失败。
+- **级联删除/演示重置**：列级 UPDATE 权限不影响 DELETE；追加表的 DELETE 由 `migrator`/`admin` 角色执行，演示重置以受控脚本运行。
+- **W1/D-4 例外（2026-12-06 负责人批准）**：已验收 M10 的 CMP-04/CMP-06 会对配置行执行硬删除，`app` 仅额外拥有 `comparison_dimensions`、`comparison_plan_properties` 两张表的 DELETE；其余业务表仍无 DELETE。
+- **W1/D-5 补齐（2026-12-06 负责人批准）**：`verification_items` 的实际 UPDATE 列增加 `found, excerpt, locator, archive_link_status, archive_value_snapshot, updated_at`，否则 M08 Agent 回调/处置/关联在 app 角色下无法写入；证据快照列仍不可变。
+- 集成测试：尝试 UPDATE 不可变列/DELETE 追加表应失败；M10 两张配置表的 DELETE 是唯一例外。
 
 ---
 
