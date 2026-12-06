@@ -440,7 +440,7 @@ onBeforeUnmount(() => {
             <StatusBadge
               v-if="props.item.source_status !== 'available'"
               :text="ITEM_SOURCE_STATUS_TEXT[props.item.source_status]"
-              :tone="props.item.source_status === 'unavailable' ? 'danger' : 'warning'"
+              :tone="props.item.source_status === 'unavailable' ? 'purple' : 'warning'"
             />
             <StatusBadge v-if="props.item.has_open_difference" text="存在待处理差异" tone="warning" />
           </div>

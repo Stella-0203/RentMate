@@ -53,9 +53,9 @@ const valueMissing = computed(() => !itemHasCandidateValue(props.item))
 /** 普通确认守卫：来源失效或候选值为空时不放行（修改后确认另行放行空值） */
 const confirmBlockReason = computed(() => candidateConfirmBlockReason(props.item))
 const sourceStatusText = computed(() => ITEM_SOURCE_STATUS_TEXT[props.item.source_status])
-const sourceStatusTone = computed<"neutral" | "warning" | "danger">(() => {
+const sourceStatusTone = computed<"neutral" | "warning" | "purple">(() => {
   if (props.item.source_status === "unavailable") {
-    return "danger"
+    return "purple"
   }
   if (props.item.source_status === "partial_deleted") {
     return "warning"

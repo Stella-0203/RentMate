@@ -576,7 +576,6 @@ onBeforeUnmount(() => {
     >
       <el-alert v-if="editError" type="error" :title="editError" show-icon class="form-alert" />
       <p v-if="plan !== null" class="form-context">所属计划：{{ plan.name }}</p>
-      <p class="form-context">状态会影响房源卡片提示；已放弃或已签约的房源默认不进入新的比较。</p>
       <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-position="top">
         <el-form-item label="房源名称（必填）" prop="name" :error="editServerErrors.name" required>
           <el-input

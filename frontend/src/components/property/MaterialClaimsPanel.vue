@@ -152,7 +152,7 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
                 <StatusBadge
                   v-if="item.source_status !== 'available'"
                   :text="ITEM_SOURCE_STATUS_TEXT[item.source_status]"
-                  :tone="item.source_status === 'unavailable' ? 'danger' : 'warning'"
+                  :tone="item.source_status === 'unavailable' ? 'purple' : 'warning'"
                 />
                 <el-button size="small" text type="primary" @click="selectedItem = item">
                   查看来源

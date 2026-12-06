@@ -8,7 +8,7 @@
 withDefaults(
   defineProps<{
     text: string
-    tone?: "neutral" | "brand" | "success" | "warning" | "danger"
+    tone?: "neutral" | "brand" | "success" | "warning" | "danger" | "info" | "purple"
   }>(),
   { tone: "neutral" },
 )
@@ -72,5 +72,15 @@ withDefaults(
 .tone-danger {
   background: var(--rm-badge-danger-bg);
   color: var(--rm-badge-danger-text);
+}
+
+.tone-info {
+  background: var(--rm-badge-info-bg);
+  color: var(--rm-badge-info-text);
+}
+
+.tone-purple {
+  background: var(--rm-badge-purple-bg);
+  color: var(--rm-badge-purple-text);
 }
 </style>

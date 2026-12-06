@@ -48,6 +48,10 @@
   --rm-badge-warning-text: #854d0e;
   --rm-badge-danger-bg: #fbe3e6;
   --rm-badge-danger-text: #9b2c3f;
+  --rm-badge-info-bg: #dbeafe;
+  --rm-badge-info-text: #1d4ed8;
+  --rm-badge-purple-bg: #ede9fe;
+  --rm-badge-purple-text: #6d28d9;
 
   /* Lines */
   --rm-border: #e2e8f0;

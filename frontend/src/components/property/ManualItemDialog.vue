@@ -535,9 +535,6 @@ watch(
           show-word-limit
           :placeholder="valuePlaceholder"
         />
-        <p class="field-note">
-          直接写实际情况，例如“7800”“押二付一”“房东承担物业费”；单位会自动带出。
-        </p>
       </el-form-item>
 
       <el-form-item label="补充说明（选填）" prop="note" :error="serverErrors.condition_label">
@@ -546,9 +543,6 @@ watch(
           maxlength="200"
           placeholder="例如：仅在周末适用；或补充这句话的背景"
         />
-        <p class="field-note">
-          如果这条信息只在特定情况下成立（例如“工作日”“周末”），可以写在这里。
-        </p>
       </el-form-item>
 
       <div class="save-preview">

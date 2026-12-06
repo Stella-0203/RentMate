@@ -1047,7 +1047,6 @@ watch(
       class="workbench-dialog"
     >
       <el-alert v-if="editError" type="error" :title="editError" show-icon class="form-alert" />
-      <p class="form-context">只改你想更新的内容；留空并保存会清空对应字段。</p>
       <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-position="top">
         <el-form-item label="计划名称（必填）" prop="name" :error="editServerErrors.name" required>
           <el-input

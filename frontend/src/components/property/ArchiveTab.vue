@@ -563,7 +563,10 @@ async function onExclude(item: Item): Promise<void> {
   }
   const confirmed = await confirmAction({
     title: "排除信息",
-    message: `排除「${item.name}」？排除后不进入有效档案，可在“已排除”中恢复。`,
+    message:
+      item.confirm_status === "confirmed"
+        ? `排除「${item.name}」？排除后会从有效档案移入“已排除”，可在“已排除”中恢复。`
+        : `排除「${item.name}」？排除后不进入有效档案，可在“已排除”中恢复。`,
     confirmText: "排除",
   })
   if (!confirmed) {
@@ -732,8 +735,8 @@ function sectionNote(key: SectionKey): string {
   return key === "pending" ? "不计入有效档案" : ""
 }
 
-function sourceStatusTone(item: Item): "warning" | "danger" {
-  return item.source_status === "unavailable" ? "danger" : "warning"
+function sourceStatusTone(item: Item): "warning" | "purple" {
+  return item.source_status === "unavailable" ? "purple" : "warning"
 }
 
 const recheckItem = computed<ItemDetail | null>(() => {
@@ -864,10 +867,10 @@ onBeforeUnmount(() => {
       <div class="archive-summary">
         <StatusBadge :text="`待确认 ${sectionCount('pending')}`" tone="warning" />
         <StatusBadge :text="`已确认 ${sectionCount('confirmed')}`" tone="success" />
-        <StatusBadge :text="`待复核 ${sectionCount('recheck')}`" tone="warning" />
+        <StatusBadge :text="`待复核 ${sectionCount('recheck')}`" tone="info" />
         <StatusBadge :text="`已排除 ${sectionCount('excluded')}`" />
         <StatusBadge v-if="badges !== null && badges.difference > 0" :text="`存在差异 ${badges.difference}`" tone="danger" />
-        <StatusBadge v-if="badges !== null && badges.source_unavailable > 0" :text="`来源不可查证 ${badges.source_unavailable}`" tone="danger" />
+        <StatusBadge v-if="badges !== null && badges.source_unavailable > 0" :text="`来源不可查证 ${badges.source_unavailable}`" tone="purple" />
         <span v-if="refreshing" class="refresh-hint">正在更新…</span>
       </div>
 
@@ -944,6 +947,17 @@ onBeforeUnmount(() => {
                         @click="openDifference(item)"
                       >
                         处理差异
+                      </el-button>
+                      <el-button
+                        v-if="section.key === 'confirmed'"
+                        size="small"
+                        type="danger"
+                        plain
+                        :loading="busyId === item.id"
+                        :disabled="busyId !== null && busyId !== item.id"
+                        @click="onExclude(item)"
+                      >
+                        排除
                       </el-button>
                       <el-button
                         v-if="section.key === 'excluded'"

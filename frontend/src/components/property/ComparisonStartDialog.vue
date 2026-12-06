@@ -153,10 +153,6 @@ watch(
     @update:model-value="onVisibleChange"
   >
     <div class="comparison-start">
-      <p class="dialog-desc">
-        比较只展示已确认、待确认、差异与暂无信息等正式状态；不增加评分权重，不自动判定哪套更好。
-      </p>
-
       <section class="existing-section" aria-label="已有比较方案">
         <h4 class="section-title">已有方案（{{ comparisons.length }}）</h4>
         <p v-if="loading" class="state-loading">正在加载比较方案…</p>
