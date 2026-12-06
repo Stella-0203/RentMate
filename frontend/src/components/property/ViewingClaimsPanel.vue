@@ -18,7 +18,6 @@ import { apiRequest } from "../../api/client"
 import { describeApiError, isConflictError, isNotFoundError } from "../../utils/errors"
 import { confirmAction } from "../../utils/confirm"
 import {
-  CLAIM_DISPOSITION_TEXT,
   CLAIM_SOURCE_KIND_TEXT,
   CLAIM_TYPE_TEXT,
   JOB_STATUS_TEXT,
@@ -265,51 +264,68 @@ function applyClaim(updated: Claim): void {
 
 function disposeTitle(action: ClaimDisposeAction): string {
   if (action === "archive") {
-    return "写入档案"
+    return "保存到房源档案"
   }
   if (action === "create_issue") {
-    return "转为问题"
+    return "转为待解决问题"
   }
-  return "仅保留"
+  return "仅保留观察记录"
 }
 
 function disposeMessage(action: ClaimDisposeAction): string {
   if (action === "archive") {
-    return "将以该条目内容直接创建一条已确认信息项，不经过待确认区；原始看房观察保留。"
+    return "会直接写进房源档案并成为已确认信息，不经过待确认区；原始观察仍保留。"
   }
   if (action === "create_issue") {
-    return "将新建一个跟踪中的问题，并以该条目作为问题依据；原始看房观察保留。"
+    return "会新建一个“跟踪中”的问题，并把这条观察作为问题依据；原始观察仍保留。"
   }
-  return "该条目仅保留在看房记录中，不进入档案，也不是已确认事实；原始看房观察保留。"
+  return "这条内容只留在看房记录里，不进入档案，也不建问题；原始观察仍保留。"
 }
 
 function disposeSuccessMessage(action: ClaimDisposeAction): string {
   if (action === "archive") {
-    return "已写入档案：已直接创建已确认信息项（不经过待确认区）"
+    return "已保存到房源档案，原始观察仍保留"
   }
   if (action === "create_issue") {
-    return "已转为问题：已新建跟踪中的问题并关联该条目"
+    return "已转为待解决问题，并关联了这条观察"
   }
-  return "已仅保留：该条目未确认，不进入档案"
+  return "已仅保留观察记录，没有写入档案"
+}
+
+function dispositionLabel(claim: Claim): string {
+  switch (claim.disposition) {
+    case "archived":
+      return "已保存到档案"
+    case "issue_created":
+      return "已转为问题"
+    case "issue_linked":
+      return "已关联问题"
+    case "kept":
+      return "仅保留观察"
+    case "ignored":
+      return "已忽略"
+    default:
+      return "待你处理"
+  }
 }
 
 function dispositionNote(claim: Claim): string {
   if (claim.disposition === "archived") {
-    return "已入档：已创建已确认信息项（不经过待确认区）；原始观察保留。"
+    return "已保存到房源档案，原始观察仍保留。"
   }
   if (claim.disposition === "issue_created") {
-    return "已转为问题：条目作为问题依据保留；原始观察保留。"
+    return "已转为待解决问题，并保留这条观察作为依据。"
   }
   if (claim.disposition === "kept") {
-    return "仅保留：未确认、不进入档案；原始观察保留。"
+    return "仅保留观察记录：没有写入档案，也不是已确认事实。"
   }
   if (claim.disposition === "issue_linked") {
-    return "已关联问题（历史处置）。"
+    return "已关联到已有问题（历史处置）。"
   }
   if (claim.disposition === "ignored") {
     return "已忽略（历史处置）。"
   }
-  return "待处置：处置前不是已确认事实。"
+  return "待你处理：处理前不是已确认事实。"
 }
 
 async function performDispose(
@@ -431,11 +447,13 @@ onBeforeUnmount(() => {
   <section class="claims-panel" aria-label="观察整理与候选条目">
     <header class="section-head">
       <div>
-        <h4 class="section-title">观察整理与候选条目</h4>
-        <p v-if="!props.readOnly" class="section-desc">候选不是档案事实。</p>
+        <h4 class="section-title">AI 整理的观察候选</h4>
+        <p v-if="!props.readOnly" class="section-desc">
+          整理观察只会生成下方候选，不会自动修改房源档案；你确认后才生效。
+        </p>
       </div>
       <div class="section-actions">
-        <span class="section-count">待处置 {{ pendingCount }} / 共 {{ claims.length }}</span>
+        <span class="section-count">待你处理 {{ pendingCount }} / 共 {{ claims.length }}</span>
         <el-button size="small" :disabled="loading" @click="refreshClaims">刷新候选</el-button>
         <el-button
           size="small"
@@ -453,6 +471,12 @@ onBeforeUnmount(() => {
         </el-button>
       </div>
     </header>
+
+    <ol v-if="!props.readOnly" class="flow-steps">
+      <li><strong>记录现场情况</strong>：在上方追加文字观察。</li>
+      <li><strong>AI 整理</strong>：点“整理观察”，生成下方候选。</li>
+      <li><strong>你确认处理</strong>：保存到档案、转为问题，或仅保留观察。</li>
+    </ol>
 
     <p v-if="organizeMessage !== null" class="organize-status">{{ organizeMessage }}</p>
     <p
@@ -500,7 +524,7 @@ onBeforeUnmount(() => {
           <div class="claim-badges">
             <StatusBadge :text="CLAIM_TYPE_TEXT[claim.claim_type]" />
             <StatusBadge
-              :text="CLAIM_DISPOSITION_TEXT[claim.disposition]"
+              :text="dispositionLabel(claim)"
               :tone="claim.disposition === 'pending' ? 'warning' : 'neutral'"
             />
             <StatusBadge
@@ -514,7 +538,7 @@ onBeforeUnmount(() => {
             />
             <StatusBadge
               v-if="claim.available_for_verification"
-              text="可用于核对"
+              text="可参与合同核对"
               tone="brand"
             />
             <StatusBadge v-if="claim.content_modified" text="内容已修改" tone="warning" />
@@ -538,7 +562,7 @@ onBeforeUnmount(() => {
             :disabled="isInteractionLocked()"
             @click="requestDispose(claim, 'archive')"
           >
-            写入档案
+            保存到房源档案
           </el-button>
           <el-button
             size="small"
@@ -546,7 +570,7 @@ onBeforeUnmount(() => {
             :disabled="isInteractionLocked()"
             @click="requestDispose(claim, 'create_issue')"
           >
-            转为问题
+            转为待解决问题
           </el-button>
           <el-button
             size="small"
@@ -554,9 +578,12 @@ onBeforeUnmount(() => {
             :disabled="isInteractionLocked()"
             @click="requestDispose(claim, 'keep')"
           >
-            仅保留
+            仅保留观察记录
           </el-button>
         </div>
+        <p v-if="canDispose(claim)" class="claim-action-hint">
+          不确定的内容建议先“转为待解决问题”或“仅保留观察记录”；保存到档案会直接成为已确认信息。
+        </p>
         <p v-if="busyClaimId === claim.id" class="claim-busy">正在提交处置…</p>
       </article>
     </div>
@@ -682,6 +709,31 @@ onBeforeUnmount(() => {
   margin: 4px 0 0;
   font-size: 11px;
   color: var(--rm-text-secondary);
+}
+
+.flow-steps {
+  margin: 0;
+  padding: 8px 10px 8px 26px;
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
+  color: var(--rm-text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.flow-steps li + li {
+  margin-top: 2px;
+}
+
+.flow-steps strong {
+  color: var(--rm-text);
+}
+
+.claim-action-hint {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--rm-text-muted);
+  line-height: 1.55;
 }
 
 @media (max-width: 768px) {

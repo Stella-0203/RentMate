@@ -17,7 +17,7 @@ import { apiRequest } from "../../api/client"
 import { fetchAllPages } from "../../utils/paging"
 import { describeApiError, isConflictError, isNotFoundError } from "../../utils/errors"
 import { confirmAction } from "../../utils/confirm"
-import { canOfferReextract, formatMaterialSize, isImageMaterial } from "../../utils/materials"
+import { canOfferReextract, formatMaterialSize, isImageMaterial, materialFormatLabel } from "../../utils/materials"
 import { JOB_STATUS_TEXT } from "../../types/enums"
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
@@ -28,7 +28,7 @@ import MaterialStatusBadge from "./MaterialStatusBadge.vue"
 import MaterialUploadPanel from "./MaterialUploadPanel.vue"
 import type { Job, JobStatus, Material } from "../../types/api"
 
-const props = defineProps<{ pid: string }>()
+const props = defineProps<{ pid: string; propertyName?: string }>()
 
 interface ExtractState {
   /** 提交/轮询进行中 */
@@ -146,7 +146,7 @@ async function readExtractJob(materialId: string, jobId: string): Promise<Job | 
   try {
     const response = await apiRequest<Job>({ path: `/jobs/${jobId}` })
     if (response.body === null) {
-      throw new Error("提取任务响应为空，请稍后刷新材料。")
+      throw new Error("识别任务响应为空，请稍后刷新材料。")
     }
     return response.body
   } catch (err) {
@@ -238,7 +238,7 @@ async function pollExtractJob(
       return
     }
     if (job.status === "succeeded") {
-      state.message = "提取任务已完成，材料状态已刷新。"
+      state.message = "识别任务已完成，材料状态已刷新。"
       state.active = false
       await loadMaterials(true)
       return
@@ -261,11 +261,11 @@ async function reextract(material: Material): Promise<void> {
     return
   }
   const confirmed = await confirmAction({
-    title: "重新提取材料",
+    title: "重新识别材料内容",
     message:
-      "重新提取只针对当前材料，不会创建新的材料记录，也不会恢复已删除材料；" +
+      "重新识别只针对当前材料，不会创建新的材料记录，也不会恢复已删除材料；" +
       "提取结果仍需你逐条确认，不会自动写入档案。是否继续？",
-    confirmText: "重新提取",
+    confirmText: "重新识别",
     cancelText: "取消",
   })
   if (!confirmed) {
@@ -277,7 +277,7 @@ async function reextract(material: Material): Promise<void> {
   state.active = true
   state.jobId = null
   state.status = null
-  state.message = "正在提交重新提取…"
+  state.message = "正在提交重新识别…"
   state.error = null
   try {
     const response = await apiRequest<{ job_id: string; replayed: boolean }>({
@@ -291,7 +291,7 @@ async function reextract(material: Material): Promise<void> {
       return
     }
     if (response.body === null) {
-      state.error = "提取任务响应为空，请重试。"
+      state.error = "识别任务响应为空，请重试。"
       state.active = false
       return
     }
@@ -299,14 +299,14 @@ async function reextract(material: Material): Promise<void> {
     state.status = "queued"
     state.message = response.body.replayed
       ? "已有提取任务在处理中，继续跟踪状态…"
-      : "提取任务已受理，正在跟踪状态…"
+      : "识别任务已受理，正在跟踪状态…"
     setTimeout(
       () => void pollExtractJob(material.id, response.body?.job_id ?? "", token, Date.now(), EXTRACT_POLL_INITIAL_MS),
       EXTRACT_POLL_INITIAL_MS,
     )
   } catch (err) {
     if (isConflictError(err)) {
-      state.error = "材料已删除或状态不允许重新提取。"
+      state.error = "材料已删除或当前状态不允许重新识别。"
     } else {
       state.error = describeApiError(err)
     }
@@ -424,7 +424,7 @@ onBeforeUnmount(() => {
             <div class="material-heading">
               <h5 class="material-name">{{ material.original_filename }}</h5>
               <p class="material-meta">
-                {{ formatMaterialSize(material.byte_size) }} ·
+                {{ materialFormatLabel(material) }} · {{ formatMaterialSize(material.byte_size) }} ·
                 {{ formatDateTime(material.created_at) }}
               </p>
             </div>
@@ -432,7 +432,7 @@ onBeforeUnmount(() => {
           </header>
 
           <p v-if="extractStateText(material) !== ''" class="material-job">
-            重新提取：{{ extractStateText(material) }}
+            重新识别：{{ extractStateText(material) }}
           </p>
           <p v-if="extractStates[material.id]?.error" class="material-parse-error">
             {{ extractStates[material.id]?.error }}
@@ -449,7 +449,7 @@ onBeforeUnmount(() => {
               :disabled="!canReextract(material)"
               @click="reextract(material)"
             >
-              重新提取
+              重新识别内容
             </el-button>
             <el-button size="small" text type="danger" @click="openDelete(material)">
               删除
@@ -476,7 +476,7 @@ onBeforeUnmount(() => {
               <div class="material-heading">
                 <h5 class="material-name">{{ material.original_filename }}</h5>
                 <p class="material-meta">
-                  {{ formatMaterialSize(material.byte_size) }} ·
+                  {{ materialFormatLabel(material) }} · {{ formatMaterialSize(material.byte_size) }} ·
                   创建于 {{ formatDateTime(material.created_at) }}
                 </p>
               </div>
@@ -491,7 +491,11 @@ onBeforeUnmount(() => {
       </section>
     </template>
 
-    <MaterialDetailDrawer :material="detailMaterial" @close="closeDetail" />
+    <MaterialDetailDrawer
+      :material="detailMaterial"
+      :property-name="props.propertyName"
+      @close="closeDetail"
+    />
 
     <MaterialLinkDialog
       :material="linkMaterial"

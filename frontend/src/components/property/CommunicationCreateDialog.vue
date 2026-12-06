@@ -137,15 +137,15 @@ async function submit(): Promise<void> {
   submitError.value = null
   const occurredAt = toOffsetIso(form.occurredAt)
   if (occurredAt === null) {
-    submitError.value = "请选择有效的沟通时间"
+    submitError.value = "请选择沟通日期和时间"
     return
   }
   if (form.content.trim() === "") {
-    submitError.value = "请输入沟通原文"
+    submitError.value = "请填写沟通内容"
     return
   }
   if (form.content.length > 20000) {
-    submitError.value = "沟通原文不能超过 20000 个字符"
+    submitError.value = "沟通内容不能超过 20000 个字符"
     return
   }
   const body: CommunicationCreateInput = {
@@ -241,7 +241,7 @@ watch(
 <template>
   <el-dialog
     :model-value="props.modelValue"
-    title="新建沟通记录"
+    title="记录一次沟通"
     :width="'min(92vw, 620px)'"
     :top="'6vh'"
     :before-close="onBeforeClose"
@@ -256,11 +256,11 @@ watch(
       class="form-alert"
     />
     <p class="form-hint">
-      保存沟通原文与附件引用。候选承诺由 Agent 提取，未审核前不是已确认事实。
+      保存沟通内容和相关材料。系统之后可能从内容里整理出候选事项，但未确认前不会当作事实。
     </p>
 
     <div class="form-row">
-      <label class="form-label" for="communication-occurred-at">沟通时间</label>
+      <label class="form-label" for="communication-occurred-at">沟通日期和时间</label>
       <input
         id="communication-occurred-at"
         v-model="form.occurredAt"
@@ -270,7 +270,7 @@ watch(
     </div>
 
     <div class="form-row">
-      <label class="form-label" for="communication-counterparty">沟通对象</label>
+      <label class="form-label" for="communication-counterparty">与谁沟通</label>
       <el-input
         id="communication-counterparty"
         v-model="form.counterparty"
@@ -297,7 +297,7 @@ watch(
     </div>
 
     <div class="form-row form-row-top">
-      <label class="form-label" for="communication-content">沟通原文</label>
+      <label class="form-label" for="communication-content">沟通内容</label>
       <div class="content-field">
         <el-input
           id="communication-content"
@@ -306,13 +306,13 @@ watch(
           :rows="6"
           :maxlength="20000"
           show-word-limit
-          placeholder="粘贴/输入沟通原文；保存后由 Agent 提取待处置候选"
+          placeholder="粘贴或输入聊天记录、通话要点等原始内容"
         />
       </div>
     </div>
 
     <div class="form-row form-row-top">
-      <label class="form-label">附件</label>
+      <label class="form-label">添加相关材料（选填）</label>
       <div class="content-field">
         <el-select
           v-model="form.attachmentIds"
@@ -320,7 +320,7 @@ watch(
           multiple
           filterable
           :loading="materialsLoading"
-          placeholder="可选：选择已上传的材料作为附件"
+          placeholder="选择已经上传的聊天截图、文件等"
         >
           <el-option
             v-for="material in materials"
@@ -334,7 +334,7 @@ watch(
           </el-option>
         </el-select>
         <p class="field-hint">
-          附件必须是已有材料引用；可先在材料页上传。沟通时间与原文必填。
+          材料需要先在材料页上传；沟通日期时间和沟通内容是必填项。
         </p>
         <el-alert
           v-if="materialsError !== null"

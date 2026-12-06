@@ -56,3 +56,17 @@ export function verificationTextMatchTone(match: VerificationTextMatch): Verific
       return "warning"
   }
 }
+
+/** 核对项状态用普通用户能理解的说法；不改契约码值 */
+export function verificationDispositionLabel(disposition: VerificationDisposition): string {
+  switch (disposition) {
+    case "accepted":
+      return "已确认"
+    case "modified":
+      return "已修改"
+    case "ignored":
+      return "已忽略"
+    case "pending":
+      return "待人工确认"
+  }
+}

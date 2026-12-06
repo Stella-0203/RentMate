@@ -21,6 +21,7 @@ import { describeApiError, isConflictError, isNotFoundError } from "../../utils/
 import { confirmAction } from "../../utils/confirm"
 import { formatMaterialSize } from "../../utils/materials"
 import {
+  verificationDispositionLabel,
   verificationDispositionTone,
   verificationTaskStatusTone,
   verificationTextMatchTone,
@@ -28,7 +29,6 @@ import {
 } from "../../utils/verifications"
 import {
   JOB_STATUS_TEXT,
-  VERIFICATION_DISPOSITION_TEXT,
   VERIFICATION_ITEM_CODE_TEXT,
   VERIFICATION_TEXT_MATCH_TEXT,
 } from "../../types/enums"
@@ -320,9 +320,9 @@ async function loadTasks(silent = false): Promise<void> {
 
 function itemPreview(item: VerificationItem): string {
   if (!item.found) {
-    return item.display_hint?.trim() || "未检索到相关条款"
+    return item.display_hint?.trim() || "未检索到相关条款（可手动补充）"
   }
-  return item.excerpt?.trim() || item.display_hint?.trim() || "已检索到条款"
+  return item.excerpt?.trim() || item.display_hint?.trim() || "已找到相关条款"
 }
 
 function itemEvidenceCount(item: VerificationItem): number {
@@ -532,14 +532,22 @@ onBeforeUnmount(() => {
                   <p v-else class="detail-note">{{ recheckHint }}</p>
                 </div>
                 <p v-if="task.closed_reason === 'user_recheck'" class="detail-note">
-                  该任务已被用户重核替代；新任务已另行创建。
+                  该任务已被用户重新核对替代；新任务已另行创建。
                 </p>
+                <el-alert
+                  v-if="task.status !== 'processing'"
+                  type="info"
+                  :closable="false"
+                  show-icon
+                  title="该核对任务已经结束，只能查看；如需重新判断，请发起新的核对任务。"
+                  class="readonly-alert"
+                />
               </div>
             </header>
 
             <section class="material-card" aria-label="合同材料">
               <div class="material-head">
-                <h5 class="section-title">合同材料</h5>
+                <h5 class="section-title">作为核对依据的合同材料</h5>
                 <MaterialStatusBadge v-if="material !== null" :material="material" />
               </div>
               <p v-if="materialLoading" class="state-loading">正在加载合同材料…</p>
@@ -575,8 +583,12 @@ onBeforeUnmount(() => {
                   <span class="item-head">
                     <span class="item-name">{{ VERIFICATION_ITEM_CODE_TEXT[item.item_code] }}</span>
                     <StatusBadge
-                      :text="VERIFICATION_DISPOSITION_TEXT[item.disposition]"
+                      :text="verificationDispositionLabel(item.disposition)"
                       :tone="verificationDispositionTone(item.disposition)"
+                    />
+                    <StatusBadge
+                      :text="item.found ? '已找到相关条款' : '未检索到相关条款'"
+                      :tone="item.found ? 'success' : 'warning'"
                     />
                     <StatusBadge
                       v-if="item.text_match"
@@ -592,14 +604,14 @@ onBeforeUnmount(() => {
                     证据 {{ itemEvidenceCount(item) }} 条
                   </span>
                 </button>
-                <span class="item-action">查看详情</span>
+                <button type="button" class="item-action" @click="itemId = item.id">查看详情</button>
               </li>
             </ul>
 
             <section v-if="task.unlinked_claims.length > 0" class="unlinked-claims" aria-label="未关联十项的沟通条目">
-              <h5 class="section-title">未关联十项的沟通条目（{{ task.unlinked_claims.length }}）</h5>
+              <h5 class="section-title">没有对应到十项的沟通内容（{{ task.unlinked_claims.length }}）</h5>
               <p class="section-note">
-                这些条目以沟通单方陈述身份参与核对快照，但没有精确匹配十项代码；不参与逐项字面判断。
+                这些内容会作为沟通中的单方陈述参与核对，但没有对应到固定的十项；不参与逐项字面判断。
               </p>
               <ul class="unlinked-list">
                 <li v-for="claim in task.unlinked_claims" :key="claim.claim_id" class="unlinked-item">
@@ -917,10 +929,21 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   padding: 0 12px;
+  border: 0;
   border-left: 1px solid var(--rm-surface-subtle);
+  background: transparent;
   font-size: 12px;
   color: var(--rm-primary-strong);
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.item-action:hover {
+  background: var(--rm-primary-soft);
+}
+
+.readonly-alert {
+  margin-top: 8px;
 }
 
 @media (max-width: 900px) {

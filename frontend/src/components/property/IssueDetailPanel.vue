@@ -42,6 +42,7 @@ import IssueLinkDialog from "./IssueLinkDialog.vue"
 import type {
   Issue,
   IssueLink,
+  IssueLinkTargetType,
   ItemDetail,
   Material,
 } from "../../types/api"
@@ -67,6 +68,7 @@ const logError = ref<string | null>(null)
 const logSubmitting = ref(false)
 const evidenceBusyKey = ref<string | null>(null)
 const linkDialogOpen = ref(false)
+const linkInitialType = ref<IssueLinkTargetType | null>(null)
 
 const itemEvidence = ref<ItemDetail | null>(null)
 const materialEvidence = ref<Material | null>(null)
@@ -113,6 +115,11 @@ function linkKey(link: IssueLink, index: number): string {
   return `${link.target_type ?? "unknown"}:${link.target_id ?? "unknown"}:${index}`
 }
 
+function openLinkDialog(type: IssueLinkTargetType | null = null): void {
+  linkInitialType.value = type
+  linkDialogOpen.value = true
+}
+
 function isNavigable(link: IssueLink): boolean {
   if (link.target_id === undefined || link.target_id === "") {
     return false
@@ -127,11 +134,11 @@ function isNavigable(link: IssueLink): boolean {
 function evidenceActionText(link: IssueLink): string {
   switch (link.target_type) {
     case "information_item":
-      return "查看来源"
+      return "查看档案来源"
     case "material":
-      return "查看原文"
+      return "查看材料原文"
     case "viewing_record":
-      return "查看看房"
+      return "查看看房记录"
     default:
       return ""
   }
@@ -220,11 +227,11 @@ async function submitLog(): Promise<void> {
   }
   const content = logDraft.value.trim()
   if (content === "") {
-    logError.value = "请填写处理日志内容"
+    logError.value = "请填写跟进记录"
     return
   }
   if (content.length > 2000) {
-    logError.value = "处理日志不能超过 2000 个字符"
+    logError.value = "跟进记录不能超过 2000 个字符"
     return
   }
   logSubmitting.value = true
@@ -240,7 +247,7 @@ async function submitLog(): Promise<void> {
       return
     }
     logDraft.value = ""
-    ElMessage.success("已追加处理日志")
+    ElMessage.success("已追加跟进记录")
     await loadIssue(true)
     if (issue.value !== null) {
       emit("updated", issue.value)
@@ -338,7 +345,7 @@ watch(
         </div>
         <p v-if="issue !== null" class="detail-meta">
           <template v-if="issue.created_at">创建于 {{ formatDateTime(issue.created_at) }} · </template>
-          依据 {{ links.length }} · 日志 {{ sortedLogs.length }}
+          相关依据 {{ links.length }} · 跟进 {{ sortedLogs.length }}
         </p>
       </div>
       <el-button size="small" @click="emit('close')">收起</el-button>
@@ -363,7 +370,7 @@ watch(
       />
 
       <section class="detail-section" aria-label="问题描述">
-        <h5 class="section-title">描述</h5>
+        <h5 class="section-title">问题情况</h5>
         <p v-if="(issue.description ?? '').trim() !== ''" class="description">
           {{ issue.description }}
         </p>
@@ -398,15 +405,26 @@ watch(
 
       <section class="detail-section" aria-label="问题依据">
         <div class="section-head">
-          <h5 class="section-title">依据（{{ links.length }}）</h5>
-          <el-button size="small" type="primary" plain @click="linkDialogOpen = true">
-            新增依据
-          </el-button>
+          <h5 class="section-title">相关依据（{{ links.length }}）</h5>
+          <div class="evidence-actions">
+            <el-button size="small" plain @click="openLinkDialog('material')">
+              添加相关材料
+            </el-button>
+            <el-button size="small" plain @click="openLinkDialog('viewing_record')">
+              关联看房记录
+            </el-button>
+            <el-button size="small" plain @click="openLinkDialog('information_item')">
+              关联档案信息
+            </el-button>
+            <el-button size="small" type="primary" plain @click="openLinkDialog(null)">
+              更多依据
+            </el-button>
+          </div>
         </div>
         <EmptyState
           v-if="links.length === 0"
-          title="暂无依据"
-          description="手动创建的问题可以没有依据。"
+          title="暂无相关依据"
+          description="可以添加相关材料、关联看房记录，或从更多依据里选择其他内容。"
           compact
         />
         <ul v-else class="evidence-list">
@@ -429,19 +447,19 @@ watch(
             >
               {{ evidenceActionText(link) }}
             </el-button>
-            <span v-else class="evidence-note">只读依据</span>
+            <span v-else class="evidence-note">只读内容</span>
           </li>
         </ul>
       </section>
 
       <section class="detail-section" aria-label="处理日志">
         <div class="section-head">
-          <h5 class="section-title">处理日志（{{ sortedLogs.length }}）</h5>
+          <h5 class="section-title">跟进记录（{{ sortedLogs.length }}）</h5>
         </div>
         <EmptyState
           v-if="sortedLogs.length === 0"
-          title="暂无处理日志"
-          description="处理过程中可追加日志，记录联系、核对或结论；日志不会改变问题状态。"
+          title="暂无跟进记录"
+          description="记录联系房东、确认维修、复查结果等；跟进不会改变问题状态。"
           compact
         />
         <ul v-else class="log-list">
@@ -458,7 +476,7 @@ watch(
             :rows="2"
             maxlength="2000"
             show-word-limit
-            placeholder="记录本次处理（如联系中介、确认维修结果）"
+            placeholder="记录本次跟进，例如：已联系中介、房东答应周末维修"
           />
           <el-alert
             v-if="logError !== null"
@@ -476,7 +494,7 @@ watch(
               :loading="logSubmitting"
               @click="submitLog"
             >
-              追加日志
+              追加跟进记录
             </el-button>
           </div>
         </div>
@@ -496,6 +514,7 @@ watch(
       :issue-id="issueId"
       :pid="pid"
       :existing-links="links"
+      :initial-target-type="linkInitialType"
       @close="linkDialogOpen = false"
       @linked="onEvidenceLinked"
     />
@@ -561,6 +580,14 @@ watch(
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.evidence-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .section-title {

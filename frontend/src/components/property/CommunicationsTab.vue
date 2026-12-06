@@ -173,7 +173,7 @@ async function requestSelect(id: string): Promise<void> {
   if (hasDraft()) {
     const discard = await confirmAction({
       title: "放弃未保存版本",
-      message: "当前有新版本内容未保存，切换沟通后将丢失。",
+      message: "当前有未保存的补充内容，切换沟通后会丢失。",
       confirmText: "放弃内容",
       cancelText: "继续编辑",
     })
@@ -270,7 +270,7 @@ async function openCreateDialog(): Promise<void> {
   if (hasDraft()) {
     const discard = await confirmAction({
       title: "放弃未保存版本",
-      message: "当前有新版本内容未保存，新建沟通后将丢失。",
+      message: "当前有未保存的补充内容，新建沟通后会丢失。",
       confirmText: "放弃并新建",
       cancelText: "继续编辑",
     })
@@ -290,11 +290,11 @@ async function submitVersion(): Promise<void> {
   }
   const content = newVersionContent.value.trim()
   if (content === "") {
-    versionError.value = "请输入新版本内容"
+    versionError.value = "请填写补充内容"
     return
   }
   if (content.length > 20000) {
-    versionError.value = "新版本内容不能超过 20000 个字符"
+    versionError.value = "补充内容不能超过 20000 个字符"
     return
   }
   versionSubmitting.value = true
@@ -312,27 +312,31 @@ async function submitVersion(): Promise<void> {
       versionError.value = "新版本响应为空，请重试"
       return
     }
-    if ("current_version" in body) {
-      applyCommunication(body)
-      selectedVersionId.value = body.current_version.id
-    } else {
-      const merged = new Map<string, CommunicationVersion>()
-      for (const version of normalizeVersions(communication)) {
-        merged.set(version.id, version)
-      }
-      merged.set(body.id, body)
-      const updated: Communication = {
-        ...communication,
-        current_version: body,
-        versions: Array.from(merged.values()).sort(
-          (left, right) => left.version_no - right.version_no,
-        ),
-      }
-      applyCommunication(updated)
-      selectedVersionId.value = body.id
+    // 统一合并：无论返回完整沟通还是单个版本，都把新版本并入现有版本列表，
+    // 并用新对象替换选中项，避免 Mock 活引用导致版本页签不刷新。
+    const base: Communication = "current_version" in body ? body : communication
+    const current: CommunicationVersion = "current_version" in body ? body.current_version : body
+    const merged = new Map<string, CommunicationVersion>()
+    for (const version of normalizeVersions(base)) {
+      merged.set(version.id, { ...version })
     }
+    for (const version of normalizeVersions(communication)) {
+      if (!merged.has(version.id)) {
+        merged.set(version.id, { ...version })
+      }
+    }
+    merged.set(current.id, { ...current })
+    const updated: Communication = {
+      ...base,
+      current_version: { ...current },
+      versions: Array.from(merged.values()).sort(
+        (left, right) => left.version_no - right.version_no,
+      ),
+    }
+    applyCommunication(updated)
+    selectedVersionId.value = current.id
     newVersionContent.value = ""
-    ElMessage.success("已追加新版本；旧版本原文保留")
+    ElMessage.success("已保存补充内容；旧版本原文保留")
   } catch (err) {
     versionError.value = describeApiError(err)
   } finally {
@@ -389,7 +393,7 @@ onBeforeRouteUpdate(async (to, from) => {
   }
   return await confirmAction({
     title: "离开沟通页",
-    message: "当前有新版本内容未保存，离开后将丢失。",
+    message: "当前有未保存的补充内容，离开后会丢失。",
     confirmText: "放弃并离开",
     cancelText: "继续编辑",
   })
@@ -401,7 +405,7 @@ onBeforeRouteLeave(async () => {
   }
   return await confirmAction({
     title: "离开沟通页",
-    message: "当前有新版本内容未保存，离开后将丢失。",
+    message: "当前有未保存的补充内容，离开后会丢失。",
     confirmText: "放弃并离开",
     cancelText: "继续编辑",
   })
@@ -450,7 +454,7 @@ onBeforeUnmount(() => {
       <EmptyState
         v-if="communications.length === 0"
         title="还没有沟通记录"
-        description="点击“新建沟通”记录一次与房东/中介的沟通原文和附件。"
+        description="记录一次与房东或中介的沟通内容，并附上聊天截图、文件等材料。"
         compact
       >
         <el-button type="primary" class="rm-brand-btn" @click="openCreateDialog">
@@ -498,7 +502,7 @@ onBeforeUnmount(() => {
 
           <section class="detail-section" aria-label="沟通版本">
             <header class="section-head">
-              <h5 class="section-title">沟通版本</h5>
+              <h5 class="section-title">沟通内容版本</h5>
             </header>
 
             <div class="version-tabs" role="tablist" aria-label="沟通版本列表">
@@ -512,7 +516,7 @@ onBeforeUnmount(() => {
                 :aria-selected="version.id === selectedVersionId"
                 @click="selectedVersionId = version.id"
               >
-                <span class="version-no">v{{ version.version_no }}</span>
+                <span class="version-no">第 {{ version.version_no }} 版</span>
                 <span v-if="version.id === selectedCommunication.current_version.id" class="version-current">
                   当前
                 </span>
@@ -522,7 +526,7 @@ onBeforeUnmount(() => {
 
             <template v-if="selectedVersion !== null">
               <p class="version-meta">
-                {{ isCurrentVersion ? "当前版本" : "历史版本（只读）" }} ·
+                {{ isCurrentVersion ? "当前内容" : "历史内容（只读）" }} ·
                 {{ formatDateTime(selectedVersion.created_at) }}
               </p>
               <pre class="version-content">{{ selectedVersion.content }}</pre>
@@ -535,8 +539,11 @@ onBeforeUnmount(() => {
                 :rows="3"
                 :maxlength="20000"
                 show-word-limit
-                placeholder="填写修改后的沟通内容，保存后生成新版本"
+                placeholder="补充或修正沟通内容；保存后会保留旧版本"
               />
+              <p class="section-note">
+                原始沟通内容不会丢失；保存后会生成一个新版本，历史内容仍可切换查看。
+              </p>
               <p v-if="versionError !== null" class="field-error">{{ versionError }}</p>
               <div class="version-actions">
                 <el-button
@@ -546,7 +553,7 @@ onBeforeUnmount(() => {
                   :disabled="newVersionContent.trim() === ''"
                   @click="submitVersion"
                 >
-                  追加新版本
+                  保存补充内容
                 </el-button>
               </div>
             </div>
@@ -554,7 +561,7 @@ onBeforeUnmount(() => {
 
           <section class="detail-section" aria-label="沟通附件">
             <header class="section-head">
-              <h5 class="section-title">附件</h5>
+              <h5 class="section-title">相关材料</h5>
               <span class="section-count">{{ (selectedCommunication.attachments ?? []).length }} 个</span>
             </header>
 

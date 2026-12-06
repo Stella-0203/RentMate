@@ -852,7 +852,7 @@ onBeforeUnmount(() => {
         <div class="toolbar-actions">
           <el-button size="small" :loading="refreshing" @click="reloadArchive()">刷新</el-button>
           <el-button size="small" type="primary" class="rm-brand-btn" @click="manualOpen = true">
-            手动录入
+            添加信息
           </el-button>
         </div>
       </div>

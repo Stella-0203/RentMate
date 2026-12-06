@@ -20,7 +20,8 @@ import {
   CLAIM_DISPOSITION_TEXT,
   CLAIM_TYPE_TEXT,
   ISSUE_LINK_TARGET_TYPE_TEXT,
-  ISSUE_STATUS_TEXT,
+  ITEM_CONFIRM_STATUS_TEXT,
+  MATERIAL_PARSE_STATUS_TEXT,
   VERIFICATION_ITEM_CODE_TEXT,
 } from "../../types/enums"
 import type {
@@ -42,6 +43,8 @@ const props = defineProps<{
   issueId: string
   pid: string
   existingLinks: readonly IssueLink[]
+  /** 从详情页的具体入口打开时，直接定位到该依据类型 */
+  initialTargetType?: IssueLinkTargetType | null
 }>()
 
 const emit = defineEmits<{
@@ -55,9 +58,17 @@ interface LinkTargetOption {
   description: string
 }
 
+const TARGET_TYPE_LABELS: Record<IssueLinkTargetType, string> = {
+  information_item: "房源档案信息",
+  material: "相关材料",
+  viewing_record: "看房记录",
+  extracted_claim: "观察 / 沟通条目",
+  verification_item: "合同核对项",
+}
+
 const TARGET_TYPE_OPTIONS = (
-  Object.entries(ISSUE_LINK_TARGET_TYPE_TEXT) as [IssueLinkTargetType, string][]
-).map(([value, label]) => ({ value, label }))
+  Object.keys(ISSUE_LINK_TARGET_TYPE_TEXT) as IssueLinkTargetType[]
+).map((value) => ({ value, label: TARGET_TYPE_LABELS[value] }))
 
 const targetType = ref<IssueLinkTargetType | "">("")
 const targetId = ref("")
@@ -71,7 +82,7 @@ const optionCache = new Map<IssueLinkTargetType, LinkTargetOption[]>()
 let optionsSeq = 0
 
 const targetTypeLabel = computed(() =>
-  targetType.value === "" ? "" : ISSUE_LINK_TARGET_TYPE_TEXT[targetType.value],
+  targetType.value === "" ? "" : TARGET_TYPE_LABELS[targetType.value],
 )
 
 const existingKeys = computed(
@@ -203,7 +214,7 @@ async function fetchTargetOptions(type: IssueLinkTargetType): Promise<LinkTarget
     return (items ?? []).map((item) => ({
       id: item.id,
       label: item.name,
-      description: `${item.category} · ${item.confirm_status}`,
+      description: `${item.category} · ${ITEM_CONFIRM_STATUS_TEXT[item.confirm_status]}`,
     }))
   }
 
@@ -217,7 +228,7 @@ async function fetchTargetOptions(type: IssueLinkTargetType): Promise<LinkTarget
       .map((material) => ({
         id: material.id,
         label: material.original_filename,
-        description: material.parse_status,
+        description: MATERIAL_PARSE_STATUS_TEXT[material.parse_status],
       }))
   }
 
@@ -343,6 +354,10 @@ watch(
   (open) => {
     if (open) {
       resetState()
+      if (props.initialTargetType !== undefined && props.initialTargetType !== null) {
+        targetType.value = props.initialTargetType
+        onTargetTypeChange()
+      }
     }
   },
   { immediate: true },
@@ -352,22 +367,22 @@ watch(
 <template>
   <el-dialog
     :model-value="props.open"
-    title="新增问题依据"
+    title="添加相关问题依据"
     :width="'min(92vw, 600px)'"
     :top="'6vh'"
     @update:model-value="onVisibleChange"
   >
     <div class="issue-link-dialog">
       <p class="dialog-desc">
-        依据只关联当前计划内可访问的来源对象；是否需要新增依据由你判断，系统不自动推荐。
+        选择要关联到这个问题上的内容。只列出当前房源/计划里真实存在的材料、看房记录或档案信息。
       </p>
 
       <div class="form-row">
-        <label class="form-label" for="issue-link-type">依据类型</label>
+        <label class="form-label" for="issue-link-type">关联什么</label>
         <el-select
           id="issue-link-type"
           v-model="targetType"
-          placeholder="选择依据类型"
+          placeholder="选择要关联的内容类型"
           class="full-select"
           @change="onTargetTypeChange"
         >
@@ -389,7 +404,7 @@ watch(
           filterable
           :loading="optionsLoading"
           :disabled="targetType === '' || optionsLoading || optionsError !== null"
-          placeholder="选择要关联的来源"
+          placeholder="选择要关联的具体内容"
         >
           <el-option
             v-for="option in options"

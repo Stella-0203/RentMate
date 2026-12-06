@@ -17,14 +17,16 @@ import { useRoute, useRouter } from "vue-router"
 import { ElMessage } from "element-plus"
 import { fetchAllPages } from "../../utils/paging"
 import { describeApiError } from "../../utils/errors"
-import { cloneIssue } from "../../utils/issues"
+import { ISSUE_STATUS_TONE, cloneIssue } from "../../utils/issues"
+import { ISSUE_STATUS_TEXT } from "../../types/enums"
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
+import StatusBadge from "../StatusBadge.vue"
 import IssueCreateDialog from "./IssueCreateDialog.vue"
 import IssueDetailPanel from "./IssueDetailPanel.vue"
 import type { Issue, IssueStatus } from "../../types/api"
 
-const props = defineProps<{ pid: string }>()
+const props = defineProps<{ pid: string; propertyName?: string }>()
 
 const route = useRoute()
 const router = useRouter()
@@ -57,6 +59,25 @@ const columns = computed(() =>
     issues: issues.value.filter((issue) => issue.status === column.status),
   })),
 )
+
+function linkCount(issue: Issue, targetType: string): number {
+  return (issue.links ?? []).filter((link) => link.target_type === targetType).length
+}
+
+function materialCount(issue: Issue): number {
+  return linkCount(issue, "material")
+}
+
+function viewingCount(issue: Issue): number {
+  return linkCount(issue, "viewing_record")
+}
+
+function latestFollowUp(issue: Issue): string {
+  const logs = (issue.logs ?? []).filter((log) => (log.content ?? "").trim() !== "")
+  const last = logs[logs.length - 1]
+  const content = last?.content?.trim() ?? ""
+  return content.length > 60 ? `${content.slice(0, 60)}…` : content
+}
 
 const selectedIssue = computed(
   () => issues.value.find((issue) => issue.id === expandedId.value) ?? null,
@@ -298,12 +319,23 @@ onBeforeUnmount(() => {
               >
                 <span class="issue-card-top">
                   <span class="issue-title">{{ issue.title }}</span>
+                  <StatusBadge
+                    :text="ISSUE_STATUS_TEXT[issue.status]"
+                    :tone="ISSUE_STATUS_TONE[issue.status]"
+                  />
+                </span>
+                <span class="issue-property">
+                  房源：{{ props.propertyName?.trim() || "当前房源" }}
                 </span>
                 <span v-if="descriptionPreview(issue) !== ''" class="issue-desc">
                   {{ descriptionPreview(issue) }}
                 </span>
+                <span v-if="latestFollowUp(issue) !== ''" class="issue-followup">
+                  最近跟进：{{ latestFollowUp(issue) }}
+                </span>
                 <span class="issue-meta">
-                  依据 {{ (issue.links ?? []).length }} · 日志 {{ (issue.logs ?? []).length }}
+                  材料 {{ materialCount(issue) }} · 看房记录 {{ viewingCount(issue) }} ·
+                  跟进 {{ (issue.logs ?? []).length }}
                   <template v-if="issue.created_at">
                     · {{ formatDateTime(issue.created_at) }}
                   </template>
@@ -487,6 +519,21 @@ onBeforeUnmount(() => {
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
+}
+
+.issue-property {
+  font-size: 11.5px;
+  color: var(--rm-text-muted);
+  line-height: 1.5;
+}
+
+.issue-followup {
+  font-size: 11.5px;
+  color: var(--rm-text-secondary);
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .issue-meta {

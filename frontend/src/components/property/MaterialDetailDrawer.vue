@@ -11,11 +11,15 @@ import StatusBadge from "../StatusBadge.vue"
 import MaterialStatusBadge from "./MaterialStatusBadge.vue"
 import MaterialContentPanel from "./MaterialContentPanel.vue"
 import MaterialClaimsPanel from "./MaterialClaimsPanel.vue"
-import { formatMaterialSize, materialStatusText } from "../../utils/materials"
+import { formatMaterialSize, materialFormatLabel, materialStatusText } from "../../utils/materials"
 import { JOB_STATUS_TEXT, JOB_TASK_TYPE_TEXT, MATERIAL_ORIGIN_TEXT } from "../../types/enums"
 import type { Material } from "../../types/api"
 
-const props = defineProps<{ material: Material | null }>()
+const props = defineProps<{
+  material: Material | null
+  /** 当前房源名称，用于在详情中说明归属 */
+  propertyName?: string
+}>()
 
 const emit = defineEmits<{ (event: "close"): void }>()
 
@@ -51,43 +55,47 @@ const statusText = computed(() =>
         <div class="summary-line">
           <MaterialStatusBadge :material="props.material" />
           <StatusBadge :text="`来源：${MATERIAL_ORIGIN_TEXT[props.material.origin]}`" />
-          <StatusBadge v-if="props.material.is_deleted" text="墓碑记录" tone="danger" />
+          <StatusBadge v-if="props.material.is_deleted" text="已删除（仅保留记录）" tone="danger" />
         </div>
         <dl class="meta-grid">
+          <div v-if="props.propertyName" class="meta-item">
+            <dt>所属房源</dt>
+            <dd>{{ props.propertyName }}</dd>
+          </div>
           <div class="meta-item">
             <dt>文件名</dt>
             <dd>{{ props.material.original_filename }}</dd>
           </div>
           <div class="meta-item">
-            <dt>类型</dt>
-            <dd>{{ props.material.mime_type }}</dd>
+            <dt>格式</dt>
+            <dd>{{ materialFormatLabel(props.material) }}</dd>
           </div>
           <div class="meta-item">
             <dt>大小</dt>
             <dd>{{ formatMaterialSize(props.material.byte_size) }}</dd>
           </div>
           <div class="meta-item">
-            <dt>创建时间</dt>
+            <dt>上传时间</dt>
             <dd>{{ formatDateTime(props.material.created_at) }}</dd>
           </div>
           <div class="meta-item">
-            <dt>解析状态</dt>
+            <dt>处理状态</dt>
             <dd>{{ statusText }}</dd>
           </div>
           <div class="meta-item">
-            <dt>最近任务</dt>
+            <dt>最近处理</dt>
             <dd v-if="job !== null">
               {{ JOB_TASK_TYPE_TEXT[job.task_type] }} · {{ JOB_STATUS_TEXT[job.status] }} ·
               第 {{ job.attempt }} / {{ job.max_attempts }} 次
             </dd>
-            <dd v-else>无提取任务</dd>
+            <dd v-else>尚未开始提取</dd>
           </div>
         </dl>
         <p v-if="job !== null && job.error_message" class="job-error">
-          任务错误：{{ job.error_message }}
+          处理失败原因：{{ job.error_message }}
         </p>
         <p v-if="props.material.parse_error" class="job-error">
-          解析错误：{{ props.material.parse_error }}
+          文件解析失败原因：{{ props.material.parse_error }}
         </p>
       </section>
 

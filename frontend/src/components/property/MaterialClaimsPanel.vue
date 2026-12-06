@@ -106,9 +106,9 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
   <section class="material-claims" aria-label="材料提取事项">
     <header class="claims-head">
       <div>
-        <h4 class="section-title">提取事项（{{ items.length }}）</h4>
+        <h4 class="section-title">从材料中整理出的信息（{{ items.length }}）</h4>
         <p v-if="otherItems.length > 0" class="section-desc">
-          待确认候选不是已确认档案。
+          下面这些信息还没有确认，不能当作已确认事实。
         </p>
       </div>
       <el-button size="small" :disabled="loading" @click="loadItems">刷新</el-button>
@@ -125,14 +125,14 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
     <template v-else>
       <EmptyState
         v-if="items.length === 0"
-        title="暂无提取事项"
-        description="该材料尚未产生可展示的信息项。"
+        title="这份材料还没有整理出信息"
+        description="上传或识别后，这里会显示材料里提到的信息。"
         compact
       />
 
       <template v-else>
         <section v-if="confirmedItems.length > 0" class="confirmed-section">
-          <h5 class="group-title">已确认事项（{{ confirmedItems.length }}）</h5>
+          <h5 class="group-title">已确认的信息（{{ confirmedItems.length }}）</h5>
           <div class="confirmed-card">
             <div
               v-for="item in confirmedItems"
@@ -163,7 +163,7 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
         </section>
 
         <section v-if="otherItems.length > 0" class="other-section">
-          <h5 class="group-title">待确认及其他事项（{{ otherItems.length }}）</h5>
+          <h5 class="group-title">待确认或其他信息（{{ otherItems.length }}）</h5>
           <ul class="claim-list">
             <li v-for="item in otherItems" :key="item.id" class="claim-item">
               <div class="claim-main">
@@ -194,8 +194,8 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
 
           <p class="claims-note">
             材料级候选没有独立处置接口；如需确认、排除或复核，请到
-            <router-link v-if="archiveLink !== ''" :to="archiveLink" class="archive-link">档案页签</router-link>
-            <span v-else>档案页签</span>
+            <router-link v-if="archiveLink !== ''" :to="archiveLink" class="archive-link">去档案处理</router-link>
+            <span v-else>去档案处理</span>
             按信息项操作。本面板不自动确认，也不把候选内容当作已知事实。
           </p>
         </section>

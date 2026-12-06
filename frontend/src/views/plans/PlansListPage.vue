@@ -14,6 +14,7 @@
  */
 import { computed, onMounted, reactive, ref } from "vue"
 import { useRouter } from "vue-router"
+import { ElMessage } from "element-plus"
 import type { FormInstance, FormRules } from "element-plus"
 import { apiRequest, ApiClientError } from "../../api/client"
 import AppShell from "../../components/AppShell.vue"
@@ -184,6 +185,7 @@ async function handleCreate(): Promise<void> {
       },
     })
     dialogVisible.value = false
+    ElMessage.success("计划已创建，可以继续添加需求和候选房源")
     // Mock 为尾部追加：按创建前 total 计算新计划所在最后一页并切换，保证新计划可见；
     // 数据不足一页时结果仍为第一页（ceil((total+1)/size) = 1）
     page.value = Math.ceil((total.value + 1) / size.value)
@@ -246,7 +248,7 @@ async function handleCreate(): Promise<void> {
                 {{ [plan.city, plan.area].filter(Boolean).join(" · ") }}
               </p>
               <p v-if="plan.note !== null" class="plan-note">{{ plan.note }}</p>
-              <p class="plan-meta">需求 {{ plan.requirement_count }} · 房源 {{ plan.property_count }}</p>
+              <p class="plan-meta">{{ plan.requirement_count }} 条需求 · {{ plan.property_count }} 套房源</p>
               <p class="plan-time">创建于 {{ formatDateTime(plan.created_at) }}</p>
             </el-card>
           </div>
@@ -254,7 +256,7 @@ async function handleCreate(): Promise<void> {
 
         <section class="plan-section">
           <h2>演示计划</h2>
-          <p class="section-hint">以下为系统内置的演示数据，仅供预览。</p>
+          <p class="section-hint">这些是系统内置的示例数据，可以点开查看完整流程。</p>
           <div v-if="demoPlans.length === 0" class="section-empty">当前页暂无演示计划</div>
           <div v-else class="plan-grid">
             <el-card
@@ -271,7 +273,7 @@ async function handleCreate(): Promise<void> {
                 {{ [plan.city, plan.area].filter(Boolean).join(" · ") }}
               </p>
               <p v-if="plan.note !== null" class="plan-note">{{ plan.note }}</p>
-              <p class="plan-meta">需求 {{ plan.requirement_count }} · 房源 {{ plan.property_count }}</p>
+              <p class="plan-meta">{{ plan.requirement_count }} 条需求 · {{ plan.property_count }} 套房源</p>
               <p class="plan-time">创建于 {{ formatDateTime(plan.created_at) }}</p>
             </el-card>
           </div>
@@ -293,17 +295,23 @@ async function handleCreate(): Promise<void> {
     <el-dialog v-model="dialogVisible" title="新建租房计划" :width="'min(92vw, 480px)'">
       <el-alert v-if="submitError" type="error" :title="submitError" show-icon class="form-alert" />
       <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-position="top">
-        <el-form-item label="计划名称" prop="name" :error="serverErrors.name">
-          <el-input v-model.trim="createForm.name" maxlength="80" show-word-limit placeholder="1-80 个字符" />
+        <p class="form-hint">带「必填」的是必须填写的内容；城市、区域和补充说明可以之后再补。</p>
+        <el-form-item label="计划名称" prop="name" :error="serverErrors.name" required>
+          <el-input v-model.trim="createForm.name" maxlength="80" show-word-limit placeholder="例如：深圳南山租房 2026" />
         </el-form-item>
-        <el-form-item label="城市" prop="city" :error="serverErrors.city">
-          <el-input v-model.trim="createForm.city" placeholder="可选" />
+        <el-form-item label="城市（选填）" prop="city" :error="serverErrors.city">
+          <el-input v-model.trim="createForm.city" placeholder="例如：深圳" />
         </el-form-item>
-        <el-form-item label="区域" prop="area" :error="serverErrors.area">
-          <el-input v-model.trim="createForm.area" placeholder="可选" />
+        <el-form-item label="目标区域（选填）" prop="area" :error="serverErrors.area">
+          <el-input v-model.trim="createForm.area" placeholder="例如：南山区" />
         </el-form-item>
-        <el-form-item label="备注" prop="note" :error="serverErrors.note">
-          <el-input v-model.trim="createForm.note" placeholder="可选" />
+        <el-form-item label="补充说明（选填）" prop="note" :error="serverErrors.note">
+          <el-input
+            v-model.trim="createForm.note"
+            type="textarea"
+            :rows="2"
+            placeholder="例如：预算 8000/月，科技园通勤 30 分钟内，12 月入住"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -445,6 +453,13 @@ async function handleCreate(): Promise<void> {
 
 .form-alert {
   margin-bottom: 16px;
+}
+
+.form-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--rm-text-secondary);
+  line-height: 1.6;
 }
 
 /* 统一断点（阶段六 §4.3）：≤768px 单列；769–1200px 两列；>1200px 自适应桌面网格 */

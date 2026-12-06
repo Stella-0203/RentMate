@@ -17,10 +17,9 @@ import {
 } from "../../utils/errors"
 import { confirmAction } from "../../utils/confirm"
 import { fetchAllPages } from "../../utils/paging"
-import { verificationDispositionTone, verificationTextMatchTone } from "../../utils/verifications"
+import { verificationDispositionLabel, verificationDispositionTone, verificationTextMatchTone } from "../../utils/verifications"
 import {
   ITEM_CONFIRM_STATUS_TEXT,
-  VERIFICATION_DISPOSITION_TEXT,
   VERIFICATION_EVIDENCE_ROLE_TEXT,
   VERIFICATION_ITEM_CODE_TEXT,
   VERIFICATION_TEXT_MATCH_TEXT,
@@ -278,8 +277,8 @@ async function submitDisposition(action: "accept" | "modify" | "ignore" | "manua
         : action === "ignore"
           ? "已忽略该项"
           : action === "manual"
-            ? "已保存手填摘录（状态为已修改）"
-            : "已保存修改后的摘录（状态为已修改）",
+            ? "已保存手动填写的合同内容"
+            : "已保存修改后的合同内容",
     )
   } catch (err) {
     if (isNotFoundError(err)) {
@@ -324,7 +323,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
           <div class="title-row">
             <h4 class="item-title">{{ VERIFICATION_ITEM_CODE_TEXT[item.item_code] }}</h4>
             <StatusBadge
-              :text="VERIFICATION_DISPOSITION_TEXT[item.disposition]"
+              :text="verificationDispositionLabel(item.disposition)"
               :tone="verificationDispositionTone(item.disposition)"
             />
           </div>
@@ -353,7 +352,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
         </section>
 
         <section class="drawer-section" aria-label="合同摘录">
-          <h4 class="section-title">合同摘录</h4>
+          <h4 class="section-title">合同里的相关原文</h4>
           <p v-if="item.excerpt" class="excerpt">{{ item.excerpt }}</p>
           <EmptyState v-else title="没有摘录" description="未检索到相关条款时不提供摘录。" compact />
           <p v-if="item.manual_excerpt" class="manual-excerpt">
@@ -362,7 +361,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
         </section>
 
         <section class="drawer-section" aria-label="档案值">
-          <h4 class="section-title">档案有效值</h4>
+          <h4 class="section-title">对应的房源档案信息</h4>
           <p class="archive-link-status">
             {{ item.archive_link_status === "linked" ? "已关联档案信息" : "未关联档案信息" }}
           </p>
@@ -376,7 +375,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
               clearable
               class="archive-select"
               :loading="archiveItemsLoading"
-              placeholder="选择本房源档案信息项"
+              placeholder="选择对应的房源信息"
             >
               <el-option
                 v-for="candidate in archiveItems"
@@ -392,7 +391,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
               :disabled="selectedArchiveId === '' || !canEdit"
               @click="linkArchiveItem"
             >
-              关联
+              关联对应的房源信息
             </el-button>
             <el-button
               v-if="item.archive_link_status === 'linked'"
@@ -401,7 +400,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
               :disabled="!canEdit"
               @click="clearArchiveLink"
             >
-              清除关联
+              取消关联
             </el-button>
           </div>
           <el-alert
@@ -415,7 +414,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
         </section>
 
         <section class="drawer-section" aria-label="核对证据">
-          <h4 class="section-title">证据（{{ item.evidence.length }}）</h4>
+          <h4 class="section-title">相关证据（{{ item.evidence.length }}）</h4>
           <EmptyState v-if="item.evidence.length === 0" title="暂无可展示证据" compact />
           <ul v-else class="evidence-list">
             <li v-for="(evidence, index) in item.evidence" :key="`${index}-${evidence.role ?? 'role'}`" class="evidence-item">
@@ -432,9 +431,13 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
         <section class="drawer-section" aria-label="逐项处置">
           <h4 class="section-title">逐项处置</h4>
           <p class="section-desc">只影响本核对项，不修改档案，也不判断合同法律效力。</p>
-          <p v-if="!canEdit" class="section-desc">
-            当前任务或该项已结束处置，不能再次修改；如需重新判断，请发起新的核对任务。
-          </p>
+          <el-alert
+            v-if="!canEdit"
+            type="info"
+            :closable="false"
+            show-icon
+            title="该核对任务或这一项已经结束处理，只能查看；如需重新判断，请发起新的核对任务。"
+          />
           <template v-else>
           <div class="disposition-actions">
             <el-button
@@ -444,34 +447,34 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
               :disabled="submitting"
               @click="submitDisposition('accept')"
             >
-              接受
+              确认这段合同内容
             </el-button>
             <el-button
               size="small"
               :disabled="submitting"
               @click="openMode('modify')"
             >
-              修改摘录
+              修改识别出的合同内容
             </el-button>
             <el-button
               size="small"
               :disabled="submitting"
               @click="submitDisposition('ignore')"
             >
-              忽略
+              暂不处理此项
             </el-button>
             <el-button
               size="small"
               :disabled="submitting"
               @click="openMode('manual')"
             >
-              手填摘录
+              手动填写合同内容
             </el-button>
           </div>
 
           <div v-if="mode !== null" class="disposition-form">
             <label class="form-label" for="verification-excerpt">
-              {{ mode === "manual" ? "手填摘录" : "修改后的摘录" }}
+              {{ mode === "manual" ? "手动填写合同内容" : "修改后的合同内容" }}
             </label>
             <el-input
               id="verification-excerpt"
@@ -481,14 +484,14 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
               maxlength="2000"
               show-word-limit
               :placeholder="
-                mode === 'manual' ? '填写合同中实际看到的条款摘录' : '修改摘录内容'
+                mode === 'manual' ? '填写合同中实际看到的条款内容' : '修改识别出的合同内容'
               "
             />
             <el-input
               v-model="noteDraft"
               maxlength="500"
               show-word-limit
-              placeholder="处置备注（可选）"
+              placeholder="处理备注（可选）"
             />
             <div class="form-actions">
               <el-button size="small" :disabled="submitting" @click="cancelMode">取消</el-button>
@@ -510,7 +513,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
         </section>
 
         <p v-if="item.disposition_note" class="disposition-note">
-          处置备注：{{ item.disposition_note }}
+          处理备注：{{ item.disposition_note }}
         </p>
       </template>
     </div>
@@ -656,6 +659,16 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
   margin: 0;
   font-size: 12px;
   color: var(--rm-warning);
+  line-height: 1.6;
+}
+
+.found-note {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
+  font-size: 12px;
+  color: var(--rm-text-secondary);
   line-height: 1.6;
 }
 

@@ -69,6 +69,24 @@ export function shouldPollMaterialJob(material: Material): boolean {
   return job !== undefined && job !== null && (job.status === "queued" || job.status === "running")
 }
 
+/** 面向用户的材料格式，不直接展示 MIME */
+export function materialFormatLabel(material: Pick<Material, "mime_type"> & { material_type?: MaterialType }): string {
+  if (isImageMaterial(material)) {
+    return "图片"
+  }
+  const mime = material.mime_type.trim().toLowerCase()
+  if (mime === "application/pdf") {
+    return "PDF"
+  }
+  if (mime.includes("word") || mime.includes("officedocument.wordprocessingml")) {
+    return "Word 文档"
+  }
+  if (mime.startsWith("text/")) {
+    return "文本"
+  }
+  return "其他文件"
+}
+
 export function formatMaterialSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) {
     return "—"

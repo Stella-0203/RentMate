@@ -28,7 +28,6 @@ import StatusBadge from "../../components/StatusBadge.vue"
 import ItemSourceDrawer from "../../components/property/ItemSourceDrawer.vue"
 import {
   COMPARISON_DIMENSION_SOURCE_TEXT,
-  COMPARISON_INFO_STATUS_TEXT,
   COMPARISON_MATCH_STATUS_TEXT,
   PROPERTY_STATUS_TEXT,
 } from "../../types/enums"
@@ -41,6 +40,7 @@ import type {
   ComparisonDimension,
   ComparisonDimensionSource,
   ComparisonPlan,
+  Item,
   ItemDetail,
   Plan,
   Property,
@@ -84,17 +84,47 @@ const sourceLoadingId = ref<string | null>(null)
 
 interface DimensionDraft {
   name: string
-  item_code: string
   note: string
   source: ComparisonDimensionSource
   sort_order: number
 }
+
+/** 常用比较项目：用户不需要理解 item_code，选名称即可 */
+const COMMON_DIMENSION_NAMES = [
+  "租金",
+  "押金",
+  "付款方式",
+  "入住时间",
+  "可否养猫",
+  "通勤时间",
+  "朝向",
+  "物业费",
+  "面积",
+  "户型",
+  "楼层",
+] as const
 
 /** F08 编辑维度 / 增删房源 / 生成快照 */
 const dimensionDialogOpen = ref(false)
 const dimensionDrafts = ref<DimensionDraft[]>([])
 const dimensionSaving = ref(false)
 const dimensionError = ref<string | null>(null)
+const dimensionAddName = ref("")
+const dimensionItemNames = ref<string[]>([])
+const dimensionItemCodes = ref<Map<string, Set<string | null>>>(new Map())
+const dimensionItemsLoading = ref(false)
+const dimensionItemsWarn = ref<string | null>(null)
+
+interface CoverageSummary {
+  properties: number
+  dimensions: number
+  missing: number
+  pending: number
+  confirmed: number
+}
+
+const coverage = ref<CoverageSummary | null>(null)
+const coverageLoading = ref(false)
 
 const addPropertyDialogOpen = ref(false)
 const planProperties = ref<Property[]>([])
@@ -123,6 +153,22 @@ function formatDateTime(iso: string | undefined): string {
 
 function staleReasonText(reason: StaleReason): string {
   return STALE_REASON_TEXT[reason] ?? "输入已变化"
+}
+
+/** 结果矩阵里的信息状态用完整自然语言展示，避免被读成“符合/不符合” */
+function infoStatusLabel(status: ResultCell["info_status"]): string {
+  switch (status) {
+    case "confirmed":
+      return "已确认的信息"
+    case "pending":
+      return "信息待确认"
+    case "difference":
+      return "不同房源存在差异"
+    case "not_applicable":
+      return "不适用"
+    default:
+      return "暂无相关记录"
+  }
 }
 
 function sortedDimensions(): ComparisonDimension[] {
@@ -373,26 +419,111 @@ function openDimensionEditor(): void {
   }
   dimensionDrafts.value = sortedDimensions().map((dimension, index) => ({
     name: dimension.name,
-    item_code: dimension.item_code ?? "",
     note: dimension.note ?? "",
     source: dimension.source,
     sort_order: index + 1,
   }))
   dimensionError.value = null
+  dimensionAddName.value = ""
   dimensionDialogOpen.value = true
+  if (!dimensionItemsLoading.value) {
+    void loadDimensionItemNames()
+  }
 }
 
-function addDimensionRow(): void {
+/** 读取参与房源的档案信息名称，用于下拉选择和自动匹配；不暴露 item_code */
+async function loadDimensionItemNames(): Promise<void> {
+  const current = comparison.value
+  if (current === null) {
+    return
+  }
+  dimensionItemsLoading.value = true
+  dimensionItemsWarn.value = null
+  const names = new Set<string>()
+  const codes = new Map<string, Set<string | null>>()
+  let failed = 0
+  await Promise.all(
+    current.property_ids.map(async (propertyId) => {
+      try {
+        const list = await fetchAllPages<Item>(
+          `/properties/${propertyId}/items`,
+          () => true,
+        )
+        if (list === null) {
+          return
+        }
+        for (const item of list) {
+          const name = item.name.trim()
+          if (name === "") {
+            continue
+          }
+          names.add(name)
+          const codeSet = codes.get(name) ?? new Set<string | null>()
+          codeSet.add(item.item_code ?? null)
+          codes.set(name, codeSet)
+        }
+      } catch {
+        failed += 1
+      }
+    }),
+  )
+  dimensionItemNames.value = Array.from(names).sort((left, right) =>
+    left.localeCompare(right, "zh-Hans-CN"),
+  )
+  dimensionItemCodes.value = codes
+  if (failed > 0) {
+    dimensionItemsWarn.value = `${failed} 套房源的档案信息读取失败；仍可手动输入比较项目。`
+  }
+  dimensionItemsLoading.value = false
+}
+
+const dimensionChoices = computed<string[]>(() => {
+  const selected = new Set(dimensionDrafts.value.map((dimension) => dimension.name))
+  return Array.from(new Set<string>([...COMMON_DIMENSION_NAMES, ...dimensionItemNames.value]))
+    .filter((name) => !selected.has(name))
+})
+
+function dimensionHasArchiveInfo(name: string): boolean {
+  return dimensionItemNames.value.includes(name)
+}
+
+function itemCodeForDimension(name: string): string | null {
+  const codeSet = dimensionItemCodes.value.get(name)
+  if (codeSet !== undefined) {
+    // 各房源同名信息的代码不一致（或有些没有代码）时，退回按名称匹配
+    if (codeSet.size !== 1) {
+      return null
+    }
+    return Array.from(codeSet)[0] ?? null
+  }
+  return sortedDimensions().find((dimension) => dimension.name === name)?.item_code ?? null
+}
+
+function addDimensionByName(raw: string): void {
+  const name = raw.trim()
+  if (name === "") {
+    dimensionError.value = "请选择或输入要比较的内容"
+    return
+  }
+  if (name.length > 40) {
+    dimensionError.value = "比较项目名称不能超过 40 个字符"
+    return
+  }
+  if (dimensionDrafts.value.some((dimension) => dimension.name === name)) {
+    dimensionError.value = `「${name}」已经在比较项目里了`
+    return
+  }
   dimensionDrafts.value = [
     ...dimensionDrafts.value,
     {
-      name: "",
-      item_code: "",
+      name,
       note: "",
-      source: "custom",
+      source: (COMMON_DIMENSION_NAMES as readonly string[]).includes(name) ? "default" : "custom",
       sort_order: dimensionDrafts.value.length + 1,
     },
   ]
+  dimensionAddName.value = ""
+  dimensionError.value = null
 }
 
 function removeDimensionRow(index: number): void {
@@ -423,9 +554,13 @@ async function saveDimensions(): Promise<void> {
   if (current === null || dimensionSaving.value) {
     return
   }
+  if (dimensionItemsLoading.value) {
+    dimensionError.value = "正在读取档案信息，请稍候再保存"
+    return
+  }
   for (const [index, dimension] of dimensionDrafts.value.entries()) {
     if (dimension.name.trim() === "") {
-      dimensionError.value = `第 ${index + 1} 个维度缺少名称`
+      dimensionError.value = `第 ${index + 1} 个比较项目缺少名称`
       return
     }
   }
@@ -438,8 +573,8 @@ async function saveDimensions(): Promise<void> {
       body: {
         dimensions: dimensionDrafts.value.map((dimension) => ({
           name: dimension.name.trim(),
-          item_code:
-            dimension.item_code.trim() === "" ? null : dimension.item_code.trim(),
+          // 自动匹配档案字段；用户永远不需要看到或填写 item_code
+          item_code: itemCodeForDimension(dimension.name),
           note: dimension.note.trim() === "" ? null : dimension.note.trim(),
           source: dimension.source,
           sort_order: dimension.sort_order,
@@ -447,12 +582,12 @@ async function saveDimensions(): Promise<void> {
       },
     })
     if (response.body === null) {
-      dimensionError.value = "维度保存响应为空，请重试"
+      dimensionError.value = "比较项目保存响应为空，请重试"
       return
     }
     comparison.value = response.body
     dimensionDialogOpen.value = false
-    ElMessage.success("比较维度已保存；已有快照不会被改写")
+    ElMessage.success("比较项目已保存；已有快照不会被改写")
     await reloadResults()
   } catch (error) {
     dimensionError.value = isValidationError(error)
@@ -461,6 +596,60 @@ async function saveDimensions(): Promise<void> {
   } finally {
     dimensionSaving.value = false
   }
+}
+
+/** 生成前读取一次信息覆盖情况，用于提示缺失/待确认，不改变快照内容 */
+async function loadCoverage(): Promise<void> {
+  const current = comparison.value
+  if (current === null) {
+    return
+  }
+  coverageLoading.value = true
+  const itemsByProperty = new Map<string, Item[]>()
+  await Promise.all(
+    current.property_ids.map(async (propertyId) => {
+      try {
+        const list = await fetchAllPages<Item>(
+          `/properties/${propertyId}/items`,
+          () => true,
+        )
+        if (list !== null) {
+          itemsByProperty.set(propertyId, list)
+        }
+      } catch {
+        // 覆盖情况只是提示；读取失败不阻止生成，生成仍以服务端结果为准
+      }
+    }),
+  )
+  const dimensions = sortedDimensions()
+  let missing = 0
+  let pending = 0
+  let confirmed = 0
+  for (const dimension of dimensions) {
+    for (const propertyId of current.property_ids) {
+      const items = itemsByProperty.get(propertyId) ?? []
+      const item =
+        items.find((candidate) => candidate.name === dimension.name) ??
+        (dimension.item_code !== null && dimension.item_code !== undefined
+          ? items.find((candidate) => candidate.item_code === dimension.item_code)
+          : undefined)
+      if (item === undefined || item.confirm_status === "excluded") {
+        missing += 1
+      } else if (item.confirm_status === "confirmed" && !item.has_open_difference) {
+        confirmed += 1
+      } else {
+        pending += 1
+      }
+    }
+  }
+  coverage.value = {
+    properties: current.property_ids.length,
+    dimensions: dimensions.length,
+    missing,
+    pending,
+    confirmed,
+  }
+  coverageLoading.value = false
 }
 
 async function reloadResults(): Promise<void> {
@@ -601,11 +790,19 @@ async function generateSnapshot(): Promise<void> {
     generateError.value = "参与房源不足两套，无法生成快照。"
     return
   }
+  await loadCoverage()
+  const summary = coverage.value
+  const coverageText =
+    summary === null
+      ? ""
+      : `\n\n本次将比较 ${summary.properties} 套房源、${summary.dimensions} 个项目；` +
+        `${summary.confirmed} 处已有确认信息，${summary.pending} 处待确认，${summary.missing} 处暂无信息。`
   const confirmed = await confirmAction({
     title: "生成比较快照",
     message:
-      "将按当前维度与参与房源生成一份不可变快照。快照只展示已确认、待确认、差异与暂无信息等状态，" +
-      "不自动判定哪套更好，也不会修改档案。是否继续？",
+      "会按当前参与房源和比较项目生成一份不可变快照，不会修改档案，也不会判定哪套更好。" +
+      coverageText +
+      "\n\n生成后即使档案变化，这份快照也不会自动更新。是否继续？",
     confirmText: "生成快照",
     cancelText: "取消",
   })
@@ -706,7 +903,7 @@ watch(
           <section class="rm-panel result-head" aria-label="比较结果信息">
             <div class="result-head-main">
               <div class="result-title-row">
-                <h1 class="result-title">快照详情</h1>
+                <h1 class="result-title">比较结果快照</h1>
                 <StatusBadge
                   :text="result.stale ? '可能过期' : '快照有效'"
                   :tone="result.stale ? 'warning' : 'success'"
@@ -715,6 +912,9 @@ watch(
               <p class="result-meta">
                 所属计划：{{ plan.name }} · 方案：{{ comparison.name }} · 生成于
                 {{ formatDateTime(result.created_at) }}
+              </p>
+              <p class="result-immutable">
+                这是生成时的记录；之后房源档案变化不会自动更新。需要最新结果时，请重新生成快照。
               </p>
             </div>
             <div class="result-head-actions">
@@ -738,7 +938,7 @@ watch(
 
           <section class="rm-panel result-summary" aria-label="结果摘要">
             <span>参与房源 {{ result.columns.length }} 套</span>
-            <span>比较维度 {{ result.rows.length }} 项</span>
+            <span>比较项目 {{ result.rows.length }} 项</span>
             <span>已确认 {{ resultStatusCounts.confirmed }} 格</span>
             <span>待确认 {{ resultStatusCounts.pending }} 格</span>
             <span>存在差异 {{ resultStatusCounts.difference }} 格</span>
@@ -758,7 +958,7 @@ watch(
             <table class="comparison-table">
               <thead>
                 <tr>
-                  <th scope="col">维度</th>
+                  <th scope="col">比较项目</th>
                   <th v-for="column in displayColumns" :key="column.property_id" scope="col">
                     {{ column.property_name }}
                   </th>
@@ -787,7 +987,7 @@ watch(
                       </div>
                       <div class="cell-badges">
                         <StatusBadge
-                          :text="COMPARISON_INFO_STATUS_TEXT[entry.cell.info_status]"
+                          :text="infoStatusLabel(entry.cell.info_status)"
                           :tone="comparisonInfoTone(entry.cell.info_status)"
                         />
                         <StatusBadge
@@ -846,7 +1046,7 @@ watch(
                   <p class="card-value" :class="{ 'cell-muted': cellIsMuted(row.cell) }">{{ cellValue(row.cell) }}</p>
                   <div class="cell-badges">
                     <StatusBadge
-                      :text="COMPARISON_INFO_STATUS_TEXT[row.cell.info_status]"
+                      :text="infoStatusLabel(row.cell.info_status)"
                       :tone="comparisonInfoTone(row.cell.info_status)"
                     />
                     <StatusBadge
@@ -888,7 +1088,7 @@ watch(
           </div>
           <div class="plan-actions">
             <el-button size="small" @click="openAddProperty">加入房源</el-button>
-            <el-button size="small" @click="openDimensionEditor">编辑维度</el-button>
+            <el-button size="small" @click="openDimensionEditor">选择比较项目</el-button>
             <el-button
               size="small"
               type="primary"
@@ -905,18 +1105,22 @@ watch(
         <p v-if="generateError !== null" class="field-error">{{ generateError }}</p>
         <p v-if="propertyActionError !== null" class="field-error">{{ propertyActionError }}</p>
 
-        <section class="rm-panel" aria-label="比较维度">
+        <section class="rm-panel" aria-label="比较项目">
           <header class="section-head">
-            <h2 class="section-title">比较维度（{{ sortedDimensions().length }}）</h2>
-            <span class="section-hint">编辑时整体替换，不改变已有快照</span>
+            <h2 class="section-title">比较项目（{{ sortedDimensions().length }}）</h2>
+            <span class="section-hint">修改后只影响之后生成的快照</span>
           </header>
-          <EmptyState v-if="sortedDimensions().length === 0" title="暂无比较维度" compact />
+          <EmptyState
+            v-if="sortedDimensions().length === 0"
+            title="还没有选择比较项目"
+            description="点“选择比较项目”，从常用项目或档案信息里挑你想比较的内容。"
+            compact
+          />
           <ul v-else class="dimension-list">
             <li v-for="dimension in sortedDimensions()" :key="`${dimension.sort_order}-${dimension.name}`" class="dimension-item">
               <span class="dimension-order">{{ dimension.sort_order }}</span>
               <span class="dimension-name">{{ dimension.name }}</span>
               <StatusBadge :text="COMPARISON_DIMENSION_SOURCE_TEXT[dimension.source]" />
-              <span v-if="dimension.item_code" class="dimension-code">{{ dimension.item_code }}</span>
               <span v-if="dimension.note" class="dimension-note">{{ dimension.note }}</span>
             </li>
           </ul>
@@ -966,7 +1170,7 @@ watch(
           <EmptyState
             v-if="results.length === 0"
             title="暂无比较结果"
-            description="点击“生成快照”按当前维度与房源生成第一份结果。"
+            description="点击“生成快照”按当前比较项目与房源生成第一份结果。"
             compact
           />
           <ul v-else class="result-list">
@@ -985,21 +1189,43 @@ watch(
       </template>
     </template>
 
-    <!-- F08 编辑维度：整体替换（含排序） -->
+    <!-- F08 选择比较项目：整体替换（含排序） -->
     <el-dialog
       v-model="dimensionDialogOpen"
-      title="编辑比较维度"
+      title="选择比较项目"
       :width="'min(94vw, 680px)'"
       :top="'6vh'"
     >
       <div class="dimension-editor">
         <p class="dialog-desc">
-          维度按顺序整体替换；已生成的快照不会被改写。维度只决定展示哪些信息项，不产生评分或推荐。
+          选择你想比较的内容即可，系统会自动去档案里找同名信息，不需要填写技术字段。已生成的快照不会被改写。
         </p>
+
+        <div class="preset-block">
+          <p class="preset-label">常用比较项目：</p>
+          <div class="preset-row">
+            <button
+              v-for="name in COMMON_DIMENSION_NAMES"
+              :key="name"
+              type="button"
+              class="preset-chip"
+              :disabled="dimensionDrafts.some((dimension) => dimension.name === name)"
+              @click="addDimensionByName(name)"
+            >
+              {{ name }}
+            </button>
+          </div>
+        </div>
+
+        <p v-if="dimensionItemsLoading" class="hint">正在读取档案里的信息名称…</p>
+        <p v-else-if="dimensionItemsWarn !== null" class="hint hint-warning">
+          {{ dimensionItemsWarn }}
+        </p>
+
         <EmptyState
           v-if="dimensionDrafts.length === 0"
-          title="暂无维度"
-          description="添加至少一个维度后才能生成有意义的比较快照。"
+          title="还没有选择比较项目"
+          description="从上面的常用项目点一个，或在下面输入你想比较的内容。"
           compact
         />
         <ul v-else class="dimension-edit-list">
@@ -1010,17 +1236,11 @@ watch(
           >
             <div class="dimension-edit-row">
               <span class="dimension-order">{{ index + 1 }}</span>
-              <el-input
-                v-model="dimension.name"
-                size="small"
-                maxlength="40"
-                placeholder="维度名称，例如租金"
-                class="dimension-name-input"
+              <span class="dimension-name">{{ dimension.name }}</span>
+              <StatusBadge
+                :text="dimensionHasArchiveInfo(dimension.name) ? '档案里已有' : '档案里暂无'"
+                :tone="dimensionHasArchiveInfo(dimension.name) ? 'success' : 'warning'"
               />
-              <el-select v-model="dimension.source" size="small" class="dimension-source">
-                <el-option label="系统默认" value="default" />
-                <el-option label="用户自定义" value="custom" />
-              </el-select>
               <el-button
                 size="small"
                 text
@@ -1041,26 +1261,31 @@ watch(
                 删除
               </el-button>
             </div>
-            <div class="dimension-edit-row secondary">
-              <el-input
-                v-model="dimension.item_code"
-                size="small"
-                maxlength="32"
-                placeholder="item_code（可选，用于匹配信息项）"
-                class="dimension-code-input"
-              />
-              <el-input
-                v-model="dimension.note"
-                size="small"
-                maxlength="80"
-                placeholder="说明（可选）"
-                class="dimension-note-input"
-              />
-            </div>
+            <p v-if="!dimensionHasArchiveInfo(dimension.name) && !dimensionItemsLoading" class="dimension-missing">
+              档案里暂时没有叫「{{ dimension.name }}」的信息；生成快照后这一项会显示“暂无信息”。
+            </p>
           </li>
         </ul>
+
         <div class="dimension-add">
-          <el-button size="small" @click="addDimensionRow">添加维度</el-button>
+          <el-select
+            v-model="dimensionAddName"
+            class="dimension-add-select"
+            filterable
+            allow-create
+            clearable
+            placeholder="输入或选择想比较的内容，例如 租金、通勤时间"
+          >
+            <el-option
+              v-for="name in dimensionChoices"
+              :key="name"
+              :value="name"
+              :label="name"
+            />
+          </el-select>
+          <el-button size="small" @click="addDimensionByName(dimensionAddName)">
+            添加比较项目
+          </el-button>
         </div>
         <p v-if="dimensionError !== null" class="field-error">{{ dimensionError }}</p>
       </div>
@@ -1070,9 +1295,10 @@ watch(
           type="primary"
           class="rm-brand-btn"
           :loading="dimensionSaving"
+          :disabled="dimensionItemsLoading"
           @click="saveDimensions"
         >
-          保存维度
+          保存比较项目
         </el-button>
       </template>
     </el-dialog>
@@ -1388,7 +1614,79 @@ watch(
 
 .dimension-add {
   display: flex;
-  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dimension-add-select {
+  flex: 1;
+  min-width: 220px;
+}
+
+.dimension-edit-row .dimension-name {
+  flex: 1;
+  min-width: 120px;
+  font-size: 13.5px;
+}
+
+.dimension-missing {
+  margin: 0;
+  padding-left: 24px;
+  font-size: 11.5px;
+  color: var(--rm-warning);
+  line-height: 1.5;
+}
+
+.preset-block {
+  padding: 10px;
+  border: 1px dashed var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
+}
+
+.preset-label {
+  margin: 0 0 7px;
+  font-size: 12px;
+  color: var(--rm-text-secondary);
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.preset-chip {
+  border: 1px solid var(--rm-border);
+  border-radius: 999px;
+  background: var(--rm-surface);
+  color: var(--rm-text);
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.preset-chip:hover:not(:disabled) {
+  border-color: var(--rm-primary-border);
+  color: var(--rm-primary-strong);
+}
+
+.preset-chip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.hint-warning {
+  color: var(--rm-warning);
+}
+
+.hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--rm-text-secondary);
+  line-height: 1.6;
 }
 
 .full-select {
@@ -1486,16 +1784,16 @@ watch(
 
   .comparison-cards {
     display: flex;
+    flex-direction: column;
     gap: 10px;
-    overflow-x: auto;
-    padding-bottom: 8px;
+    overflow-x: visible;
+    padding-bottom: 0;
     margin-top: 12px;
-    scroll-snap-type: x proximity;
   }
 
   .comparison-card {
-    flex: 0 0 84%;
-    scroll-snap-align: start;
+    flex: none;
+    width: 100%;
     background: #ffffff;
     border: 1px solid var(--rm-border);
     border-radius: var(--rm-radius);

@@ -13,6 +13,7 @@
  */
 import { computed, reactive, ref } from "vue"
 import { useRoute, useRouter } from "vue-router"
+import { ElMessage } from "element-plus"
 import type { FormInstance, FormRules } from "element-plus"
 import { useAuthStore } from "../../stores/auth"
 import { ApiClientError } from "../../api/client"
@@ -92,9 +93,13 @@ async function handleLogin(): Promise<void> {
   loginSubmitting.value = true
   try {
     await auth.login(loginForm.email, loginForm.password)
+    ElMessage.success("登录成功")
     await goAfterAuth()
   } catch (error) {
-    loginError.value = describeError(error)
+    loginError.value =
+      error instanceof ApiClientError && error.kind === "http" && error.status === 401
+        ? "邮箱或密码不正确，请检查后重试。"
+        : describeError(error)
   } finally {
     loginSubmitting.value = false
   }
@@ -198,6 +203,7 @@ async function handleRegister(): Promise<void> {
   registerSubmitting.value = true
   try {
     await auth.register(registerForm.email, registerForm.password, registerForm.displayName)
+    ElMessage.success("注册成功，已为你登录")
     await goAfterAuth()
   } catch (error) {
     if (error instanceof ApiClientError && error.kind === "http" && error.status === 422) {
@@ -308,9 +314,10 @@ async function retryInit(): Promise<void> {
           </p>
         </el-alert>
 
+        <p class="form-hint">邮箱和密码都是必填项；密码输入框右侧可以切换显示/隐藏。</p>
         <el-form ref="loginFormRef" :model="loginForm" :rules="loginRules" label-position="top">
           <el-form-item label="邮箱" prop="email" :error="serverErrors.email">
-            <el-input v-model.trim="loginForm.email" autocomplete="email" placeholder="请输入邮箱" />
+            <el-input v-model.trim="loginForm.email" autocomplete="email" placeholder="例如 name@example.com" />
           </el-form-item>
           <el-form-item label="密码" prop="password">
             <el-input
@@ -334,15 +341,16 @@ async function retryInit(): Promise<void> {
 
       <div v-show="mode === 'register'">
         <el-alert v-if="registerError" type="error" :title="registerError" show-icon class="form-alert" />
+        <p class="form-hint">昵称会显示在页面右上角；密码至少 8 位，两次输入必须一致。</p>
         <el-form ref="registerFormRef" :model="registerForm" :rules="registerRules" label-position="top">
           <el-form-item label="邮箱" prop="email" :error="serverErrors.email">
-            <el-input v-model.trim="registerForm.email" autocomplete="email" placeholder="请输入邮箱" />
+            <el-input v-model.trim="registerForm.email" autocomplete="email" placeholder="例如 name@example.com" />
           </el-form-item>
           <el-form-item label="昵称" prop="displayName" :error="serverErrors.displayName">
             <el-input v-model.trim="registerForm.displayName" maxlength="40" show-word-limit placeholder="1-40 个字符" />
           </el-form-item>
           <el-form-item label="密码" prop="password">
-            <el-input v-model="registerForm.password" type="password" show-password autocomplete="new-password" placeholder="至少 8 位" />
+            <el-input v-model="registerForm.password" type="password" show-password autocomplete="new-password" placeholder="至少 8 个字符" />
           </el-form-item>
           <el-form-item label="确认密码" prop="confirmPassword">
             <el-input
@@ -350,7 +358,7 @@ async function retryInit(): Promise<void> {
               type="password"
               show-password
               autocomplete="new-password"
-              placeholder="再次输入密码"
+              placeholder="再输入一次密码"
               @keyup.enter="handleRegister"
             />
           </el-form-item>

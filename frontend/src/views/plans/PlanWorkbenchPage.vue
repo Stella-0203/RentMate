@@ -29,8 +29,9 @@ import ComparisonStartDialog from "../../components/property/ComparisonStartDial
 import RequirementsManager from "../../components/requirements/RequirementsManager.vue"
 import { describeApiError } from "../../utils/errors"
 import { fetchAllPages } from "../../utils/paging"
+import { formatItemValue } from "../../utils/item-value"
 import { PROPERTY_STATUS_TEXT } from "../../types/enums"
-import type { Plan, Property, PropertyStatus, Requirement } from "../../types/api"
+import type { Item, Issue, Plan, Property, PropertyStatus, Requirement } from "../../types/api"
 
 const route = useRoute()
 const router = useRouter()
@@ -57,6 +58,104 @@ const requirementsError = ref<string | null>(null)
 const properties = ref<Property[]>([])
 const propertiesLoading = ref(false)
 const propertiesError = ref<string | null>(null)
+
+interface PropertySummary {
+  loading: boolean
+  error: boolean
+  rent: string
+  confirmed: number
+  pending: number
+  openIssues: number
+}
+
+const propertySummaries = ref<Record<string, PropertySummary>>({})
+let summarySeq = 0
+
+function propertySummary(propertyId: string): PropertySummary {
+  return (
+    propertySummaries.value[propertyId] ?? {
+      loading: true,
+      error: false,
+      rent: "读取中",
+      confirmed: 0,
+      pending: 0,
+      openIssues: 0,
+    }
+  )
+}
+
+/** 房源卡摘要：租金 + 已确认/待确认 + 未解决问题；失败不阻塞主列表 */
+async function loadPropertySummaries(list: Property[]): Promise<void> {
+  summarySeq += 1
+  const seq = summarySeq
+  const generation = planGeneration
+  const initial: Record<string, PropertySummary> = {}
+  for (const property of list) {
+    initial[property.id] = {
+      loading: true,
+      error: false,
+      rent: "读取中",
+      confirmed: 0,
+      pending: 0,
+      openIssues: 0,
+    }
+  }
+  propertySummaries.value = initial
+  await Promise.all(
+    list.map(async (property) => {
+      try {
+        const [items, issueResponse] = await Promise.all([
+          fetchAllPages<Item>(
+            `/properties/${property.id}/items`,
+            () => generation === planGeneration && seq === summarySeq,
+          ),
+          apiRequest<{ items: Issue[] }>({ path: `/properties/${property.id}/issues` }),
+        ])
+        if (generation !== planGeneration || seq !== summarySeq) {
+          return
+        }
+        const itemList = items ?? []
+        const confirmedItems = itemList.filter((item) => item.confirm_status === "confirmed")
+        const rentItem = itemList.find(
+          (item) => item.item_code === "rent_amount" || item.name.includes("租金"),
+        )
+        const rent =
+          rentItem === undefined
+            ? "暂无租金信息"
+            : rentItem.confirm_status === "confirmed"
+              ? formatItemValue(rentItem)
+              : "租金待确认"
+        propertySummaries.value = {
+          ...propertySummaries.value,
+          [property.id]: {
+            loading: false,
+            error: false,
+            rent,
+            confirmed: confirmedItems.length,
+            pending: itemList.filter((item) => item.confirm_status === "pending").length,
+            openIssues: (issueResponse.body?.items ?? []).filter(
+              (issue) => issue.status === "tracking",
+            ).length,
+          },
+        }
+      } catch {
+        if (generation === planGeneration && seq === summarySeq) {
+          propertySummaries.value = {
+            ...propertySummaries.value,
+            [property.id]: {
+              loading: false,
+              error: true,
+              rent: "档案摘要暂不可用",
+              confirmed: 0,
+              pending: 0,
+              openIssues: 0,
+            },
+          }
+        }
+      }
+    }),
+  )
+}
 /** F08 比较方案入口（创建 / 打开已有方案） */
 const comparisonDialogOpen = ref(false)
 
@@ -117,6 +216,7 @@ function resetAll(): void {
   properties.value = []
   propertiesLoading.value = false
   propertiesError.value = null
+  propertySummaries.value = {}
   sectionsStarted = false
 }
 
@@ -213,6 +313,7 @@ async function loadProperties(): Promise<void> {
     }
     // 元素浅拷贝：同上，切面与 Mock 内存库引用解耦
     properties.value = items.map((item) => ({ ...item }))
+    void loadPropertySummaries(properties.value)
   } catch (error) {
     if (!propertiesRequestActive(generation, seq)) {
       return
@@ -883,6 +984,7 @@ watch(
                 v-for="item in properties"
                 :key="item.id"
                 class="property-card property-card-clickable"
+                :class="{ 'property-card-muted': item.status === 'abandoned' || item.status === 'signed' }"
                 role="button"
                 tabindex="0"
                 @click="openProperty(item.id)"
@@ -899,8 +1001,34 @@ watch(
                 <p v-if="item.source_channel" class="property-source">
                   来源：{{ item.source_channel }}
                 </p>
-                <p v-if="item.status === 'abandoned' || item.status === 'signed'" class="property-note">
-                  默认不进入新的比较
+
+                <div v-if="propertySummary(item.id).loading" class="property-summary-hint">
+                  正在读取档案摘要…
+                </div>
+                <div v-else-if="propertySummary(item.id).error" class="property-summary-hint">
+                  档案摘要暂不可用，点进房源仍可正常查看。
+                </div>
+                <div v-else class="property-summary">
+                  <span class="property-summary-item">租金：{{ propertySummary(item.id).rent }}</span>
+                  <span class="property-summary-item">
+                    已确认 {{ propertySummary(item.id).confirmed }}
+                  </span>
+                  <span class="property-summary-item">
+                    待确认 {{ propertySummary(item.id).pending }}
+                  </span>
+                  <span
+                    v-if="propertySummary(item.id).openIssues > 0"
+                    class="property-summary-issue"
+                  >
+                    未解决问题 {{ propertySummary(item.id).openIssues }}
+                  </span>
+                </div>
+
+                <p v-if="item.status === 'abandoned'" class="property-note">
+                  已放弃，默认不进入新的比较；仍可进入查看历史信息。
+                </p>
+                <p v-else-if="item.status === 'signed'" class="property-note">
+                  已签约，默认不进入新的比较。
                 </p>
               </li>
             </ul>
@@ -919,23 +1047,29 @@ watch(
       class="workbench-dialog"
     >
       <el-alert v-if="editError" type="error" :title="editError" show-icon class="form-alert" />
+      <p class="form-context">只改你想更新的内容；留空并保存会清空对应字段。</p>
       <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-position="top">
-        <el-form-item label="计划名称" prop="name" :error="editServerErrors.name">
+        <el-form-item label="计划名称（必填）" prop="name" :error="editServerErrors.name" required>
           <el-input
             v-model.trim="editForm.name"
             maxlength="80"
             show-word-limit
-            placeholder="1-80 个字符"
+            placeholder="例如：深圳南山租房 2026"
           />
         </el-form-item>
-        <el-form-item label="城市" prop="city" :error="editServerErrors.city">
-          <el-input v-model.trim="editForm.city" placeholder="可选" />
+        <el-form-item label="城市（选填）" prop="city" :error="editServerErrors.city">
+          <el-input v-model.trim="editForm.city" placeholder="例如：深圳" />
         </el-form-item>
-        <el-form-item label="区域" prop="area" :error="editServerErrors.area">
-          <el-input v-model.trim="editForm.area" placeholder="可选" />
+        <el-form-item label="目标区域（选填）" prop="area" :error="editServerErrors.area">
+          <el-input v-model.trim="editForm.area" placeholder="例如：南山区" />
         </el-form-item>
-        <el-form-item label="备注" prop="note" :error="editServerErrors.note">
-          <el-input v-model.trim="editForm.note" placeholder="可选" />
+        <el-form-item label="补充说明（选填）" prop="note" :error="editServerErrors.note">
+          <el-input
+            v-model.trim="editForm.note"
+            type="textarea"
+            :rows="2"
+            placeholder="例如：预算 8000/月，科技园通勤 30 分钟内"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -955,20 +1089,35 @@ watch(
     >
       <el-alert v-if="addError" type="error" :title="addError" show-icon class="form-alert" />
       <p v-if="plan !== null" class="form-context">所属计划：{{ plan.name }}</p>
+      <p class="form-context">添加后可以继续上传房源截图、聊天记录，或记录看房情况。</p>
       <el-form ref="addFormRef" :model="addForm" :rules="addRules" label-position="top">
-        <el-form-item label="房源名称" prop="name" :error="addServerErrors.name">
+        <el-form-item label="房源名称（必填）" prop="name" :error="addServerErrors.name" required>
           <el-input
             v-model.trim="addForm.name"
             maxlength="120"
             show-word-limit
-            placeholder="例如小区和户型的简称"
+            placeholder="例如：海岸城·天利中央广场 两房"
           />
         </el-form-item>
-        <el-form-item label="来源渠道" prop="source_channel" :error="addServerErrors.source_channel">
-          <el-input v-model.trim="addForm.source_channel" placeholder="可选，例如中介或平台名称" />
+        <el-form-item label="来源渠道（选填）" prop="source_channel" :error="addServerErrors.source_channel">
+          <el-select
+            v-model="addForm.source_channel"
+            class="full-select"
+            filterable
+            allow-create
+            clearable
+            placeholder="选择或输入来源，例如贝壳找房、链家、朋友推荐"
+          >
+            <el-option
+              v-for="channel in ['贝壳找房', '链家', '安居客', '58 同城', '小红书', '朋友推荐', '其他']"
+              :key="channel"
+              :label="channel"
+              :value="channel"
+            />
+          </el-select>
         </el-form-item>
-        <el-form-item label="来源链接" prop="source_url" :error="addServerErrors.source_url">
-          <el-input v-model.trim="addForm.source_url" placeholder="可选，原始页面地址" />
+        <el-form-item label="来源链接（选填）" prop="source_url" :error="addServerErrors.source_url">
+          <el-input v-model.trim="addForm.source_url" placeholder="例如：房源详情页链接" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -1184,9 +1333,42 @@ watch(
   color: var(--rm-text-muted);
 }
 
+.property-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--rm-text-secondary);
+}
+
+.property-summary-item {
+  white-space: nowrap;
+}
+
+.property-summary-issue {
+  color: var(--rm-warning);
+  font-weight: 600;
+}
+
+.property-summary-hint {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--rm-text-muted);
+}
+
+.property-card-muted {
+  opacity: 0.72;
+  background: var(--rm-surface-subtle);
+}
+
 /* 弹窗内元素（编辑计划 / 添加房源） */
 .form-alert {
   margin-bottom: 16px;
+}
+
+.full-select {
+  width: 100%;
 }
 
 .form-context {

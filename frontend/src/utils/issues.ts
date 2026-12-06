@@ -53,7 +53,7 @@ export function allowedIssueStatusActions(status: IssueStatus): IssueStatusActio
         { status: "resolved", label: "标记为已解决", type: "success" },
         {
           status: "closed_unresolved",
-          label: "关闭（未解决）",
+          label: "关闭问题（未解决）",
           type: "danger",
           confirm: {
             title: "关闭问题",
@@ -64,7 +64,7 @@ export function allowedIssueStatusActions(status: IssueStatus): IssueStatusActio
         },
       ]
     case "resolved":
-      return [{ status: "tracking", label: "重新打开", type: "primary" }]
+      return [{ status: "tracking", label: "重新打开问题", type: "primary" }]
     case "closed_unresolved":
       return []
   }

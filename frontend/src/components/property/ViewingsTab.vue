@@ -14,6 +14,7 @@ import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
 import { fetchAllPages } from "../../utils/paging"
 import { describeApiError } from "../../utils/errors"
+import { requirementSummary } from "../../utils/requirements"
 import { confirmAction } from "../../utils/confirm"
 import { CHECKLIST_ITEM_SOURCE_TYPE_TEXT } from "../../types/enums"
 import EmptyState from "../EmptyState.vue"
@@ -26,11 +27,12 @@ import type {
   ChecklistItem,
   Material,
   MaterialImpact,
+  Requirement,
   Viewing,
   ViewingObservation,
 } from "../../types/api"
 
-const props = defineProps<{ pid: string }>()
+const props = defineProps<{ pid: string; planId?: string }>()
 
 const route = useRoute()
 const router = useRouter()
@@ -63,6 +65,12 @@ const observationText = ref("")
 const observationError = ref<string | null>(null)
 const observationSubmitting = ref(false)
 
+/** 计划需求：仅用于把清单里的"需求"行展开成自然语言，不改变清单本身 */
+const planRequirements = ref<Requirement[]>([])
+const planRequirementsLoading = ref(false)
+const planRequirementsError = ref<string | null>(null)
+let planRequirementsSeq = 0
+
 /** F03 观察级材料关联：观察 id → 当前关联材料（只读取 material_link，不做推断） */
 const observationMaterials = ref<Record<string, { id: string; name: string }[]>>({})
 const observationMaterialsLoading = ref(false)
@@ -74,6 +82,8 @@ let observationMaterialsSeq = 0
 
 const creating = ref(false)
 const createError = ref<string | null>(null)
+/** 新建看房时间：默认当前本地时间，可改成实际看房时间；仍提交同一个 viewed_at 字段 */
+const viewedAtInput = ref(toLocalInputValue(new Date()))
 
 let requestSeq = 0
 
@@ -82,6 +92,11 @@ function formatDateTime(iso: string): string {
 }
 
 /** 本地时区 ISO（带偏移），避免 new Date().toISOString() 在界面显示为 UTC */
+function toLocalInputValue(date: Date): string {
+  const pad = (value: number): string => String(value).padStart(2, "0")
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 function localIsoString(date: Date): string {
   const pad = (value: number): string => String(value).padStart(2, "0")
   const offsetMinutes = -date.getTimezoneOffset()
@@ -346,6 +361,11 @@ async function startViewing(): Promise<void> {
       return
     }
   }
+  const viewedAt = new Date(viewedAtInput.value)
+  if (!Number.isFinite(viewedAt.getTime())) {
+    createError.value = "请选择有效的看房时间"
+    return
+  }
   creating.value = true
   createError.value = null
   try {
@@ -353,7 +373,7 @@ async function startViewing(): Promise<void> {
       method: "POST",
       path: `/properties/${props.pid}/viewings`,
       body: {
-        viewed_at: localIsoString(new Date()),
+        viewed_at: localIsoString(viewedAt),
         remark: null,
       },
     })
@@ -538,6 +558,57 @@ function onObservationMaterialLinked(): void {
   }
 }
 
+async function loadPlanRequirements(): Promise<void> {
+  const planId = props.planId ?? ""
+  if (planId === "") {
+    planRequirements.value = []
+    return
+  }
+  planRequirementsSeq += 1
+  const seq = planRequirementsSeq
+  planRequirementsLoading.value = true
+  planRequirementsError.value = null
+  try {
+    const list = await fetchAllPages<Requirement>(
+      `/plans/${planId}/requirements`,
+      () => seq === planRequirementsSeq,
+    )
+    if (list === null || seq !== planRequirementsSeq) {
+      return
+    }
+    planRequirements.value = list
+  } catch (error) {
+    if (seq === planRequirementsSeq) {
+      planRequirements.value = []
+      planRequirementsError.value = describeApiError(error)
+    }
+  } finally {
+    if (seq === planRequirementsSeq) {
+      planRequirementsLoading.value = false
+    }
+  }
+}
+
+const planRequirementMap = computed(
+  () => new Map(planRequirements.value.map((requirement) => [requirement.id, requirement])),
+)
+
+function checklistRequirementText(item: ChecklistDraftItem): string {
+  if (item.source_type !== "requirement" || item.source_ref === null) {
+    return ""
+  }
+  const requirement = planRequirementMap.value.get(item.source_ref)
+  return requirement === undefined ? "" : requirementSummary(requirement)
+}
+
+watch(
+  () => props.planId,
+  () => {
+    void loadPlanRequirements()
+  },
+  { immediate: true },
+)
+
 watch(
   () => props.pid,
   () => {
@@ -556,6 +627,7 @@ watch(
     observationMaterials.value = {}
     observationMaterialsError.value = null
     observationLinkTarget.value = null
+    viewedAtInput.value = toLocalInputValue(new Date())
     void loadViewings()
   },
   { immediate: true },
@@ -647,6 +719,18 @@ onBeforeUnmount(() => {
         </el-button>
       </div>
     </header>
+
+    <div class="new-viewing-bar">
+      <label class="new-viewing-label" for="new-viewed-at">看房时间</label>
+      <el-input
+        id="new-viewed-at"
+        v-model="viewedAtInput"
+        type="datetime-local"
+        size="small"
+        class="new-viewed-at"
+      />
+      <span class="new-viewing-hint">默认当前时间，可改成实际看房时间</span>
+    </div>
 
     <el-alert
       v-if="createError !== null"
@@ -758,8 +842,11 @@ onBeforeUnmount(() => {
           <section class="detail-section" aria-label="看房清单">
             <header class="section-head">
               <h5 class="section-title">看房清单</h5>
-              <span class="section-count">{{ checklistDoneCount }}/{{ checklistDrafts.length }}</span>
+              <span class="section-count">已检查 {{ checklistDoneCount }}/{{ checklistDrafts.length }}</span>
             </header>
+            <p class="section-note">
+              勾选表示这项已经核对；每项下面可以记录现场实际情况。清单不会自动改档案。
+            </p>
 
             <EmptyState
               v-if="checklistDrafts.length === 0"
@@ -772,7 +859,18 @@ onBeforeUnmount(() => {
               <div v-for="item in checklistDrafts" :key="item.id" class="checklist-row">
                 <el-checkbox v-model="item.checked" :disabled="selectedIsHistorical" />
                 <div class="checklist-main">
-                  <p class="checklist-text">{{ item.text }}</p>
+                  <div class="checklist-title-row">
+                    <p class="checklist-text">{{ item.text }}</p>
+                    <span class="check-status" :class="{ 'check-status-done': item.checked }">
+                      {{ item.checked ? "已检查" : "待检查" }}
+                    </span>
+                  </div>
+                  <p v-if="checklistRequirementText(item) !== ''" class="checklist-requirement">
+                    你的要求：{{ checklistRequirementText(item) }}
+                  </p>
+                  <p v-else-if="planRequirementsLoading" class="checklist-requirement">
+                    正在读取对应要求…
+                  </p>
                   <div class="checklist-meta">
                     <StatusBadge :text="CHECKLIST_ITEM_SOURCE_TYPE_TEXT[item.source_type]" />
                   </div>
@@ -780,7 +878,7 @@ onBeforeUnmount(() => {
                     v-model="item.note"
                     size="small"
                     :disabled="selectedIsHistorical"
-                    placeholder="备注（可选）"
+                    placeholder="现场情况（选填），记录实际看到的数值或情况"
                   />
                 </div>
                 <el-button
@@ -798,8 +896,15 @@ onBeforeUnmount(() => {
 
           <section class="detail-section" aria-label="观察记录">
             <header class="section-head">
-              <h5 class="section-title">观察记录</h5>
+              <h5 class="section-title">第 1 步 · 现场观察</h5>
+              <span class="section-count">{{ observations.length }} 条</span>
             </header>
+            <p class="section-note">
+              先记录现场看到的情况；写完后点下方“整理观察”，AI 只会生成候选，不会直接改档案。
+            </p>
+            <p v-if="planRequirementsError !== null" class="field-error">
+              对应需求读取失败：{{ planRequirementsError }}
+            </p>
 
             <div class="observation-card">
               <p v-if="observationMaterialsLoading" class="section-note">
@@ -918,6 +1023,28 @@ onBeforeUnmount(() => {
   color: var(--rm-text-strong);
   font-size: 14px;
   font-weight: 700;
+}
+
+.new-viewing-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 0 10px;
+}
+
+.new-viewing-label {
+  font-size: 12px;
+  color: var(--rm-text-secondary);
+}
+
+.new-viewed-at {
+  width: 210px;
+}
+
+.new-viewing-hint {
+  font-size: 11.5px;
+  color: var(--rm-text-muted);
 }
 
 .head-actions {
@@ -1117,6 +1244,35 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
+.checklist-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.check-status {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--rm-surface-subtle);
+  color: var(--rm-text-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.check-status-done {
+  background: var(--rm-success-soft, #ecfdf5);
+  color: var(--rm-success-strong, #047857);
+}
+
+.checklist-requirement {
+  margin: 0;
+  font-size: 12px;
+  color: var(--rm-primary-strong);
+  line-height: 1.5;
+}
+
 .observation-card {
   padding: 2px 12px 10px;
   border: 1px solid var(--rm-border);
@@ -1206,6 +1362,10 @@ onBeforeUnmount(() => {
   .detail-head {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .new-viewed-at {
+    width: 100%;
   }
 
   .head-actions,

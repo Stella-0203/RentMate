@@ -180,7 +180,7 @@ watch(
             <div class="comparison-main">
               <span class="comparison-name">{{ comparison.name }}</span>
               <span class="comparison-meta">
-                {{ comparison.property_ids.length }} 套房源 · {{ comparison.dimensions.length }} 个维度
+                {{ comparison.property_ids.length }} 套房源 · {{ comparison.dimensions.length }} 个比较项目
               </span>
             </div>
             <el-button size="small" type="primary" plain @click="emit('open', comparison.id)">

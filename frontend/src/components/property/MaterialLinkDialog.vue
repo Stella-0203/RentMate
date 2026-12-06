@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /**
- * F17 材料关联弹窗 + F02 解除引用
+ * F17 材料关联弹窗 + F02 取消关联
  *
- * 当前引用：GET /materials/{mid}/impact（契约唯一暴露 links 的接口；无独立 GET links）。
+ * 当前关联：GET /materials/{mid}/impact（契约唯一暴露 links 的接口；无独立 GET links）。
  * 建立引用：POST /materials/{mid}/links（property 已由上传自动关联，不在本弹窗重复调用）。
  *   公开关联目标不含 verification_task：该类型仅由 M08 内部 trusted link 建立，
  *   公开 link API 对该类型 fail-closed（404）；已有 trusted link 只展示、不提供公开解除入口。
- * 解除引用：DELETE /materials/{mid}/links/{target_type}/{target_id}（MAT-10）。
+ * 取消关联：DELETE /materials/{mid}/links/{target_type}/{target_id}（MAT-10）。
  *   - 解除只断开引用，不删除材料、不删除目标对象；与墓碑删除严格区分；
  *   - 房源引用由上传自动建立，解除后该材料不再出现在本房源材料列表，需谨慎确认。
  *
@@ -129,18 +129,18 @@ function unlinkImpactText(link: MaterialLink): string {
   const target = MATERIAL_LINK_TARGET_TYPE_TEXT[link.target_type]
   if (link.target_type === "property") {
     return (
-      `将解除本材料与房源「${linkLabel(link)}」的引用。解除后该材料不再出现在本房源材料列表，` +
-      "但材料本身不会被删除。当前契约没有按计划查询未关联材料的能力，解除后无法在本页自动找回该材料；" +
+      `将取消本材料与房源「${linkLabel(link)}」的关联。取消后该材料不再出现在本房源材料列表，` +
+      "但材料本身不会被删除。取消后无法在本页自动找回该材料；" +
       "如需继续使用，只能从其他仍引用该材料的入口打开，或重新上传文件。"
     )
   }
   return (
-    `将解除本材料与${target}「${linkLabel(link)}」的引用。` +
+    `将取消本材料与${target}「${linkLabel(link)}」的关联。` +
     `材料本身和${target}都不会被删除。`
   )
 }
 
-/** 解除引用：只断开 material_link，不删除材料、不清档案值、不碰墓碑 */
+/** 取消关联：只断开 material_link，不删除材料、不清档案值、不碰墓碑 */
 async function unlinkLink(link: MaterialLink): Promise<void> {
   const material = props.material
   if (
@@ -153,11 +153,11 @@ async function unlinkLink(link: MaterialLink): Promise<void> {
     return
   }
   const confirmed = await confirmAction({
-    title: "解除材料引用",
+    title: "取消材料关联",
     message:
       `${unlinkImpactText(link)}\n\n` +
-      "解除引用不是删除材料，也不会清除已确认的档案值；如需彻底移除材料，请使用材料删除入口。",
-    confirmText: "解除引用",
+      "取消关联不是删除材料，也不会清除已确认的档案值；如需彻底移除材料，请使用材料删除入口。",
+    confirmText: "取消关联",
     cancelText: "取消",
   })
   if (!confirmed) {
@@ -172,15 +172,15 @@ async function unlinkLink(link: MaterialLink): Promise<void> {
       path: `/materials/${material.id}/links/${link.target_type}/${link.target_id}`,
     })
     if (response.status !== 204) {
-      unlinkError.value = "解除引用响应异常，请刷新后确认。"
+      unlinkError.value = "取消关联响应异常，请刷新后确认。"
       return
     }
-    ElMessage.success("已解除材料引用（材料本身未删除）")
+    ElMessage.success("已取消材料关联（材料本身未删除）")
     await loadImpact()
     emit("changed")
   } catch (error) {
     if (isNotFoundError(error)) {
-      ElMessage.warning("该引用已不存在，已刷新当前引用")
+      ElMessage.warning("该引用已不存在，已刷新当前关联")
       await loadImpact()
     } else {
       unlinkError.value = describeApiError(error)
@@ -421,7 +421,7 @@ watch(
       <el-alert
         v-if="isDeleted"
         type="warning"
-        title="该材料已删除，不能重新建立引用。"
+        title="该材料已删除，不能重新添加关联。"
         show-icon
         :closable="false"
       >
@@ -431,13 +431,13 @@ watch(
         </p>
       </el-alert>
 
-      <section class="link-section" aria-label="当前引用">
-        <h4 class="section-title">当前引用</h4>
+      <section class="link-section" aria-label="当前关联">
+        <h4 class="section-title">当前关联</h4>
         <p class="section-desc">
-          解除引用只断开材料与目标的关联，不删除材料，也不清除已确认档案值；
+          取消关联只断开材料与目标的关联，不删除材料，也不清除已确认档案值；
           与“删除材料（墓碑）”不是同一操作。
         </p>
-        <p v-if="impactLoading" class="section-loading">正在读取当前引用…</p>
+        <p v-if="impactLoading" class="section-loading">正在读取当前关联…</p>
         <el-alert
           v-else-if="impactError !== null"
           type="error"
@@ -448,7 +448,7 @@ watch(
           <el-button size="small" @click="loadImpact">重试</el-button>
         </el-alert>
         <template v-else-if="impact !== null">
-          <p v-if="impact.links.length === 0" class="section-empty">当前没有有效引用。</p>
+          <p v-if="impact.links.length === 0" class="section-empty">当前没有有效关联。</p>
           <ul v-else class="link-list">
             <li v-for="link in impact.links" :key="`${link.target_type}-${link.target_id}`" class="link-row">
               <StatusBadge :text="MATERIAL_LINK_TARGET_TYPE_TEXT[link.target_type]" />
@@ -468,7 +468,7 @@ watch(
                 :disabled="unlinkingKey !== null || isDeleted"
                 @click="unlinkLink(link)"
               >
-                解除引用
+                取消关联
               </el-button>
             </li>
           </ul>
@@ -476,8 +476,8 @@ watch(
         </template>
       </section>
 
-      <section v-if="!isDeleted" class="link-section" aria-label="建立关联">
-        <h4 class="section-title">建立关联</h4>
+      <section v-if="!isDeleted" class="link-section" aria-label="添加关联">
+        <h4 class="section-title">添加关联</h4>
         <p class="section-desc">
           房源关联由上传自动建立，无需重复提交；可显式关联到沟通、看房或问题。
         </p>
@@ -542,7 +542,7 @@ watch(
             "
             @click="addLink"
           >
-            建立关联
+            添加关联
           </el-button>
         </div>
       </section>

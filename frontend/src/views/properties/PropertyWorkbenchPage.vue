@@ -507,7 +507,7 @@ onBeforeUnmount(() => {
           <SourceInfo :channel="property.source_channel" :url="property.source_url" />
         </div>
         <div class="head-actions">
-          <el-button @click="jobCenterOpen = true">任务</el-button>
+          <el-button @click="jobCenterOpen = true">任务进度</el-button>
           <el-button type="primary" class="edit-property-btn" @click="openEditDialog">编辑房源</el-button>
         </div>
       </section>
@@ -532,13 +532,17 @@ onBeforeUnmount(() => {
         <div class="tab-panel" role="tabpanel" :aria-label="activeTabDef.label">
           <ArchiveTab v-if="activeTab === 'archive'" :pid="pid" />
 
-          <MaterialsTab v-else-if="activeTab === 'materials'" :pid="pid" />
+          <MaterialsTab
+            v-else-if="activeTab === 'materials'"
+            :pid="pid"
+            :property-name="property.name"
+          />
 
-          <ViewingsTab v-else-if="activeTab === 'viewings'" :pid="pid" />
+          <ViewingsTab v-else-if="activeTab === 'viewings'" :pid="pid" :plan-id="planId" />
 
           <CommunicationsTab v-else-if="activeTab === 'communications'" :pid="pid" />
 
-          <IssuesTab v-else-if="activeTab === 'issues'" :pid="pid" />
+          <IssuesTab v-else-if="activeTab === 'issues'" :pid="pid" :property-name="property.name" />
 
           <VerificationsTab v-else-if="activeTab === 'verifications'" :pid="pid" />
 
@@ -572,13 +576,14 @@ onBeforeUnmount(() => {
     >
       <el-alert v-if="editError" type="error" :title="editError" show-icon class="form-alert" />
       <p v-if="plan !== null" class="form-context">所属计划：{{ plan.name }}</p>
+      <p class="form-context">状态会影响房源卡片提示；已放弃或已签约的房源默认不进入新的比较。</p>
       <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-position="top">
-        <el-form-item label="房源名称" prop="name" :error="editServerErrors.name">
+        <el-form-item label="房源名称（必填）" prop="name" :error="editServerErrors.name" required>
           <el-input
             v-model.trim="editForm.name"
             maxlength="120"
             show-word-limit
-            placeholder="例如小区和户型的简称"
+            placeholder="例如：海岸城·天利中央广场 两房"
           />
         </el-form-item>
         <el-form-item label="房源状态" prop="status" :error="editServerErrors.status">
@@ -591,11 +596,25 @@ onBeforeUnmount(() => {
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="来源渠道" prop="source_channel" :error="editServerErrors.source_channel">
-          <el-input v-model.trim="editForm.source_channel" placeholder="可选，例如中介或平台名称" />
+        <el-form-item label="来源渠道（选填）" prop="source_channel" :error="editServerErrors.source_channel">
+          <el-select
+            v-model="editForm.source_channel"
+            class="full-select"
+            filterable
+            allow-create
+            clearable
+            placeholder="选择或输入来源，例如贝壳找房、链家"
+          >
+            <el-option
+              v-for="channel in ['贝壳找房', '链家', '安居客', '58 同城', '小红书', '朋友推荐', '其他']"
+              :key="channel"
+              :label="channel"
+              :value="channel"
+            />
+          </el-select>
         </el-form-item>
-        <el-form-item label="来源链接" prop="source_url" :error="editServerErrors.source_url">
-          <el-input v-model.trim="editForm.source_url" placeholder="可选，原始页面地址" />
+        <el-form-item label="来源链接（选填）" prop="source_url" :error="editServerErrors.source_url">
+          <el-input v-model.trim="editForm.source_url" placeholder="例如：房源详情页链接" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -748,6 +767,10 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: var(--rm-text-secondary);
   overflow-wrap: anywhere;
+}
+
+.full-select {
+  width: 100%;
 }
 
 .status-select {

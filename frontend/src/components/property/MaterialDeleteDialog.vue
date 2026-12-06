@@ -164,9 +164,9 @@ watch(
       </template>
 
       <template v-else-if="impact !== null">
-        <section class="impact-section" aria-label="引用目标">
-          <h4 class="section-title">引用目标</h4>
-          <p v-if="impact.links.length === 0" class="section-empty">当前没有有效引用目标。</p>
+        <section class="impact-section" aria-label="关联到哪里">
+          <h4 class="section-title">关联到哪里</h4>
+          <p v-if="impact.links.length === 0" class="section-empty">当前没有有效关联到哪里。</p>
           <ul v-else class="link-list">
             <li v-for="link in impact.links" :key="`${link.target_type}-${link.target_id}`" class="link-row">
               <StatusBadge :text="MATERIAL_LINK_TARGET_TYPE_TEXT[link.target_type]" />
@@ -175,12 +175,12 @@ watch(
           </ul>
         </section>
 
-        <section class="impact-section" aria-label="影响计数">
-          <h4 class="section-title">影响计数</h4>
+        <section class="impact-section" aria-label="删除后的影响">
+          <h4 class="section-title">删除后的影响</h4>
           <ul class="count-list">
-            <li>删除后清除候选值的未确认项（仅该材料支撑）：{{ impact.affected_items.will_clear }} 项</li>
-            <li>删除后值保留（其他来源支撑或已确认/待复核）：{{ impact.affected_items.will_keep }} 项</li>
-            <li>受影响断言：{{ impact.will_clear_assertions }} 条</li>
+            <li>删除后需要清空内容的待确认信息（只有这份材料支撑）：{{ impact.affected_items.will_clear }} 项</li>
+            <li>删除后仍保留的信息（有其他来源，或已经确认/待复核）：{{ impact.affected_items.will_keep }} 项</li>
+            <li>受影响的来源记录：{{ impact.will_clear_assertions }} 条</li>
           </ul>
           <el-alert
             v-if="impact.affected_items.will_clear > 0"
@@ -195,7 +195,7 @@ watch(
       <p v-if="deleteError !== null" class="field-error">{{ deleteError }}</p>
 
       <div v-if="isDeleted" class="deleted-note">
-        该材料已是墓碑状态，无需再次删除。
+        该材料已经删除，无需再次删除。
       </div>
     </div>
 

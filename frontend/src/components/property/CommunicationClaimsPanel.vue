@@ -23,7 +23,6 @@ import {
 } from "../../utils/errors"
 import { confirmAction } from "../../utils/confirm"
 import {
-  CLAIM_DISPOSITION_TEXT,
   CLAIM_SOURCE_KIND_TEXT,
   CLAIM_TYPE_TEXT,
   ISSUE_STATUS_TEXT,
@@ -265,14 +264,14 @@ async function performDispose(
     }
     applyClaim(response.body)
     if (action === "create_issue") {
-      ElMessage.success("已新建问题并关联该条目")
+      ElMessage.success("已转为问题并关联该条目")
       void loadIssues()
     } else if (action === "link_issue") {
-      ElMessage.success("已关联已有问题")
+      ElMessage.success("已关联到已有问题")
     } else if (action === "keep") {
-      ElMessage.success("已仅保留条目")
+      ElMessage.success("已仅保留沟通记录")
     } else {
-      ElMessage.success("已忽略条目")
+      ElMessage.success("已忽略此条")
     }
   } catch (err) {
     if (isConflictError(err)) {
@@ -293,39 +292,39 @@ async function performDispose(
 
 function disposeTitle(action: ClaimDisposeAction): string {
   if (action === "archive") {
-    return "写入档案"
+    return "保存到房源档案"
   }
   if (action === "create_issue") {
-    return "新建问题"
+    return "转为待解决问题"
   }
   if (action === "link_issue") {
-    return "关联已有问题"
+    return "关联到已有问题"
   }
   if (action === "keep") {
-    return "仅保留"
+    return "仅保留沟通记录"
   }
-  return "忽略条目"
+  return "忽略此条"
 }
 
 function disposeMessage(claim: Claim, action: ClaimDisposeAction): string {
   if (action === "archive") {
     if (claim.claim_type === "commitment") {
-      return "写入档案将记录该承诺或条件本身（已确认信息项），不代表承诺已经履行或已成为事实；原始摘录仍保留。请核对候选内容后再确认。"
+      return "会把这条承诺或条件保存成已确认的档案信息；这不代表承诺已经履行，原始摘录仍会保留。请核对后再保存。"
     }
     if (claim.claim_type === "open_question") {
-      return "该条目是待确认事项；写入档案只记录当前表述，不代表事实已确认。若信息不明确，建议转为问题或仅保留。原始摘录仍保留。"
+      return "这是一条还不确定的事项；保存到档案只记录对方当时怎么说，不代表事实已经确认。信息不明确时，建议转为问题或仅保留。"
     }
-    return "写入档案后将创建一条已确认信息项，不再属于待处置候选。原始摘录仍保留。"
+    return "保存后会成为一条已确认的档案信息，不再属于待处理候选；原始摘录仍保留。"
   }
   if (action === "create_issue") {
     return "将以当前内容新建一个跟踪中的问题，并关联该条目。"
   }
   if (action === "keep") {
     return claim.claim_type === "commitment"
-      ? "仅保留在沟通记录中；该承诺条目可作为“沟通记录中的单方陈述”参与核对，但不是已确认事实。"
-      : "仅保留在沟通记录中；该条目类型不参与合同核对。"
+      ? "只留在沟通记录里；承诺类内容可以作为“沟通记录中的单方陈述”参与合同核对，但不是已确认事实。"
+      : "只留在沟通记录里，这条内容不参与合同核对。"
   }
-  return "忽略后将保留忽略结果；该条目不参与合同核对。"
+  return "忽略后会保留忽略结果，这条内容不参与合同核对。"
 }
 
 async function requestDispose(claim: Claim, action: ClaimDisposeAction): Promise<void> {
@@ -381,25 +380,42 @@ function issueLabel(issue: Issue): string {
   return `${issue.title}（${ISSUE_STATUS_TEXT[issue.status]}）`
 }
 
+function dispositionLabel(claim: Claim): string {
+  switch (claim.disposition) {
+    case "archived":
+      return "已保存到档案"
+    case "issue_created":
+      return "已转为问题"
+    case "issue_linked":
+      return "已关联到问题"
+    case "kept":
+      return "仅保留沟通记录"
+    case "ignored":
+      return "已忽略"
+    default:
+      return "待你处理"
+  }
+}
+
 function dispositionNote(claim: Claim): string {
   if (claim.disposition === "archived") {
-    return "已入档（已确认信息项）"
+    return "已保存到档案"
   }
   if (claim.disposition === "issue_created") {
-    return "已新建问题"
+    return "已转为问题"
   }
   if (claim.disposition === "issue_linked") {
-    return "已关联问题"
+    return "已关联到问题"
   }
   if (claim.disposition === "kept") {
     return claim.claim_type === "commitment"
-      ? "仅保留（沟通记录中的单方陈述）"
-      : "仅保留（不参与核对）"
+      ? "仅保留沟通记录（单方陈述）"
+      : "仅保留沟通记录（不参与核对）"
   }
   if (claim.disposition === "ignored") {
     return "已忽略"
   }
-  return "待处置"
+  return "待你处理"
 }
 
 watch(
@@ -432,11 +448,11 @@ onBeforeUnmount(() => {
   <section class="claims-panel" aria-label="沟通候选条目与处置">
     <header class="section-head">
       <div>
-        <h4 class="section-title">候选承诺与条目</h4>
-        <p class="section-desc">候选不是已确认事实；只有当前轮条目可处置，历史轮只读。</p>
+        <h4 class="section-title">AI 整理的沟通候选</h4>
+        <p class="section-desc">候选不是已确认事实；只有最新一轮沟通的内容可以处理，历史版本只读。</p>
       </div>
       <div class="section-actions">
-        <span class="section-count">待处置 {{ pendingCount }} / 共 {{ claims.length }}</span>
+        <span class="section-count">待你处理 {{ pendingCount }} / 共 {{ claims.length }}</span>
         <el-button size="small" :disabled="loading" @click="refreshAll">刷新</el-button>
       </div>
     </header>
@@ -476,7 +492,7 @@ onBeforeUnmount(() => {
           <div class="claim-badges">
             <StatusBadge :text="CLAIM_TYPE_TEXT[claim.claim_type]" />
             <StatusBadge
-              :text="CLAIM_DISPOSITION_TEXT[claim.disposition]"
+              :text="dispositionLabel(claim)"
               :tone="claim.disposition === 'pending' ? 'warning' : 'neutral'"
             />
             <StatusBadge :text="versionLabel(claim)" />
@@ -525,28 +541,28 @@ onBeforeUnmount(() => {
             :disabled="isInteractionLocked()"
             @click="requestDispose(claim, 'archive')"
           >
-            写入档案
+            保存到房源档案
           </el-button>
           <el-button
             size="small"
             :disabled="isInteractionLocked()"
             @click="requestDispose(claim, 'create_issue')"
           >
-            新建问题
+            转为待解决问题
           </el-button>
           <el-button
             size="small"
             :disabled="isInteractionLocked() || issuesLoading || issues.length === 0"
             @click="requestDispose(claim, 'link_issue')"
           >
-            关联已有问题
+            关联到已有问题
           </el-button>
           <el-button
             size="small"
             :disabled="isInteractionLocked()"
             @click="requestDispose(claim, 'keep')"
           >
-            仅保留
+            仅保留沟通记录
           </el-button>
           <el-button
             size="small"
@@ -554,7 +570,7 @@ onBeforeUnmount(() => {
             :disabled="isInteractionLocked()"
             @click="requestDispose(claim, 'ignore')"
           >
-            忽略
+            忽略此条
           </el-button>
         </div>
         <p v-if="isBusy(claim)" class="claim-busy">正在提交处置…</p>
@@ -588,13 +604,13 @@ onBeforeUnmount(() => {
           {{ issuesError }}
         </p>
         <p v-if="linkClaimId === claim.id && !issuesLoading && issues.length === 0 && issuesError === null" class="field-error">
-          暂无可关联问题；可先用“新建问题”创建。
+          暂无可关联问题；可以先用“转为待解决问题”创建。
         </p>
       </article>
     </div>
 
     <p class="claim-footnote">
-      仅保留的承诺类条目会作为“沟通记录中的单方陈述”参与合同核对。
+      选择“仅保留沟通记录”的承诺类内容，会作为沟通中的单方陈述参与合同核对。
     </p>
 
     <ClaimArchiveDialog

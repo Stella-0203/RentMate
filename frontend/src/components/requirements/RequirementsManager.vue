@@ -36,6 +36,7 @@ import { confirmAction } from "../../utils/confirm"
 import { fetchAllPages } from "../../utils/paging"
 import EmptyState from "../EmptyState.vue"
 import EntryCard from "../EntryCard.vue"
+import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
 import {
   REQUIREMENT_IMPORTANCE_TEXT,
@@ -138,6 +139,140 @@ function importanceText(requirement: Requirement): string {
  * ------------------------------------------------------------------------- */
 
 type DialogMode = "create" | "edit"
+type RequirementInputMode = "number" | "date" | "text"
+type RequirementComparator = "lte" | "gte" | "eq"
+type RequirementCategoryKey =
+  | "budget"
+  | "commute"
+  | "layout"
+  | "movein"
+  | "orientation"
+  | "elevator"
+  | "pet"
+  | "custom"
+
+interface RequirementCategory {
+  key: RequirementCategoryKey
+  label: string
+  dimension: string
+  mode: RequirementInputMode
+  unit: string
+  comparator: RequirementComparator
+  placeholder: string
+  help: string
+  defaultKind: RequirementKind
+  options?: string[]
+}
+
+/** 常见需求模板：用户选一个就能得到自然语言表单；字段仍映射到原契约 */
+const REQUIREMENT_CATEGORIES: readonly RequirementCategory[] = [
+  {
+    key: "budget",
+    label: "租金预算",
+    dimension: "租金",
+    mode: "number",
+    unit: "元/月",
+    comparator: "lte",
+    placeholder: "例如 8000",
+    help: "你每月最多愿意支付的租金。",
+    defaultKind: "hard",
+  },
+  {
+    key: "commute",
+    label: "通勤时间",
+    dimension: "通勤",
+    mode: "number",
+    unit: "分钟",
+    comparator: "lte",
+    placeholder: "例如 30",
+    help: "从住处到公司单程最多愿意花的时间。",
+    defaultKind: "hard",
+  },
+  {
+    key: "layout",
+    label: "户型",
+    dimension: "户型",
+    mode: "text",
+    unit: "",
+    comparator: "eq",
+    placeholder: "例如 两房",
+    help: "你需要几个独立房间。",
+    defaultKind: "hard",
+    options: ["一房", "两房", "三房", "四房及以上"],
+  },
+  {
+    key: "movein",
+    label: "入住时间",
+    dimension: "入住",
+    mode: "date",
+    unit: "",
+    comparator: "lte",
+    placeholder: "选择日期",
+    help: "最晚可以接受的入住日期。",
+    defaultKind: "hard",
+  },
+  {
+    key: "orientation",
+    label: "朝向",
+    dimension: "朝向",
+    mode: "text",
+    unit: "",
+    comparator: "eq",
+    placeholder: "例如 南",
+    help: "对采光方向的偏好。",
+    defaultKind: "preference",
+    options: ["南", "东南", "东", "西南", "西", "北", "都可以"],
+  },
+  {
+    key: "elevator",
+    label: "电梯",
+    dimension: "楼栋",
+    mode: "text",
+    unit: "",
+    comparator: "eq",
+    placeholder: "例如 有电梯",
+    help: "是否要求电梯房。",
+    defaultKind: "preference",
+    options: ["有电梯", "无电梯", "都可以"],
+  },
+  {
+    key: "pet",
+    label: "宠物",
+    dimension: "宠物",
+    mode: "text",
+    unit: "",
+    comparator: "eq",
+    placeholder: "例如 可养猫",
+    help: "房东是否允许养宠物。",
+    defaultKind: "preference",
+    options: ["可养猫", "可养狗", "可养宠物", "不可养宠物", "不限"],
+  },
+  {
+    key: "custom",
+    label: "其他要求",
+    dimension: "",
+    mode: "text",
+    unit: "",
+    comparator: "eq",
+    placeholder: "例如 希望有独立阳台",
+    help: "用一句话描述你的要求。",
+    defaultKind: "hard",
+  },
+]
+
+const CATEGORY_MAP = new Map(REQUIREMENT_CATEGORIES.map((item) => [item.key, item]))
+
+const COMPARATOR_OPTIONS: { value: RequirementComparator; label: string }[] = [
+  { value: "lte", label: "不超过" },
+  { value: "gte", label: "不少于" },
+  { value: "eq", label: "等于" },
+]
+
+const MODE_OPTIONS: { value: RequirementInputMode; label: string }[] = [
+  { value: "number", label: "金额或数量" },
+  { value: "date", label: "日期" },
+  { value: "text", label: "文字说明" },
+]
 
 const dialogVisible = ref(false)
 const dialogMode = ref<DialogMode>("create")
@@ -146,21 +281,25 @@ const formRef = ref<FormInstance>()
 const form = reactive<{
   name: string
   kind: RequirementKind | ""
-  dimension: string
-  unit: string
-  operator: string
+  category: RequirementCategoryKey | ""
+  customCategory: string
+  mode: RequirementInputMode
+  comparator: RequirementComparator
   value_number: string
   value_text: string
+  unit: string
   content: string
   importance: RequirementImportance | null
 }>({
   name: "",
   kind: "",
-  dimension: "",
-  unit: "",
-  operator: "",
+  category: "budget",
+  customCategory: "",
+  mode: "number",
+  comparator: "lte",
   value_number: "",
   value_text: "",
+  unit: "元/月",
   content: "",
   importance: null,
 })
@@ -168,6 +307,29 @@ const formBaseline = ref("")
 const submitting = ref(false)
 const formError = ref<string | null>(null)
 const serverErrors = reactive<Record<string, string>>({})
+/** 高级设置默认收起：单位、自定义类别等只在需要时出现 */
+const advancedOpen = ref(false)
+
+const selectedCategory = computed<RequirementCategory | null>(() =>
+  form.category === "" ? null : CATEGORY_MAP.get(form.category) ?? null,
+)
+
+const effectiveMode = computed<RequirementInputMode>(
+  () => selectedCategory.value?.mode ?? form.mode,
+)
+
+const effectiveUnit = computed<string>(() => {
+  if (effectiveMode.value !== "number") {
+    return ""
+  }
+  return selectedCategory.value?.unit || form.unit.trim()
+})
+
+const valuePlaceholder = computed<string>(
+  () => selectedCategory.value?.placeholder ?? "填写你的具体要求",
+)
+
+const textOptions = computed<string[]>(() => selectedCategory.value?.options ?? [])
 
 const formRules: FormRules = {
   name: [
@@ -175,10 +337,7 @@ const formRules: FormRules = {
     { max: 80, message: "需求名称不能超过 80 个字符", trigger: "blur" },
   ],
   kind: [{ required: true, message: "请选择需求类型", trigger: "change" }],
-  dimension: [
-    { required: true, message: "请填写需求维度", trigger: "blur" },
-    { max: 32, message: "维度不能超过 32 个字符", trigger: "blur" },
-  ],
+  category: [{ required: true, message: "请选择需求类别", trigger: "change" }],
   value_number: [
     {
       validator: (_rule, value, callback) => {
@@ -186,7 +345,7 @@ const formRules: FormRules = {
         if (raw === "" || Number.isFinite(Number(raw))) {
           callback()
         } else {
-          callback(new Error("请输入有效数值"))
+          callback(new Error("请输入有效数字"))
         }
       },
       trigger: "blur",
@@ -195,16 +354,16 @@ const formRules: FormRules = {
   content: [{ max: 2000, message: "补充说明不能超过 2000 个字符", trigger: "blur" }],
 }
 
-/** 422 details 的字段名 → 中文标签 */
+/** 422 details 的字段名 → 中文标签（技术字段名只用于映射，不在界面展示） */
 const FIELD_LABELS: Record<string, string> = {
   name: "需求名称",
   content: "补充说明",
   kind: "需求类型",
-  dimension: "维度",
+  dimension: "需求类别",
   unit: "单位",
-  operator: "比较运算符",
-  value_number: "数值",
-  value_text: "文本值",
+  operator: "比较方式",
+  value_number: "金额/数量",
+  value_text: "具体内容",
   importance: "重要程度",
   status: "需求状态",
 }
@@ -236,53 +395,127 @@ function parseOptionalNumber(raw: string): number | null {
   return Number.isFinite(value) ? value : null
 }
 
-/** 列表展示结构化条件；不改变任何值 */
-function conditionSummary(requirement: Requirement): string {
-  const parts: string[] = [requirement.dimension]
-  if (requirement.operator !== null && requirement.operator !== undefined && requirement.operator !== "") {
-    parts.push(requirement.operator)
+/** 列表展示：把技术运算符转成自然语言；未知运算符不原样暴露 */
+function numberOperatorText(operator: string | null | undefined): string {
+  const raw = (operator ?? "").trim().toLowerCase()
+  if (raw === "lte" || raw === "<=" || raw === "不超过") {
+    return "不超过"
   }
-  const unitSuffix = requirement.unit ? ` ${requirement.unit}` : ""
+  if (raw === "gte" || raw === ">=" || raw === "不少于") {
+    return "不少于"
+  }
+  if (raw === "eq" || raw === "=" || raw === "等于") {
+    return "等于"
+  }
+  return ""
+}
+
+function dateOperatorText(operator: string | null | undefined): string {
+  const raw = (operator ?? "").trim().toLowerCase()
+  if (raw === "gte" || raw === ">=" || raw === "不早于") {
+    return "不早于"
+  }
+  if (raw === "eq" || raw === "=" || raw === "就是") {
+    return "就是"
+  }
+  return "不晚于"
+}
+
+function isDateText(value: string | null | undefined): boolean {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+}
+
+/** 自然语言需求摘要：不展示 dimension/operator 等技术字段 */
+function requirementSummary(requirement: Requirement): string {
+  const unit = requirement.unit ? ` ${requirement.unit}` : ""
   if (requirement.value_number !== null && requirement.value_number !== undefined) {
-    parts.push(`${requirement.value_number}${unitSuffix}`)
+    const prefix = numberOperatorText(requirement.operator)
+    return `${prefix ? `${prefix} ` : ""}${requirement.value_number}${unit}`.trim()
   }
-  if (
-    requirement.value_text !== null &&
-    requirement.value_text !== undefined &&
-    requirement.value_text !== ""
-  ) {
-    // 数值已展示单位时，文本值不再重复单位
-    const textUnit = requirement.value_number === null || requirement.value_number === undefined ? unitSuffix : ""
-    parts.push(`${requirement.value_text}${textUnit}`)
+  if (requirement.value_text !== null && requirement.value_text !== undefined && requirement.value_text !== "") {
+    if (isDateText(requirement.value_text)) {
+      return `${dateOperatorText(requirement.operator)} ${requirement.value_text}`
+    }
+    return requirement.value_text
   }
-  if (
-    (requirement.value_number === null || requirement.value_number === undefined) &&
-    (requirement.value_text === null || requirement.value_text === undefined || requirement.value_text === "") &&
-    requirement.unit !== null &&
-    requirement.unit !== undefined &&
-    requirement.unit !== ""
-  ) {
-    parts.push(requirement.unit)
+  return requirement.dimension
+}
+
+function inferMode(requirement: Requirement): RequirementInputMode {
+  if (requirement.value_number !== null && requirement.value_number !== undefined) {
+    return "number"
   }
-  return parts.join(" ")
+  if (isDateText(requirement.value_text)) {
+    return "date"
+  }
+  return "text"
+}
+
+function inferComparator(operator: string | null | undefined): RequirementComparator {
+  const raw = (operator ?? "").trim().toLowerCase()
+  if (raw === "gte" || raw === ">=" || raw === "不少于" || raw === "不早于") {
+    return "gte"
+  }
+  if (raw === "eq" || raw === "=" || raw === "等于" || raw === "就是") {
+    return "eq"
+  }
+  return "lte"
 }
 
 function resetForm(): void {
-  form.name = ""
-  form.kind = ""
-  form.dimension = ""
-  form.unit = ""
-  form.operator = ""
+  form.name = "预算"
+  form.kind = "hard"
+  form.category = "budget"
+  form.customCategory = ""
+  form.mode = "number"
+  form.comparator = "lte"
   form.value_number = ""
   form.value_text = ""
+  form.unit = "元/月"
   form.content = ""
   form.importance = null
+  advancedOpen.value = false
   formBaseline.value = JSON.stringify(form)
   formError.value = null
   clearFieldErrors(serverErrors)
   void nextTick(() => {
     formRef.value?.clearValidate()
   })
+}
+
+/** 创建时的常见需求快捷模板：只改表单，不改契约字段 */
+function applyPreset(key: RequirementCategoryKey): void {
+  const category = CATEGORY_MAP.get(key)
+  if (category === undefined) {
+    return
+  }
+  form.category = key
+  form.name = category.label
+  form.kind = category.defaultKind
+  form.mode = category.mode
+  form.comparator = category.comparator
+  form.unit = category.unit
+  form.value_number = ""
+  form.value_text = ""
+  form.customCategory = ""
+  advancedOpen.value = false
+  formError.value = null
+  clearFieldErrors(serverErrors)
+}
+
+function onCategoryChange(): void {
+  const category = selectedCategory.value
+  if (category === null) {
+    advancedOpen.value = true
+    return
+  }
+  form.mode = category.mode
+  form.comparator = category.comparator
+  form.unit = category.unit
+  if (dialogMode.value === "create" && textOptions.value.length === 0) {
+    form.value_number = ""
+    form.value_text = ""
+  }
 }
 
 function openCreateDialog(): void {
@@ -295,11 +528,17 @@ function openCreateDialog(): void {
 function openEditDialog(requirement: Requirement): void {
   dialogMode.value = "edit"
   editingRequirement.value = requirement
+  const actualMode = inferMode(requirement)
+  const matched = REQUIREMENT_CATEGORIES.find(
+    (category) => category.dimension === requirement.dimension && category.mode === actualMode,
+  )
   form.name = requirement.name
   form.kind = requirement.kind
-  form.dimension = requirement.dimension
-  form.unit = requirement.unit ?? ""
-  form.operator = requirement.operator ?? ""
+  form.category = matched?.key ?? "custom"
+  form.customCategory = matched ? "" : requirement.dimension
+  form.mode = actualMode
+  form.comparator = inferComparator(requirement.operator)
+  form.unit = requirement.unit ?? matched?.unit ?? ""
   form.value_number =
     requirement.value_number === null || requirement.value_number === undefined
       ? ""
@@ -307,6 +546,7 @@ function openEditDialog(requirement: Requirement): void {
   form.value_text = requirement.value_text ?? ""
   form.content = requirement.content ?? ""
   form.importance = requirement.importance ?? null
+  advancedOpen.value = matched === undefined
   formBaseline.value = JSON.stringify(form)
   formError.value = null
   clearFieldErrors(serverErrors)
@@ -365,17 +605,42 @@ async function submitForm(): Promise<void> {
   if (kind === null) {
     return
   }
-  const valueNumber = parseOptionalNumber(form.value_number)
-  if (form.value_number.trim() !== "" && valueNumber === null) {
-    formError.value = "数值必须为有效数字"
+  const category = selectedCategory.value
+  const dimension = (category?.dimension || form.customCategory.trim() || form.name.trim()).slice(0, 32)
+  if (dimension === "") {
+    formError.value = "请选择或填写需求类别"
     return
   }
+  const mode = effectiveMode.value
+  let valueNumber: number | null = null
+  let valueText: string | null = null
+  if (mode === "number") {
+    if (form.value_number.trim() === "") {
+      formError.value = "请填写具体的金额或数量"
+      return
+    }
+    valueNumber = parseOptionalNumber(form.value_number)
+    if (valueNumber === null) {
+      formError.value = "请输入有效数字"
+      return
+    }
+  } else {
+    valueText = form.value_text.trim()
+    if (valueText === "") {
+      formError.value = mode === "date" ? "请选择日期" : "请填写具体要求"
+      return
+    }
+    if (mode === "date" && !isDateText(valueText)) {
+      formError.value = "请选择有效日期"
+      return
+    }
+  }
   const structured: RequirementStructuredPatch = {
-    dimension: form.dimension,
-    unit: form.unit === "" ? null : form.unit,
-    operator: form.operator === "" ? null : form.operator,
+    dimension,
+    unit: mode === "number" ? effectiveUnit.value || null : null,
+    operator: mode === "text" ? null : form.comparator,
     value_number: valueNumber,
-    value_text: form.value_text === "" ? null : form.value_text,
+    value_text: valueText,
   }
   clearFieldErrors(serverErrors)
   formError.value = null
@@ -543,10 +808,6 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
       <el-button type="primary" class="rm-brand-btn" @click="openCreateDialog">新增需求</el-button>
     </div>
 
-    <p class="req-note">
-      硬性条件不因偏好更合适而被抵消；暂搁的需求留在本页，但不参与新的比较和新的看房清单。
-    </p>
-
     <section class="rm-panel req-overview" aria-label="需求总览">
       <h2 class="overview-title">需求总览</h2>
       <div class="overview-grid">
@@ -623,7 +884,7 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
                   <StatusBadge :text="REQUIREMENT_KIND_TEXT[requirement.kind]" :tone="kindTone(requirement.kind)" />
                   <StatusBadge :text="`重要程度：${importanceText(requirement)}`" />
                   <StatusBadge :text="REQUIREMENT_STATUS_TEXT[requirement.status]" tone="success" />
-                  <span class="req-dimension">条件：{{ conditionSummary(requirement) }}</span>
+                  <span class="req-dimension">要求：{{ requirementSummary(requirement) }}</span>
                 </template>
                 <p v-if="requirement.content" class="req-content">{{ requirement.content }}</p>
               </EntryCard>
@@ -664,7 +925,7 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
                   <StatusBadge :text="REQUIREMENT_KIND_TEXT[requirement.kind]" :tone="kindTone(requirement.kind)" />
                   <StatusBadge :text="`重要程度：${importanceText(requirement)}`" />
                   <StatusBadge :text="REQUIREMENT_STATUS_TEXT[requirement.status]" tone="success" />
-                  <span class="req-dimension">条件：{{ conditionSummary(requirement) }}</span>
+                  <span class="req-dimension">要求：{{ requirementSummary(requirement) }}</span>
                 </template>
                 <p v-if="requirement.content" class="req-content">{{ requirement.content }}</p>
               </EntryCard>
@@ -675,9 +936,6 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
 
       <section class="req-group req-group-shelved" aria-label="暂搁的需求">
         <h2 class="group-title">暂搁（{{ shelvedRequirements.length }}）</h2>
-        <p class="group-hint">
-          暂搁的需求不参与新的比较和看房清单；本期不支持恢复。
-        </p>
         <EmptyState
           v-if="shelvedRequirements.length === 0"
           compact
@@ -711,7 +969,7 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
                 :tone="requirement.importance === 3 ? 'danger' : 'neutral'"
               />
               <StatusBadge :text="REQUIREMENT_STATUS_TEXT[requirement.status]" tone="warning" />
-              <span class="req-dimension">条件：{{ conditionSummary(requirement) }}</span>
+              <span class="req-dimension">要求：{{ requirementSummary(requirement) }}</span>
             </template>
             <p v-if="requirement.content" class="req-content">{{ requirement.content }}</p>
           </EntryCard>
@@ -719,23 +977,39 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
       </section>
     </template>
 
-    <!-- 新增 / 编辑共用表单：B2 结构化字段在新增/编辑均开放；OpenAPI PATCH 声明待补 -->
+    <!-- 新增 / 编辑共用表单：界面使用自然语言，提交时映射回原契约字段 -->
     <el-dialog
       v-model="dialogVisible"
       :title="dialogMode === 'create' ? '新增需求' : '编辑需求'"
-      :width="'min(92vw, 520px)'"
-      :top="'6vh'"
+      :width="'min(94vw, 560px)'"
+      :top="'5vh'"
       :before-close="closeDialogIfAllowed"
     >
       <el-alert v-if="formError" type="error" :title="formError" show-icon class="form-alert" />
       <p class="form-context">所属计划：{{ planName }}</p>
+
+      <div v-if="dialogMode === 'create'" class="preset-block">
+        <div class="preset-row">
+          <button
+            v-for="category in REQUIREMENT_CATEGORIES"
+            :key="category.key"
+            type="button"
+            class="preset-chip"
+            :class="{ 'preset-chip-active': form.category === category.key }"
+            @click="applyPreset(category.key)"
+          >
+            {{ category.label }}
+          </button>
+        </div>
+      </div>
+
       <el-form ref="formRef" :model="form" :rules="formRules" label-position="top">
         <el-form-item label="需求名称" prop="name" :error="serverErrors.name">
           <el-input
             v-model.trim="form.name"
             maxlength="80"
             show-word-limit
-            placeholder="1-80 个字符"
+            placeholder="例如：预算、通勤时间、希望有阳台"
           />
         </el-form-item>
 
@@ -746,48 +1020,91 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
           </el-radio-group>
         </el-form-item>
 
-        <el-form-item label="维度" prop="dimension" :error="serverErrors.dimension">
+        <el-form-item label="需求类别" prop="category" :error="serverErrors.category">
+          <el-select
+            v-model="form.category"
+            class="category-select"
+            placeholder="选择这条需求属于哪一类"
+            @change="onCategoryChange"
+          >
+            <el-option
+              v-for="category in REQUIREMENT_CATEGORIES"
+              :key="category.key"
+              :value="category.key"
+              :label="category.label"
+            />
+          </el-select>
+        </el-form-item>
+
+        <el-form-item label="具体要求" prop="value_text" :error="serverErrors.value_text || serverErrors.value_number">
+          <div v-if="effectiveMode === 'number'" class="value-row">
+            <el-select v-model="form.comparator" class="comparator-select">
+              <el-option
+                v-for="option in COMPARATOR_OPTIONS"
+                :key="option.value"
+                :value="option.value"
+                :label="option.label"
+              />
+            </el-select>
+            <el-input
+              v-model="form.value_number"
+              class="value-input"
+              inputmode="decimal"
+              :placeholder="valuePlaceholder"
+            />
+            <span v-if="effectiveUnit" class="unit-suffix">{{ effectiveUnit }}</span>
+          </div>
+
+          <div v-else-if="effectiveMode === 'date'" class="value-row">
+            <el-select v-model="form.comparator" class="comparator-select">
+              <el-option
+                v-for="option in COMPARATOR_OPTIONS"
+                :key="option.value"
+                :value="option.value"
+                :label="option.label"
+              />
+            </el-select>
+            <el-input
+              v-model="form.value_text"
+              type="date"
+              class="value-input"
+              aria-label="选择日期"
+            />
+          </div>
+
+          <el-select
+            v-else-if="textOptions.length > 0"
+            v-model="form.value_text"
+            class="text-value-select"
+            filterable
+            allow-create
+            default-first-option
+            :placeholder="valuePlaceholder"
+          >
+            <el-option v-for="option in textOptions" :key="option" :value="option" :label="option" />
+          </el-select>
+
           <el-input
-            v-model.trim="form.dimension"
-            maxlength="32"
-            show-word-limit
-            placeholder="例如预算、位置"
+            v-else
+            v-model.trim="form.value_text"
+            maxlength="200"
+            :placeholder="valuePlaceholder"
           />
         </el-form-item>
 
-        <el-form-item label="单位（可选）" prop="unit" :error="serverErrors.unit">
-          <el-input v-model.trim="form.unit" placeholder="例如 元/月、分钟" />
-        </el-form-item>
-
-        <el-form-item label="比较运算符（可选）" prop="operator" :error="serverErrors.operator">
-          <el-input v-model.trim="form.operator" placeholder="例如 lte / gte / eq" />
-        </el-form-item>
-
-        <el-form-item label="数值（可选）" prop="value_number" :error="serverErrors.value_number">
-          <el-input v-model="form.value_number" inputmode="decimal" placeholder="例如 4500" />
-        </el-form-item>
-
-        <el-form-item label="文本值（可选）" prop="value_text" :error="serverErrors.value_text">
-          <el-input v-model.trim="form.value_text" placeholder="例如 朝南" />
-        </el-form-item>
-
-        <p class="field-note structured-note">
-          结构化条件不提供布尔值；数值与文本值可分别留空，留空提交 null。
-        </p>
-
-        <el-form-item label="补充说明" prop="content" :error="serverErrors.content">
+        <el-form-item label="补充说明（选填）" prop="content" :error="serverErrors.content">
           <el-input
             v-model="form.content"
             type="textarea"
             :rows="3"
             maxlength="2000"
             show-word-limit
-            placeholder="可选，记录判断依据或补充条件"
+            placeholder="例如：不含水电费；物业费由房东承担；周末看房更方便"
           />
         </el-form-item>
 
-        <el-form-item label="重要程度（可选）" prop="importance" :error="serverErrors.importance">
-          <el-select v-model="form.importance" placeholder="可不填" clearable class="importance-select">
+        <el-form-item label="重要程度（选填）" prop="importance" :error="serverErrors.importance">
+          <el-select v-model="form.importance" placeholder="不设置" clearable class="importance-select">
             <el-option
               v-for="option in importanceOptions"
               :key="option.value"
@@ -796,10 +1113,40 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
             />
           </el-select>
         </el-form-item>
+
+        <details class="advanced-settings">
+          <summary>高级设置（一般不用改）</summary>
+          <div class="advanced-body">
+            <el-form-item v-if="form.category === 'custom'" label="自定义类别（选填）">
+              <el-input
+                v-model.trim="form.customCategory"
+                maxlength="32"
+                show-word-limit
+                placeholder="不填时会使用需求名称"
+              />
+            </el-form-item>
+            <el-form-item v-if="form.category === 'custom'" label="具体内容形式">
+              <el-radio-group v-model="form.mode">
+                <el-radio v-for="option in MODE_OPTIONS" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item
+              v-if="effectiveMode === 'number' && !selectedCategory?.unit"
+              label="单位（选填）"
+            >
+              <el-input v-model.trim="form.unit" maxlength="16" placeholder="例如 元/月、分钟、㎡" />
+            </el-form-item>
+          </div>
+        </details>
       </el-form>
+
       <template #footer>
         <el-button :disabled="submitting" @click="cancelDialog">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submitForm">保存</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitForm">
+          {{ dialogMode === "create" ? "保存需求" : "保存修改" }}
+        </el-button>
       </template>
     </el-dialog>
   </div>
@@ -839,16 +1186,6 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
 .req-back:hover,
 .req-back:focus-visible {
   color: var(--rm-primary);
-}
-
-.req-note {
-  margin: 0;
-  padding: 10px 12px;
-  background: var(--rm-primary-soft);
-  border-radius: var(--rm-radius);
-  font-size: 13px;
-  color: var(--rm-text);
-  line-height: 1.6;
 }
 
 .req-overview {
@@ -940,12 +1277,6 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
   overflow-wrap: anywhere;
 }
 
-.req-group-shelved .group-hint {
-  margin: 0;
-  font-size: 12px;
-  color: var(--rm-text-muted);
-}
-
 .form-alert {
   margin-bottom: 16px;
 }
@@ -963,12 +1294,6 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
   color: var(--rm-text);
 }
 
-.field-note {
-  margin: 2px 0 0;
-  font-size: 12px;
-  color: var(--rm-text-muted);
-}
-
 .structured-note {
   margin: -6px 0 12px;
   line-height: 1.6;
@@ -978,6 +1303,91 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
   width: 160px;
 }
 
+.preset-block {
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px dashed var(--rm-border);
+  border-radius: var(--rm-radius);
+  background: var(--rm-surface-subtle);
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.preset-chip {
+  border: 1px solid var(--rm-border);
+  border-radius: 999px;
+  background: var(--rm-surface);
+  color: var(--rm-text);
+  padding: 5px 11px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.preset-chip:hover {
+  border-color: var(--rm-primary-border);
+  color: var(--rm-primary-strong);
+}
+
+.preset-chip-active {
+  border-color: var(--rm-primary);
+  background: var(--rm-primary-soft);
+  color: var(--rm-primary-strong);
+  font-weight: 600;
+}
+
+.category-select,
+.text-value-select {
+  width: 100%;
+}
+
+.value-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.comparator-select {
+  width: 110px;
+  flex-shrink: 0;
+}
+
+.value-input {
+  flex: 1;
+  min-width: 150px;
+}
+
+.unit-suffix {
+  flex-shrink: 0;
+  color: var(--rm-text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.advanced-settings {
+  margin-top: 4px;
+  border-top: 1px dashed var(--rm-border);
+  padding-top: 10px;
+}
+
+.advanced-settings summary {
+  cursor: pointer;
+  color: var(--rm-text-secondary);
+  font-size: 12.5px;
+  user-select: none;
+}
+
+.advanced-body {
+  padding-top: 10px;
+}
+
 @media (max-width: 768px) {
   .overview-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -985,6 +1395,14 @@ async function deleteRequirement(requirement: Requirement): Promise<void> {
 
   .req-toolbar :deep(.el-button) {
     min-height: 32px;
+  }
+
+  .comparator-select {
+    width: 100px;
+  }
+
+  .value-row {
+    gap: 6px;
   }
 }
 </style>
