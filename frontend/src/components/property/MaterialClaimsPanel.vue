@@ -11,6 +11,7 @@
  */
 import { computed, ref, watch } from "vue"
 import { useRoute } from "vue-router"
+import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
 import { describeApiError, isNotFoundError } from "../../utils/errors"
 import { formatItemValue } from "../../utils/item-value"
@@ -23,7 +24,7 @@ import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
 import ItemSourceDrawer from "./ItemSourceDrawer.vue"
-import type { Item } from "../../types/api"
+import type { Item, ItemDetail } from "../../types/api"
 
 const props = defineProps<{ materialId: string | null }>()
 
@@ -33,8 +34,11 @@ const items = ref<Item[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
 const selectedItem = ref<Item | null>(null)
+const selectedDetail = ref<ItemDetail | null>(null)
+const sourceOpeningId = ref<string | null>(null)
 
 let requestSeq = 0
+let sourceSeq = 0
 
 const archiveLink = computed(() => {
   const planId = typeof route.params.planId === "string" ? route.params.planId : ""
@@ -99,7 +103,54 @@ async function loadItems(): Promise<void> {
   }
 }
 
-watch(() => props.materialId, () => void loadItems(), { immediate: true })
+watch(() => props.materialId, () => {
+  sourceSeq += 1
+  selectedItem.value = null
+  selectedDetail.value = null
+  sourceOpeningId.value = null
+  void loadItems()
+}, { immediate: true })
+
+/* ---------------------------------------------------------------------------
+ * 来源抽屉
+ *
+ * 材料候选列表（GET /materials/{mid}/claims）只返回 Item，不含来源断言；
+ * ItemSourceDrawer 从 detail.assertions 读取陈述与原文入口，因此打开前先按
+ * 信息项 id 读取 GET /items/{iid}（与档案页 openSource 口径一致），避免抽屉空状态。
+ * ------------------------------------------------------------------------- */
+
+async function openSource(item: Item): Promise<void> {
+  sourceSeq += 1
+  const seq = sourceSeq
+  sourceOpeningId.value = item.id
+  try {
+    const response = await apiRequest<ItemDetail>({ path: `/items/${item.id}` })
+    if (seq !== sourceSeq) {
+      return
+    }
+    if (response.body === null) {
+      ElMessage.error("信息项详情为空，请重试")
+      return
+    }
+    selectedItem.value = item
+    selectedDetail.value = response.body
+  } catch (err) {
+    if (seq === sourceSeq) {
+      ElMessage.error(describeApiError(err))
+    }
+  } finally {
+    if (seq === sourceSeq) {
+      sourceOpeningId.value = null
+    }
+  }
+}
+
+function closeSource(): void {
+  sourceSeq += 1
+  sourceOpeningId.value = null
+  selectedItem.value = null
+  selectedDetail.value = null
+}
 </script>
 
 <template>
@@ -154,7 +205,13 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
                   :text="ITEM_SOURCE_STATUS_TEXT[item.source_status]"
                   :tone="item.source_status === 'unavailable' ? 'purple' : 'warning'"
                 />
-                <el-button size="small" text type="primary" @click="selectedItem = item">
+                <el-button
+                  size="small"
+                  text
+                  type="primary"
+                  :loading="sourceOpeningId === item.id"
+                  @click="openSource(item)"
+                >
                   查看来源
                 </el-button>
               </div>
@@ -186,7 +243,13 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
                   断言 {{ item.assertion_count }} 条
                 </p>
               </div>
-              <el-button size="small" text type="primary" @click="selectedItem = item">
+              <el-button
+                size="small"
+                text
+                type="primary"
+                :loading="sourceOpeningId === item.id"
+                @click="openSource(item)"
+              >
                 查看来源
               </el-button>
             </li>
@@ -205,7 +268,8 @@ watch(() => props.materialId, () => void loadItems(), { immediate: true })
     <ItemSourceDrawer
       :item="selectedItem"
       :pid="selectedItem?.property_id ?? ''"
-      @close="selectedItem = null"
+      :detail="selectedDetail ?? undefined"
+      @close="closeSource"
     />
   </section>
 </template>
