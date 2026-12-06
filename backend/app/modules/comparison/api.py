@@ -9,7 +9,7 @@ import uuid
 from fastapi import APIRouter, Depends, Header, Request, Response
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
 from app.modules.comparison import service
 from app.modules.comparison.schemas import (
     ComparisonDimensionReplace,
@@ -77,7 +77,9 @@ async def replace_dimensions(
     user: CurrentUser = Depends(get_current_user),
 ) -> ComparisonPlanDTO:
     _require_csrf(request)
-    return service.replace_dimensions(db, user, cid, payload.dimensions)
+    result = service.replace_dimensions(db, user, cid, payload.dimensions)
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.post("/comparisons/{cid}/properties", response_model=ComparisonPlanDTO)
@@ -89,7 +91,9 @@ async def add_property(
     user: CurrentUser = Depends(get_current_user),
 ) -> ComparisonPlanDTO:
     _require_csrf(request)
-    return service.add_property(db, user, cid, payload)
+    result = service.add_property(db, user, cid, payload)
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.delete("/comparisons/{cid}/properties/{property_id}", status_code=204)
@@ -102,6 +106,7 @@ async def remove_property(
 ) -> Response:
     _require_csrf(request)
     service.remove_property(db, user, cid, property_id)
+    commit_or_compensate(db, request)
     return Response(status_code=204)
 
 

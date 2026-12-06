@@ -3,6 +3,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
+from sqlalchemy.exc import OperationalError
 
 from app.core.settings import Settings
 from app.main import create_app
@@ -177,6 +178,63 @@ def test_healthz_keeps_its_503_body(tmp_path: Path) -> None:
         "checks": {"database": "error", "storage": "ok"},
     }
     assert response.headers["x-request-id"].startswith("req_")
+
+
+class _DbOrigin(Exception):
+    def __init__(self, sqlstate: str) -> None:
+        super().__init__(sqlstate)
+        self.sqlstate = sqlstate
+
+
+def _db_operational_error(sqlstate: str) -> OperationalError:
+    return OperationalError("SELECT 1", {}, _DbOrigin(sqlstate))
+
+
+def test_database_lock_timeout_maps_to_503(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    @app.get("/_test/db-lock-timeout")
+    def db_lock_timeout() -> None:
+        raise _db_operational_error("55P03")
+
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
+        response = client.get("/_test/db-lock-timeout")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "SERVICE_UNAVAILABLE",
+        "message": "系统繁忙，请稍后重试",
+        "details": None,
+        "request_id": response.headers["x-request-id"],
+    }
+
+
+def test_idle_in_transaction_timeout_maps_to_503(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    @app.get("/_test/db-idle-timeout")
+    def db_idle_timeout() -> None:
+        raise _db_operational_error("25P03")
+
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
+        response = client.get("/_test/db-idle-timeout")
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "SERVICE_UNAVAILABLE"
+
+
+def test_other_database_errors_stay_500(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    @app.get("/_test/db-unknown")
+    def db_unknown() -> None:
+        raise _db_operational_error("XX000")
+
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
+        response = client.get("/_test/db-unknown")
+
+    assert response.status_code == 500
+    assert response.json()["code"] == "INTERNAL_ERROR"
 
 
 def test_request_context_does_not_leak(tmp_path: Path) -> None:

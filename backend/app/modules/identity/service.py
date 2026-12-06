@@ -2,6 +2,7 @@
 
 import hashlib
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy.exc import IntegrityError
@@ -29,6 +30,16 @@ from app.shared.errors import AppError
 
 LOGIN_FAILURE = "邮箱或密码不正确"
 _DUPLICATE_EMAIL = [{"field": "email", "issue": "duplicate"}]
+
+
+@dataclass(frozen=True)
+class LoadedSession:
+    """Read-only authentication result; renewal happens outside this session."""
+
+    current: CurrentUser
+    session_id: uuid.UUID
+    session_version: int
+    last_seen_at: datetime | None
 
 
 def register_user(
@@ -90,11 +101,20 @@ def logout_user(db: Session, request: Request, settings: Settings) -> uuid.UUID:
     return user.id
 
 
-def load_current_user(db: Session, request: Request, settings: Settings) -> CurrentUser:
+def load_current_user(db: Session, request: Request, settings: Settings) -> LoadedSession:
+    """Validate the session and return read-only renewal metadata.
+
+    This function deliberately does not write ``last_seen_at``. The caller renews
+    the row in a separate short transaction after the request-level checks pass.
+    """
+
     user, row = _resolve(db, request, settings)
-    row.last_seen_at = _now()
-    db.flush()
-    return _to_current(user)
+    return LoadedSession(
+        current=_to_current(user),
+        session_id=row.id,
+        session_version=row.session_version,
+        last_seen_at=row.last_seen_at,
+    )
 
 
 def _resolve(db: Session, request: Request, settings: Settings) -> tuple[User, UserSession]:

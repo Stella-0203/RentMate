@@ -10,7 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
 from app.modules.identity.api import get_current_user
 from app.modules.identity.schemas import CurrentUser
 from app.modules.identity.sessions import CSRF_COOKIE, CSRF_HEADER, csrf_matches
@@ -106,7 +106,9 @@ async def update_plan(
     _require_csrf(request)
     row = service.get_owned_plan(db, plan_id, user.id)
     updated = service.update_plan(db, row, payload)
-    return _dto(db, updated)
+    result = _dto(db, updated)
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.get("/plans/{plan_id}/requirements")
@@ -155,7 +157,9 @@ async def patch_requirement(
     _require_csrf(request)
     row = _owned_requirement(db, rid, user.id)
     updated = service.patch_requirement(db, row, payload)
-    return requirement_dto(updated)
+    result = requirement_dto(updated)
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.delete("/requirements/{rid}", status_code=204)
@@ -168,6 +172,7 @@ async def delete_requirement(
     _require_csrf(request)
     row = _owned_requirement(db, rid, user.id)
     service.delete_requirement(db, row)
+    commit_or_compensate(db, request)
 
 
 def _owned_requirement(

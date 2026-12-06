@@ -6,12 +6,18 @@ from fastapi import FastAPI
 
 from app.core.logging import configure_logging
 from app.core.settings import Settings, get_settings
-from app.db.session import create_db_engine, create_session_factory, database_url_or_raise
+from app.db.session import (
+    create_db_engine,
+    create_health_engine,
+    create_session_factory,
+    database_url_or_raise,
+)
 from app.health import router as health_router
 from app.modules.admin.api import router as admin_router
 from app.modules.agent.api import router as job_router
 from app.modules.archive.api import router as archive_router
 from app.modules.archive.items_api import router as items_router
+from app.modules.archive.parse import ParsePool
 from app.modules.communication.api import router as communication_router
 from app.modules.comparison.api import router as comparison_router
 from app.modules.extraction.api import router as extraction_router
@@ -33,9 +39,17 @@ async def _lifespan(app: FastAPI):
     engine = create_db_engine(settings.database_url)
     app.state.engine = engine
     app.state.session_factory = create_session_factory(engine)
+    health_engine = create_health_engine(settings.database_url)
+    app.state.health_engine = health_engine
+    app.state.parse_pool = ParsePool(
+        max_concurrency=settings.parse_max_concurrency,
+        queue_timeout_seconds=settings.parse_queue_timeout_seconds,
+    )
     try:
         yield
     finally:
+        app.state.parse_pool.shutdown()
+        health_engine.dispose()
         engine.dispose()
 
 

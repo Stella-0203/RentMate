@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.shared.origin import parse_allowed_origins
@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     session_absolute_ttl_seconds: int | None = None
     session_idle_ttl_seconds: int | None = None
+    session_touch_interval_seconds: int = Field(default=60, ge=1)
+    parse_max_concurrency: int = Field(default=2, ge=1, le=32)
+    parse_queue_timeout_seconds: float = Field(default=5.0, gt=0)
     allowed_origins: str = ""
     llm_enabled: bool = False
     llm_api_key: str = ""
@@ -57,6 +60,18 @@ class Settings(BaseSettings):
         if value is not None and value <= 0:
             raise ValueError("session ttl must be a positive number of seconds")
         return value
+
+    @model_validator(mode="after")
+    def _touch_window_must_fit_idle_ttl(self) -> "Settings":
+        if (
+            self.session_idle_ttl_seconds is not None
+            and self.session_touch_interval_seconds * 5 > self.session_idle_ttl_seconds
+        ):
+            raise ValueError(
+                "session_touch_interval_seconds must be at most one fifth of "
+                "session_idle_ttl_seconds"
+            )
+        return self
 
     @property
     def storage_path(self) -> Path:

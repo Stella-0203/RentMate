@@ -32,6 +32,10 @@
     {
       "http": 415, "code": "UNSUPPORTED_FORMAT",
       "body": { "code": "UNSUPPORTED_FORMAT", "message": "仅支持 txt/md/pdf/docx/png/jpg/jpeg", "details": { "allowed": [".txt", ".md", ".pdf", ".docx", ".png", ".jpg", ".jpeg"] }, "request_id": "req_mock_415" }
+    },
+    {
+      "http": 503, "code": "SERVICE_UNAVAILABLE",
+      "body": { "code": "SERVICE_UNAVAILABLE", "message": "系统繁忙，请稍后重试", "details": null, "request_id": "req_mock_503" }
     }
   ]
 }

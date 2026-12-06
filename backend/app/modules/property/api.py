@@ -9,7 +9,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
 from app.modules.identity.api import get_current_user
 from app.modules.identity.schemas import CurrentUser
 from app.modules.identity.sessions import CSRF_COOKIE, CSRF_HEADER, csrf_matches
@@ -116,7 +116,9 @@ async def update_property(
     _require_csrf(request)
     row = service.get_owned_property(db, pid, user.id)
     updated = service.update_property(db, row, payload)
-    return _dto(db, updated)
+    result = _dto(db, updated)
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.get("/properties/{pid}/overview", response_model=PropertyOverviewDTO)

@@ -7,6 +7,7 @@ from fastapi import Request
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.db.infinity import register_timestamptz_infinity
 
@@ -46,6 +47,24 @@ def create_db_engine(url: str) -> Engine:
 
 def create_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+def create_health_engine(url: str) -> Engine:
+    """Isolated health probe engine with bounded connect/query time.
+
+    NullPool keeps probes out of the business pool and a per-connection
+    statement_timeout prevents a stalled database from holding /healthz open.
+    """
+
+    database_url_or_raise(url)
+    return create_engine(
+        url,
+        poolclass=NullPool,
+        connect_args={
+            "connect_timeout": 2,
+            "options": "-c statement_timeout=2000",
+        },
+    )
 
 
 def register_storage_compensation(

@@ -278,7 +278,12 @@ def test_absolute_ttl_expiry_and_finite_timestamp(tmp_path: Path) -> None:
 
 
 def test_idle_ttl_is_independent_of_absolute_ttl(tmp_path: Path) -> None:
-    with api_client(tmp_path, session_absolute_ttl_seconds=3600, session_idle_ttl_seconds=60) as client:
+    with api_client(
+        tmp_path,
+        session_absolute_ttl_seconds=3600,
+        session_idle_ttl_seconds=60,
+        session_touch_interval_seconds=10,
+    ) as client:
         idle_email = _email("idle")
         registered = _register(client, idle_email)
         token = _cookie_value(_cookie_header(registered, "session"))

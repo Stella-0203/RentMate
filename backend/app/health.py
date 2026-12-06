@@ -1,4 +1,9 @@
-"""Liveness probe for the database and the local storage directory."""
+"""Readiness (``/healthz``) and liveness (``/livez``) probes.
+
+``/healthz`` uses an isolated, bounded probe engine; ``/livez`` touches neither
+the database nor the storage directory, so it only answers when the event loop
+and process are responsive.
+"""
 
 import logging
 from pathlib import Path
@@ -36,10 +41,18 @@ def probe_storage(path: Path) -> str:
     return "ok"
 
 
+@router.get("/livez")
+async def livez() -> JSONResponse:
+    """Process/event-loop liveness only: no database, no storage probe."""
+
+    return JSONResponse(status_code=200, content={"status": "ok"})
+
+
 @router.get("/healthz")
 def healthz(request: Request) -> JSONResponse:
     settings: Settings = request.app.state.settings
-    database = probe_database(request.app.state.engine)
+    engine = getattr(request.app.state, "health_engine", request.app.state.engine)
+    database = probe_database(engine)
     storage = probe_storage(settings.storage_path)
     healthy = database == "ok" and storage == "ok"
     return JSONResponse(

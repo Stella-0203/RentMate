@@ -1,15 +1,19 @@
 """Unified API error envelope. Callers raise AppError; this module owns the HTTP status."""
 
+import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from sqlalchemy.exc import OperationalError
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.shared.request_context import new_request_id, request_id_from_scope, set_error_code
+
+logger = logging.getLogger("rentmate.errors")
 
 # Non-2xx codes only. IDEMPOTENT_REPLAY and JOB_FAILED stay success bodies.
 ERROR_STATUS: dict[str, int] = {
@@ -24,6 +28,7 @@ ERROR_STATUS: dict[str, int] = {
     "PAYLOAD_TOO_LARGE": 413,
     "UNSUPPORTED_FORMAT": 415,
     "VALIDATION_FAILED": 422,
+    "SERVICE_UNAVAILABLE": 503,
     "INTERNAL_ERROR": 500,
 }
 
@@ -32,6 +37,8 @@ _LOC_PREFIXES = frozenset({"body", "query", "path", "header", "cookie"})
 _VALIDATION_MESSAGE = "请求参数不正确"
 _NOT_FOUND_MESSAGE = "资源不存在"
 _INTERNAL_MESSAGE = "系统繁忙"
+_UNAVAILABLE_MESSAGE = "系统繁忙，请稍后重试"
+_DB_UNAVAILABLE_SQLSTATES = frozenset({"55P03", "25P03", "57014"})
 
 Details = list[Any] | dict[str, Any] | None
 
@@ -95,10 +102,29 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AppError, _app_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_handler)
     app.add_exception_handler(HTTPException, _http_exception_handler)
+    app.add_exception_handler(OperationalError, _db_unavailable_handler)
 
 
 async def _app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     return error_response(request, exc.code, exc.message, exc.details)
+
+
+async def _db_unavailable_handler(request: Request, exc: OperationalError) -> JSONResponse:
+    """Map lock/idle/statement timeouts to a retryable 503, never raw DB text."""
+
+    sqlstate = _sqlstate(exc)
+    if sqlstate in _DB_UNAVAILABLE_SQLSTATES:
+        logger.warning("database temporarily unavailable sqlstate=%s", sqlstate)
+        return error_response(request, "SERVICE_UNAVAILABLE", _UNAVAILABLE_MESSAGE, None)
+    logger.error("unhandled database error sqlstate=%s", sqlstate)
+    set_error_code("INTERNAL_ERROR")
+    return internal_error_response(_request_id(request))
+
+
+def _sqlstate(exc: BaseException) -> str | None:
+    origin = getattr(exc, "orig", None)
+    value = getattr(origin, "sqlstate", None) or getattr(origin, "pgcode", None)
+    return value if isinstance(value, str) else None
 
 
 async def _validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:

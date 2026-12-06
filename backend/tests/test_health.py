@@ -1,4 +1,5 @@
 from pathlib import Path
+import time
 
 from fastapi.testclient import TestClient
 
@@ -25,11 +26,30 @@ def test_healthz_responds_when_database_is_down(tmp_path: Path) -> None:
     assert body["checks"] == {"database": "error", "storage": "ok"}
 
 
+def test_healthz_probe_is_bounded_when_database_is_down(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path))
+    with TestClient(app) as client:
+        started = time.monotonic()
+        response = client.get("/healthz")
+        elapsed = time.monotonic() - started
+    assert response.status_code == 503
+    assert elapsed < 5.0
+
+
+def test_livez_does_not_touch_the_database(tmp_path: Path) -> None:
+    app = create_app(_settings(tmp_path))
+    with TestClient(app) as client:
+        response = client.get("/livez")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
     app = create_app(_settings(tmp_path))
     paths = app.openapi()["paths"]
     assert set(paths) == {
         "/healthz",
+        "/livez",
         "/api/v1/auth/register",
         "/api/v1/auth/login",
         "/api/v1/auth/logout",

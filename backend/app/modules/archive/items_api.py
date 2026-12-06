@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
 from app.modules.archive.item_schemas import (
     ConfirmIn,
     DifferencePage,
@@ -102,7 +102,9 @@ async def confirm(
     user: CurrentUser = Depends(get_current_user),
 ):
     _require_csrf(request)
-    return confirm_item(db, user, iid, payload.version, payload.value)
+    result = confirm_item(db, user, iid, payload.version, payload.value)
+    commit_or_compensate(db, request)
+    return result
 
 
 async def exclude(
@@ -113,7 +115,9 @@ async def exclude(
     user: CurrentUser = Depends(get_current_user),
 ):
     _require_csrf(request)
-    return exclude_item(db, user, iid, payload.version)
+    result = exclude_item(db, user, iid, payload.version)
+    commit_or_compensate(db, request)
+    return result
 
 
 async def restore(
@@ -124,7 +128,9 @@ async def restore(
     user: CurrentUser = Depends(get_current_user),
 ):
     _require_csrf(request)
-    return restore_item(db, user, iid, payload.version)
+    result = restore_item(db, user, iid, payload.version)
+    commit_or_compensate(db, request)
+    return result
 
 
 async def read_history(
@@ -151,7 +157,9 @@ async def recheck(
     user: CurrentUser = Depends(get_current_user),
 ) -> RecheckResult:
     _require_csrf(request)
-    return resolve_recheck(db, user, iid, payload.outcome, payload.version, payload.payload)
+    result = resolve_recheck(db, user, iid, payload.outcome, payload.version, payload.payload)
+    commit_or_compensate(db, request)
+    return result
 
 
 async def resolve(
@@ -162,7 +170,7 @@ async def resolve(
     user: CurrentUser = Depends(get_current_user),
 ) -> ResolveResult:
     _require_csrf(request)
-    return resolve_difference(
+    result = resolve_difference(
         db,
         user,
         did,
@@ -171,6 +179,8 @@ async def resolve(
         payload.note,
         payload.conditions,
     )
+    commit_or_compensate(db, request)
+    return result
 
 
 def _require_csrf(request: Request) -> None:

@@ -4,14 +4,18 @@ Import ``get_current_user``, ``require_same_user``, and ``require_admin`` from
 this module. ``shared`` does not import identity.
 """
 
+import logging
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from app.core.settings import Settings
 from app.db.session import commit_or_compensate, get_db
+from app.modules.identity.renewal import needs_touch, touch_session
 from app.modules.identity.schemas import CurrentUser, LoginIn, RegisterIn, UserDTO, user_dto
 from app.modules.identity.service import load_current_user, login_user, logout_user, register_user
 from app.modules.identity.sessions import apply_auth_cookies, clear_auth_cookies
@@ -20,14 +24,39 @@ from app.shared.request_context import bind_request_context
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _MISSING = "资源不存在"
+logger = logging.getLogger("rentmate.identity")
 
 
 async def get_current_user(request: Request, db: Session = Depends(get_db)) -> CurrentUser:
-    """Resolve the caller from the session cookie."""
+    """Resolve the caller and renew the session outside the request transaction."""
 
-    current = load_current_user(db, request, _settings(request))
-    bind_request_context(user_id=str(current.id))
-    return current
+    settings = _settings(request)
+    loaded = load_current_user(db, request, settings)
+    bind_request_context(user_id=str(loaded.current.id))
+    if needs_touch(
+        loaded.last_seen_at,
+        datetime.now(timezone.utc),
+        settings.session_touch_interval_seconds,
+    ):
+        engine = getattr(request.app.state, "engine", None)
+        if engine is not None:
+            try:
+                await run_in_threadpool(
+                    touch_session,
+                    engine,
+                    loaded.session_id,
+                    loaded.session_version,
+                    settings.session_touch_interval_seconds,
+                )
+            except Exception as exc:  # noqa: BLE001 - renewal is best effort
+                # The session was already validated. A renewal failure must not
+                # turn into an authentication bypass or a failed request.
+                logger.warning(
+                    "session renewal failed session_id=%s error=%s",
+                    loaded.session_id,
+                    type(exc).__name__,
+                )
+    return loaded.current
 
 
 def require_same_user(resource_user_id: uuid.UUID, current_user: CurrentUser) -> None:

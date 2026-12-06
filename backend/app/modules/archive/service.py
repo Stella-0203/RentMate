@@ -3,6 +3,7 @@
 import hashlib
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -20,7 +21,7 @@ from app.modules.archive.items_service import (
     material_candidate_items,
 )
 from app.modules.archive.models import Material, MaterialLink
-from app.modules.archive.parse import parse_text
+from app.modules.archive.parse import ParseOutcome, parse_text
 from app.modules.archive.repo import (
     communication_record,
     get_active_link,
@@ -60,6 +61,49 @@ _LINK_TARGETS = {
 _UNVERIFIED_TARGETS = {"verification_task"}
 
 
+@dataclass(frozen=True)
+class PreparedUpload:
+    """Validated upload metadata; no file or database write has happened yet."""
+
+    material_id: uuid.UUID
+    plan_id: uuid.UUID
+    material_type: str
+    safe_name: str
+    mime_type: str
+    storage_key: str
+
+
+def prepare_upload_file(
+    db: Session,
+    settings: Settings,
+    user: CurrentUser,
+    property_id: uuid.UUID,
+    filename: str,
+    declared_type: str | None,
+    data: bytes,
+) -> PreparedUpload:
+    """Validate the upload and ownership without writing anything."""
+
+    try:
+        material_type, safe_name, mime_type = check_upload(
+            filename, declared_type, data, settings.max_upload_bytes
+        )
+    except UploadRejected as exc:
+        from app.modules.archive.files import reject
+
+        raise reject(exc) from exc
+    found = _owned_property(db, user, property_id)
+    material_id = uuid.uuid4()
+    return PreparedUpload(
+        material_id=material_id,
+        plan_id=found[1],
+        material_type=material_type,
+        safe_name=safe_name,
+        mime_type=mime_type,
+        storage_key=storage_name(str(material_id), safe_name),
+    )
+
+
 def upload_file(
     db: Session,
     storage: StoragePort,
@@ -71,39 +115,60 @@ def upload_file(
     data: bytes,
     on_stored: Callable[[str], None],
 ) -> tuple[Material, JobDTO | None]:
-    try:
-        material_type, safe_name, mime_type = check_upload(
-            filename, declared_type, data, settings.max_upload_bytes
-        )
-    except UploadRejected as exc:
-        from app.modules.archive.files import reject
+    """Synchronous compatibility path: validate, parse, then persist.
 
-        raise reject(exc) from exc
-    found = _owned_property(db, user, property_id)
-    material_id = uuid.uuid4()
-    key = storage_name(str(material_id), safe_name)
-    storage.write_bytes(key, data)
-    on_stored(key)
+    Production HTTP uploads use ``prepare_upload_file`` + ``ParsePool`` +
+    ``persist_prepared_upload`` so parsing does not block the event loop.
+    """
+
+    prepared = prepare_upload_file(
+        db, settings, user, property_id, filename, declared_type, data
+    )
+    if prepared.material_type == "image":
+        outcome = None
+    else:
+        outcome = parse_text(prepared.material_type, data)
+    return persist_prepared_upload(
+        db, storage, user, property_id, prepared, data, outcome, on_stored
+    )
+
+
+def persist_prepared_upload(
+    db: Session,
+    storage: StoragePort,
+    user: CurrentUser,
+    property_id: uuid.UUID,
+    prepared: PreparedUpload,
+    data: bytes,
+    outcome: ParseOutcome | None,
+    on_stored: Callable[[str], None],
+) -> tuple[Material, JobDTO | None]:
+    """Write the file, material, link, parse result, and job in this transaction."""
+
+    storage.write_bytes(prepared.storage_key, data)
+    on_stored(prepared.storage_key)
     material = insert_material(
         db,
         Material(
-            id=material_id,
-            plan_id=found[1],
-            title=safe_name,
-            material_type=material_type,
+            id=prepared.material_id,
+            plan_id=prepared.plan_id,
+            title=prepared.safe_name,
+            material_type=prepared.material_type,
             origin="upload",
-            storage_key=key,
-            mime_type=mime_type,
+            storage_key=prepared.storage_key,
+            mime_type=prepared.mime_type,
             byte_size=len(data),
             checksum_sha256=hashlib.sha256(data).hexdigest(),
-            parse_status="stored" if material_type == "image" else "pending",
+            parse_status="stored" if prepared.material_type == "image" else "pending",
             uploaded_by=user.id,
         ),
     )
     _link_property(db, material.id, property_id, user.id)
-    if material_type == "image":
+    if prepared.material_type == "image":
         return material, None
-    return _finish_parse(db, user, material, material_type, data, property_id)
+    if outcome is None:
+        raise ValueError("parse outcome is required for non-image material")
+    return _apply_parse_outcome(db, user, material, outcome, property_id)
 
 
 def upload_text(
@@ -617,7 +682,24 @@ def _finish_parse(
     data: bytes,
     property_id: uuid.UUID,
 ) -> tuple[Material, JobDTO | None]:
-    outcome = parse_text(material_type, data)
+    """Synchronous compatibility path used by ``upload_file`` only."""
+
+    return _apply_parse_outcome(
+        db,
+        user,
+        material,
+        parse_text(material_type, data),
+        property_id,
+    )
+
+
+def _apply_parse_outcome(
+    db: Session,
+    user: CurrentUser,
+    material: Material,
+    outcome: ParseOutcome,
+    property_id: uuid.UUID,
+) -> tuple[Material, JobDTO | None]:
     now = _now()
     if outcome.ok:
         save_parse_result(

@@ -32,10 +32,11 @@ from app.modules.archive.service import (
     latest_job,
     list_property_materials,
     material_candidates,
+    persist_prepared_upload,
+    prepare_upload_file,
     read_content,
     reextract,
     remove_link,
-    upload_file,
     upload_text,
 )
 from app.modules.archive.uploads import read_json_body, read_upload
@@ -78,15 +79,27 @@ async def upload_material(
         )
     else:
         filename, declared, data = await read_upload(request, _settings(request).max_upload_bytes)
-        material, job = upload_file(
+        prepared = prepare_upload_file(
+            db, _settings(request), user, pid, filename, declared, data
+        )
+        if prepared.material_type == "image":
+            outcome = None
+        else:
+            # End the read-only auth/ownership transaction before waiting for a
+            # parse slot or parsing. No database connection is held while the
+            # bounded parse pool works.
+            db.rollback()
+            outcome = await request.app.state.parse_pool.parse(
+                prepared.material_type, data
+            )
+        material, job = persist_prepared_upload(
             db,
             storage,
-            _settings(request),
             user,
             pid,
-            filename,
-            declared,
+            prepared,
             data,
+            outcome,
             _arm(request, storage),
         )
     commit_or_compensate(db, request)
