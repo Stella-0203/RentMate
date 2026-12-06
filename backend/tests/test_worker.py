@@ -4,11 +4,12 @@ import pytest
 
 from app.core.settings import Settings
 from app.modules.agent.deepseek import DeepSeekCompletion
-from app.modules.agent.jobs import get_handler, registered_task_types
+from app.modules.agent.jobs import clear_handlers, get_handler, registered_task_types
 from app.worker_main import (
     _worker_id,
     build_model_completion,
     describe_worker,
+    ensure_extract_handler,
     register_agent_handlers,
     register_worker_handlers,
     run_worker_round,
@@ -36,6 +37,23 @@ def test_worker_reports_idle_without_inventing_session_ttl() -> None:
     assert "llm_enabled=False" in text
     assert "session_absolute_ttl_seconds=unset" in text
     assert "session_idle_ttl_seconds=unset" in text
+    assert "prompt_version=agent4.5" in text
+    assert "llm_max_calls_per_job=1" in text
+
+
+def test_worker_prompt_version_is_agent45() -> None:
+    from app.modules.agent.prompting import PROMPT_VERSION
+
+    assert PROMPT_VERSION == "agent4.5"
+    described = describe_worker(
+        Settings(
+            _env_file=None,
+            database_url="postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate",
+            llm_enabled=False,
+        )
+    )
+    assert "prompt_version=agent4.5" in described
+    assert "prompt_version=agent4.2" not in described
 
 
 def test_worker_instance_id_is_unique_even_when_pid_is_reused() -> None:
@@ -94,6 +112,63 @@ def test_worker_rejects_enabled_llm_without_model() -> None:
 
     with pytest.raises(RuntimeError, match="LLM_MODEL"):
         build_model_completion(settings)
+
+
+def test_worker_rejects_enabled_llm_without_provider() -> None:
+    settings = _settings(
+        llm_enabled=True,
+        llm_provider="",
+        llm_api_key="test-key",
+        llm_model="test-model",
+    )
+
+    with pytest.raises(RuntimeError, match="LLM_PROVIDER"):
+        build_model_completion(settings)
+
+
+def test_worker_rejects_unsupported_provider() -> None:
+    settings = _settings(
+        llm_enabled=True,
+        llm_provider="unsupported-provider",
+        llm_api_key="test-key",
+        llm_model="test-model",
+    )
+
+    with pytest.raises(RuntimeError, match="LLM_PROVIDER"):
+        build_model_completion(settings)
+
+
+def test_worker_startup_requires_extract_handler() -> None:
+    clear_handlers()
+    ensure_extract_handler(None)
+
+    with pytest.raises(RuntimeError, match="extract_material"):
+        ensure_extract_handler(object())  # type: ignore[arg-type]
+
+
+def test_worker_config_errors_do_not_echo_the_api_key() -> None:
+    settings = _settings(
+        llm_enabled=True,
+        llm_api_key="super-secret-key",
+        llm_model="",
+    )
+
+    with pytest.raises(RuntimeError) as raised:
+        build_model_completion(settings)
+    assert "super-secret-key" not in str(raised.value)
+    assert "super-secret-key" not in describe_worker(settings)
+    assert "llm_api_key_present=True" in describe_worker(settings)
+
+
+def test_worker_reports_extract_handler_absence_when_llm_is_disabled() -> None:
+    settings = _settings(llm_enabled=False, llm_api_key="", llm_model="")
+    register_worker_handlers(settings)
+    register_agent_handlers(None, settings, None)  # type: ignore[arg-type]
+
+    described = describe_worker(settings)
+    assert "extract_material_registered=false" in described
+    assert "llm_enabled=False" in described
+    assert "cleanup_material_file" in described
 
 
 def test_worker_registers_extract_handler_when_model_is_configured() -> None:

@@ -64,6 +64,7 @@ def make_organize_observation_handler(
         result = gateway.execute(
             AgentContext(task_type="organize_observation", text=_model_text(record, values)),
             renew=_renew,
+            job=job,
         )
         if not result.ok or not isinstance(result.output, Claims):
             code = result.failure or "server_error"

@@ -19,6 +19,7 @@ def test_session_ttl_stays_unset_without_configuration(tmp_path: Path) -> None:
     assert settings.llm_enabled is False
     assert settings.llm_api_key == ""
     assert settings.cookie_secure is False
+    assert settings.llm_max_calls_per_job == 1
     assert "csrf_enabled" not in Settings.model_fields
     assert "disable_csrf" not in Settings.model_fields
 
@@ -40,6 +41,16 @@ def test_rejects_non_positive_session_ttl() -> None:
             _env_file=None,
             database_url="postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate",
             session_absolute_ttl_seconds=0,
+        )
+
+
+@pytest.mark.parametrize("value", [0, -1, 21])
+def test_rejects_an_invalid_model_call_budget(value: int) -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url="postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate",
+            llm_max_calls_per_job=value,
         )
 
 

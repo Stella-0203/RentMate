@@ -110,8 +110,8 @@ def _dry_run_candidates(material_key: str) -> list[dict[str, Any]]:
         }
         candidates.append(
             {
-                "target_item_code": code,
-                "name": _ITEM_NAMES.get(code, code),
+                "target_item_code": spec.get("item_code", code),
+                "name": spec.get("name", _ITEM_NAMES.get(code, code)),
                 "category": "cost",
                 "nature": "fact",
                 "value": value,
@@ -120,7 +120,7 @@ def _dry_run_candidates(material_key: str) -> list[dict[str, Any]]:
                 "relation_to_existing": "new",
                 "confidence": 0.9,
                 "uncertainty_note": "",
-                "condition_label": None,
+                "condition_label": spec.get("condition_label"),
             }
         )
     return candidates

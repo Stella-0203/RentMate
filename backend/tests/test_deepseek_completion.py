@@ -5,6 +5,7 @@ import sys
 import types
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from app.core.settings import Settings
@@ -32,6 +33,7 @@ def _settings() -> Settings:
         llm_enabled=True,
         llm_api_key="test-key",
         llm_model="test-model",
+        llm_max_calls_per_job=3,
     )
 
 
@@ -120,6 +122,57 @@ def test_complete_sends_json_mode_and_returns_mapping() -> None:
     assert messages[0]["role"] == "system"
     assert "json" in messages[0]["content"].lower()
     assert messages[1] == {"role": "user", "content": _context().text}
+
+
+def test_formal_request_body_disables_thinking_and_caps_output() -> None:
+    bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "test-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(_payload(), ensure_ascii=False),
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 5,
+                    "completion_tokens": 6,
+                    "total_tokens": 11,
+                },
+            },
+        )
+
+    from openai import OpenAI
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    client = OpenAI(
+        api_key="test-key",
+        base_url="http://mock.local",
+        http_client=http_client,
+        max_retries=0,
+    )
+    adapter = DeepSeekCompletion(_settings(), client)
+
+    result = adapter.complete(_context(), repair_error=None, timeout_seconds=120)
+
+    assert result == _payload()
+    assert len(bodies) == 1
+    assert bodies[0]["thinking"] == {"type": "disabled"}
+    assert bodies[0]["max_tokens"] == 4096
+    assert bodies[0]["response_format"] == {"type": "json_object"}
+    assert bodies[0]["temperature"] == 0
 
 
 def test_provider_usage_is_returned_with_the_payload() -> None:

@@ -14,9 +14,11 @@ from app.core.settings import Settings
 from app.db.maintenance import allow_history_maintenance
 from app.db.session import create_db_engine, create_session_factory
 from app.modules.agent.extract import mark_terminal_extraction_failure, persist_extracted_candidates
+from app.modules.agent.budget import PostgresJobCallBudget
 from app.modules.agent.gateway import AgentGateway, FakeMaterialModel
 from app.modules.agent.jobs import enqueue
 from app.modules.agent.llm import (
+    FAILURE_BUDGET,
     FAILURE_CONFIG,
     FAILURE_FORBIDDEN,
     FAILURE_SCHEMA,
@@ -67,6 +69,115 @@ def test_extract_persists_pending_material_assertion(db: sessionmaker[Session]) 
     assert rows[0]["origin_claim_id"] is None
     assert rows[0]["property_id"] == prop_id
     assert rows[0]["excerpt"] == "月租金4500元"
+
+
+def test_minimal_schema_output_persists(db: sessionmaker[Session]) -> None:
+    material_id, _prop_id, _job_id = _world(db)
+    candidate = _candidate()
+    candidate["value"] = {"number": 4500}
+    candidate["locator"] = {}
+    model = _model([{"candidates": [candidate]}])
+
+    status = _run(db, model)
+
+    assert status is not None and status.outcome == "succeeded"
+    rows = _assertions(db, material_id)
+    assert len(rows) == 1
+    assert rows[0]["item_code"] == "rent_monthly"
+    assert rows[0]["value_num"] == 4500
+    assert rows[0]["value_text"] is None
+    assert rows[0]["unit"] is None
+    assert rows[0]["condition_label"] is None
+    assert rows[0]["locator"] == {
+        "page": None,
+        "char_start": None,
+        "char_end": None,
+    }
+
+
+def test_full_schema_output_persists(db: sessionmaker[Session]) -> None:
+    material_id, _prop_id, _job_id = _world(db)
+    candidate = _candidate()
+    candidate["condition_label"] = "月付"
+    model = _model([{"candidates": [candidate]}])
+
+    status = _run(db, model)
+
+    assert status is not None and status.outcome == "succeeded"
+    rows = _assertions(db, material_id)
+    assert len(rows) == 1
+    assert rows[0]["item_code"] == "rent_monthly"
+    assert rows[0]["value_num"] == 4500
+    assert rows[0]["unit"] == "元/月"
+    assert rows[0]["condition_label"] == "月付"
+    assert rows[0]["excerpt"] == "月租金4500元"
+    assert rows[0]["locator"] == {"page": 1, "char_start": 0, "char_end": 8}
+
+
+def test_text_only_schema_output_persists(db: sessionmaker[Session]) -> None:
+    material_id, _prop_id, _job_id = _world(db)
+    candidate = _candidate(code="deposit_amount", excerpt="押金一个月")
+    candidate["name"] = "押金"
+    candidate["value"] = {"text": "一个月"}
+    candidate["locator"] = {}
+    model = _model([{"candidates": [candidate]}])
+
+    status = _run(db, model)
+
+    assert status is not None and status.outcome == "succeeded"
+    rows = _assertions(db, material_id)
+    assert len(rows) == 1
+    assert rows[0]["value_text"] == "一个月"
+    assert rows[0]["value_num"] is None
+
+
+def test_max_length_schema_output_persists(db: sessionmaker[Session]) -> None:
+    material_id, _prop_id, _job_id = _world(db)
+    candidate = _candidate()
+    candidate.update(
+        target_item_code="c" * 64,
+        name="n" * 120,
+        category="c" * 32,
+        nature="n" * 32,
+        condition_label="条" * 200,
+    )
+    candidate["value"] = {"number": 4500, "unit": "u" * 16}
+    model = _model([{"candidates": [candidate]}])
+
+    status = _run(db, model)
+
+    assert status is not None and status.outcome == "succeeded"
+    rows = _assertions(db, material_id)
+    assert len(rows) == 1
+    assert len(rows[0]["item_code"]) == 64
+    assert len(rows[0]["name"]) == 120
+    assert len(rows[0]["category"]) == 32
+    assert len(rows[0]["nature"]) == 32
+    assert len(rows[0]["condition_label"]) == 200
+    assert len(rows[0]["unit"]) == 16
+
+
+def test_schema_invalid_candidate_is_not_persisted(
+    db: sessionmaker[Session],
+) -> None:
+    material_id, _prop_id, job_id = _world(db)
+    candidate = _candidate()
+    candidate["value"] = {}
+    model = _model(
+        [
+            {"candidates": [candidate]},
+            {"candidates": [candidate]},
+        ]
+    )
+
+    status = _run(db, model)
+
+    assert status is not None and status.outcome == "failed"
+    job = _job(db, job_id)
+    assert job["status"] == "queued"
+    assert job["error_code"] == FAILURE_SCHEMA
+    assert _assertions(db, material_id) == []
+    assert _material(db, material_id)["parse_status"] == "parsed"
 
 
 def test_prompt_contains_catalog_and_existing_values(db: sessionmaker[Session]) -> None:
@@ -257,7 +368,7 @@ def test_handler_writes_job_audit_metadata(db: sessionmaker[Session]) -> None:
     )
     assert (model_name, prompt_version, tokens_in, tokens_out) == (
         "provider-model",
-        "agent4.2",
+        "agent4.5",
         5,
         6,
     )
@@ -290,7 +401,7 @@ def test_truncated_output_is_terminal_and_records_usage_and_detail(
     assert job["status"] == "failed"
     assert job["error_code"] == FAILURE_SCHEMA
     assert job["last_error"] == "output_truncated"
-    assert _job_audit(db, job_id) == ("fake", "agent4.2", 1245, 2048, 7000)
+    assert _job_audit(db, job_id) == ("fake", "agent4.5", 1245, 2048, 7000)
     assert _material(db, material_id)["parse_status"] == "extraction_failed"
     assert _assertions(db, material_id) == []
 
@@ -327,7 +438,7 @@ def test_empty_content_failure_records_detail_and_usage(
     assert job["status"] == "queued"
     assert job["error_code"] == FAILURE_SCHEMA
     assert job["last_error"] == "empty_content"
-    assert _job_audit(db, job_id) == ("fake", "agent4.2", 22, 4, 55)
+    assert _job_audit(db, job_id) == ("fake", "agent4.5", 22, 4, 55)
 
 
 def test_invalid_json_failure_keeps_usage_and_generic_detail(
@@ -360,7 +471,7 @@ def test_invalid_json_failure_keeps_usage_and_generic_detail(
     assert job["status"] == "queued"
     assert job["error_code"] == FAILURE_SCHEMA
     assert job["last_error"] == FAILURE_SCHEMA
-    assert _job_audit(db, job_id) == ("fake", "agent4.2", 18, 22, 70)
+    assert _job_audit(db, job_id) == ("fake", "agent4.5", 18, 22, 70)
 
 
 def test_pre_call_config_failure_leaves_audit_unknown(
@@ -376,7 +487,7 @@ def test_pre_call_config_failure_leaves_audit_unknown(
     assert job["status"] == "failed"
     assert job["error_code"] == FAILURE_CONFIG
     assert job["last_error"] == FAILURE_CONFIG
-    assert _job_audit(db, job_id) == ("fake", "agent4.2", None, None, None)
+    assert _job_audit(db, job_id) == ("fake", "agent4.5", None, None, None)
 
 
 @pytest.mark.parametrize(
@@ -409,6 +520,29 @@ def test_terminal_failure_marks_extraction_failed_with_the_job(db: sessionmaker[
     stored = _material(db, material_id)
     assert stored["parse_status"] == "extraction_failed"
     assert stored["parsed_text"] == _TEXT
+
+
+def test_model_call_budget_persists_across_attempts(
+    db: sessionmaker[Session],
+) -> None:
+    material_id, _prop_id, job_id = _world(db)
+    model = _model([ModelCallError(FAILURE_SERVER)])
+
+    first = _run(db, model, max_calls=1)
+    assert first is not None and first.outcome == "failed"
+    row = _job(db, job_id)
+    assert row["status"] == "queued"
+    assert len(model.inner.calls) == 1
+
+    second = _run(db, model, row["next_attempt_at"], max_calls=1)
+    assert second is not None and second.outcome == "failed"
+    final = _job(db, job_id)
+    assert final["status"] == "failed"
+    assert final["error_code"] == FAILURE_BUDGET
+    assert final["last_error"] == FAILURE_BUDGET
+    assert len(model.inner.calls) == 1
+    assert _material(db, material_id)["parse_status"] == "extraction_failed"
+    assert _job_payload(db, job_id)["_model_calls"] == 1
 
 
 def test_third_attempt_marks_extraction_failed(db: sessionmaker[Session]) -> None:
@@ -649,25 +783,40 @@ def _run(
     factory: sessionmaker[Session],
     model: object,
     moment: datetime | None = None,
+    *,
+    max_calls: int = 3,
 ):
-    _bind(factory, model)
+    _bind(factory, model, max_calls=max_calls)
     now = moment or datetime.now(timezone.utc)
     return run_extract_iteration(factory, "worker-extract", now, clock=lambda: now)
 
 
-def _bind(factory: sessionmaker[Session], model: object) -> None:
-    register_extract_material_handler(factory, _gateway(model))
+def _bind(
+    factory: sessionmaker[Session],
+    model: object,
+    *,
+    max_calls: int = 3,
+) -> None:
+    register_extract_material_handler(factory, _gateway(model, factory, max_calls))
 
 
-def _gateway(model: object) -> AgentGateway:
+def _gateway(
+    model: object,
+    factory: sessionmaker[Session] | None = None,
+    max_calls: int = 3,
+) -> AgentGateway:
     settings = Settings(
         _env_file=None,
         database_url=os.environ["DATABASE_URL"],
         llm_enabled=True,
         llm_api_key="test-key",
         llm_model="fake",
+        llm_max_calls_per_job=max_calls,
     )
-    return AgentGateway(settings, model)  # type: ignore[arg-type]
+    budget_factory = None
+    if factory is not None:
+        budget_factory = lambda job: PostgresJobCallBudget(factory, job, max_calls)
+    return AgentGateway(settings, model, budget_factory=budget_factory)  # type: ignore[arg-type]
 
 
 def _model(steps: list[object]) -> _RecordingModel:
@@ -897,6 +1046,18 @@ def _job(factory: sessionmaker[Session], job_id: uuid.UUID) -> dict:
     return dict(row)
 
 
+def _job_payload(factory: sessionmaker[Session], job_id: uuid.UUID) -> dict:
+    session = factory()
+    try:
+        payload = session.execute(
+            text("SELECT payload FROM agent_jobs WHERE id = :id"),
+            {"id": job_id},
+        ).scalar_one()
+    finally:
+        session.close()
+    return dict(payload)
+
+
 def _material(factory: sessionmaker[Session], material_id: uuid.UUID) -> dict:
     session = factory()
     try:
@@ -916,8 +1077,11 @@ def _assertions(factory: sessionmaker[Session], material_id: uuid.UUID) -> list[
             text(
                 """
                 SELECT item.confirm_status, item.property_id, item.item_code,
+                       item.name, item.category, item.nature, item.unit,
+                       item.condition_label, item.value_text, item.value_num,
                        assertion.source_type, assertion.origin_claim_id,
-                       assertion.agent_job_id, assertion.excerpt
+                       assertion.agent_job_id, assertion.excerpt,
+                       assertion.locator
                 FROM source_assertions AS assertion
                 JOIN information_items AS item ON item.id = assertion.item_id
                 WHERE assertion.material_id = :material_id

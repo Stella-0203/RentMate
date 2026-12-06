@@ -13,6 +13,11 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from app.core.settings import Settings
+from app.modules.agent.budget import (
+    CallBudget,
+    ModelCallBudget,
+    ModelCallBudgetError,
+)
 from app.modules.agent.llm import (
     CALL_TIMEOUT_SECONDS,
     FAILURE_CONFIG,
@@ -54,38 +59,66 @@ class _Audit:
 class AgentGateway:
     """Check configuration, call the injected model once, and allow one schema repair."""
 
-    def __init__(self, settings: Settings, model: ModelCompletion) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        model: ModelCompletion,
+        *,
+        budget_factory: Callable[[Any], CallBudget] | None = None,
+    ) -> None:
         self._settings = settings
         self._model = model
+        self._budget_factory = budget_factory
 
     def execute(
         self,
         context: AgentContext,
         *,
         renew: Callable[[], bool] | None = None,
+        job: Any | None = None,
     ) -> AgentResult:
         blocked = self._blocked(context)
         if blocked is not None:
             return blocked
+        budget = self._budget_for(job)
         model = _OUTPUT_MODELS[context.task_type]
         audits: list[_Audit] = []
-        raw = self._complete(context, None, renew, audits)
+        raw = self._complete(context, None, renew, audits, budget)
         if isinstance(raw, AgentResult):
             # A truncated provider response is a schema failure for the public
             # API, but it is non-retryable: the repair call would repeat the
             # same output-cap failure. Only a retryable schema failure may be
-            # repaired once.
+            # repaired once, and the repair itself must pass the same budget.
             if raw.failure != FAILURE_SCHEMA or not raw.retryable:
                 return raw
-            raw = self._complete(context, _JSON_REPAIR_NOTE, renew, audits)
+            raw = self._complete(context, _JSON_REPAIR_NOTE, renew, audits, budget)
             if isinstance(raw, AgentResult):
                 return raw
             return self._validate(
-                context, model, raw, repaired=True, renew=renew, audits=audits
+                context,
+                model,
+                raw,
+                repaired=True,
+                renew=renew,
+                audits=audits,
+                budget=budget,
             )
         return self._validate(
-            context, model, raw, repaired=False, renew=renew, audits=audits
+            context,
+            model,
+            raw,
+            repaired=False,
+            renew=renew,
+            audits=audits,
+            budget=budget,
         )
+
+    def _budget_for(self, job: Any | None) -> CallBudget:
+        """Use the Job-scoped persistent budget in the Worker; otherwise bound one call."""
+
+        if job is not None and self._budget_factory is not None:
+            return self._budget_factory(job)
+        return ModelCallBudget(self._settings.llm_max_calls_per_job)
 
     def _validate(
         self,
@@ -96,13 +129,14 @@ class AgentGateway:
         repaired: bool,
         renew: Callable[[], bool] | None,
         audits: list[_Audit],
+        budget: CallBudget,
     ) -> AgentResult:
         try:
             parsed = model.model_validate(raw)
         except ValidationError as exc:
             if repaired:
                 return _schema_failure(audits)
-            raw = self._complete(context, _schema_note(exc), renew, audits)
+            raw = self._complete(context, _schema_note(exc), renew, audits, budget)
             if isinstance(raw, AgentResult):
                 return raw
             try:
@@ -134,9 +168,16 @@ class AgentGateway:
         repair_error: str | None,
         renew: Callable[[], bool] | None,
         audits: list[_Audit],
+        budget: CallBudget,
     ) -> Mapping[str, Any] | AgentResult:
         if not _renew_ok(renew):
             return _lease_failure(audits, self._settings.llm_model)
+        try:
+            budget.reserve()
+        except ModelCallBudgetError as exc:
+            # No provider request may follow a refused reservation. The code
+            # is non-retryable; a later Job attempt sees the persisted count.
+            return _budget_failure(exc.code, audits)
         started = time.perf_counter()
         try:
             raw = self._model.complete(
@@ -320,6 +361,19 @@ def _lease_failure(audits: Sequence[_Audit], model: str | None) -> AgentResult:
         candidates=(),
         output=None,
         **_metadata(audits, model),
+    )
+
+
+def _budget_failure(code: str, audits: Sequence[_Audit]) -> AgentResult:
+    """A refused reservation. It must never be retried inside this execution."""
+
+    return AgentResult(
+        ok=False,
+        retryable=False,
+        failure=code,
+        candidates=(),
+        output=None,
+        **_metadata(audits, None),
     )
 
 

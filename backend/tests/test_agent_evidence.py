@@ -1,5 +1,7 @@
 """L2 excerpt checks. No database and no model call."""
 
+import pytest
+
 from app.modules.agent.evidence import excerpt_located, filter_evidence
 from app.modules.agent.schemas import Claims, ContractItems, MaterialCandidates
 
@@ -112,11 +114,45 @@ def test_contract_excerpt_missing_from_source_clears_that_item() -> None:
     assert result.output.items[1].item_code == "item-1"
 
 
-def test_edge_whitespace_is_stripped_and_internal_space_is_not() -> None:
+def test_only_whitespace_is_ignored_for_evidence() -> None:
     assert excerpt_located(_SOURCE, "  月租金4500元\n") is True
+    assert excerpt_located(_SOURCE, "月租金 4500元") is True
+    assert excerpt_located(_SOURCE, "月租金\t4500元") is True
+    assert excerpt_located(_SOURCE, "月租金\n4500元") is True
+    assert excerpt_located(_SOURCE, "月租金   4500元") is True
     assert excerpt_located(_SOURCE, "   ") is False
     padded = filter_evidence(_material("  月租金4500元\n"), _SOURCE)
     assert padded.dropped == 0
     spaced = filter_evidence(_material("月租金 4500元"), _SOURCE)
-    assert spaced.dropped == 1
+    assert spaced.dropped == 0
+
+
+def test_non_whitespace_differences_are_still_rejected() -> None:
+    # Digits, words, punctuation, order, extra/missing characters and
+    # full-width forms must never be normalized away.
+    assert excerpt_located(_SOURCE, "月租金4600元") is False
+    assert excerpt_located(_SOURCE, "月租金，4500元") is False
+    assert excerpt_located(_SOURCE, "元月租4500") is False
+    assert excerpt_located(_SOURCE, "月租金4500元整") is False
+    assert excerpt_located(_SOURCE, "月租金450元") is False
+    assert excerpt_located(_SOURCE, "月租金４５００元") is False
+    assert filter_evidence(_material("月租金4600元"), _SOURCE).dropped == 1
     assert filter_evidence(_material("月租金４５００元"), _SOURCE).dropped == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "excerpt", "expected"),
+    [
+        ("月租 5000 元", "月租5000元", True),
+        ("押金 5000 元", "押金6000元", False),
+        ("租期一年", "租期两年", False),
+        ("含物业费", "含物业费及水费", False),
+        ("月租5000元", "元月租5000", False),
+    ],
+)
+def test_w7b1_whitespace_rule_examples(
+    source: str,
+    excerpt: str,
+    expected: bool,
+) -> None:
+    assert excerpt_located(source, excerpt) is expected

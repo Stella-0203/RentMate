@@ -43,7 +43,7 @@ def test_each_registered_task_loads_its_own_prompt() -> None:
 
 def test_prompt_version_is_readable() -> None:
     assert isinstance(PROMPT_VERSION, str)
-    assert PROMPT_VERSION == "agent4.2"
+    assert PROMPT_VERSION == "agent4.5"
 
 
 def test_compose_places_prompt_before_caller_text() -> None:
@@ -186,6 +186,39 @@ def test_existing_material_candidate_still_validates() -> None:
         }
     )
     assert parsed.candidates[0].condition_label is None
+
+
+def test_material_prompt_declares_top_level_candidates_and_required_fields() -> None:
+    prompt = load_prompt("extract_material")
+    assert "顶层键必须是 `candidates`" in prompt
+    assert '{"candidates": [ ... ]}' in prompt
+    for field in (
+        "target_item_code",
+        "name",
+        "category",
+        "nature",
+        "value",
+        "excerpt",
+        "locator",
+        "relation_to_existing",
+        "confidence",
+        "uncertainty_note",
+        "condition_label",
+    ):
+        assert field in prompt
+    # The prompt must keep the evidence rule explicit.
+    assert "必须来自材料原文" in prompt
+    assert "不得新增、改名或省略必填字段" in prompt
+    assert "最短完整片段" in prompt
+    assert "逐字保留" in prompt
+    assert "不得自行发明" in prompt
+    assert "字段职责与证据边界" in prompt
+    assert "不要把 `condition_label` 的内容重复写进 `value.text`" in prompt
+    assert "独立事实分别输出 candidate" in prompt
+    assert "同一个正式 item_code 可以出现多次" in prompt
+    assert "不得包含相邻的无关事实" in prompt
+    assert "租金按月支付" in prompt
+    assert "每日按应付租金的 0.05%" in prompt
 
 
 def test_material_prompt_still_runs_through_the_gateway() -> None:

@@ -35,7 +35,7 @@ E2E_ALEMBIC_REVISION = "0017_extract_job_active"
 
 MAX_REQUESTS = 3
 MAX_INPUT_TOKENS = 8_000
-MAX_OUTPUT_TOKENS = 2_048
+MAX_OUTPUT_TOKENS = 4_096
 MAX_CALLS_PER_JOB = 1
 
 DEV_KEY_REUSE_FLAG = "RENTMATE_E2E_ALLOW_DEV_KEY_REUSE"
@@ -634,8 +634,8 @@ class RecordingGateway:
         self._inner = inner
         self.calls: list[dict[str, Any]] = []
 
-    def execute(self, context: Any, *, renew: Any = None) -> Any:
-        result = self._inner.execute(context, renew=renew)
+    def execute(self, context: Any, *, renew: Any = None, job: Any = None) -> Any:
+        result = self._inner.execute(context, renew=renew, job=job)
         output = getattr(result, "output", None)
         raw = output.model_dump(mode="json") if hasattr(output, "model_dump") else None
         self.calls.append(

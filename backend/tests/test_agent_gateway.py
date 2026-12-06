@@ -29,6 +29,7 @@ def _settings(**overrides: object) -> Settings:
         "llm_enabled": True,
         "llm_api_key": "test-key",
         "llm_model": "fake-model",
+        "llm_max_calls_per_job": 3,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -91,6 +92,32 @@ def test_schema_error_after_one_repair_is_a_failed_result() -> None:
     assert result.failure == FAILURE_SCHEMA
     assert result.retryable is True
     assert result.candidates == ()
+    assert len(model.calls) == 2
+
+
+def test_persistence_invalid_value_triggers_one_repair() -> None:
+    broken_candidate = _candidate()
+    broken_candidate["value"] = {}
+    gateway, model = _gateway(
+        [{"candidates": [broken_candidate]}, {"candidates": [_candidate()]}]
+    )
+
+    result = gateway.execute(_context())
+
+    assert result.ok is True
+    assert len(model.calls) == 2
+    assert model.calls[0][0] is None
+    assert model.calls[1][0] is not None
+
+
+def test_wrong_top_level_key_gets_one_repair() -> None:
+    gateway, model = _gateway(
+        [{"items": [_candidate()]}, {"candidates": [_candidate()]}]
+    )
+
+    result = gateway.execute(_context())
+
+    assert result.ok is True
     assert len(model.calls) == 2
 
 

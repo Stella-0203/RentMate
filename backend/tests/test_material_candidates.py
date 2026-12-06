@@ -17,6 +17,7 @@ from app.db.maintenance import allow_history_maintenance
 from app.db.session import create_db_engine, create_session_factory
 from app.modules.agent.jobs import enqueue
 from app.modules.agent.schemas import MaterialCandidate
+from app.modules.archive import items_service
 from app.modules.archive.items_service import (
     confirm_item,
     create_manual_item,
@@ -130,8 +131,23 @@ def test_unrelated_property_material_or_job_is_rejected(db: sessionmaker[Session
     assert _assertions(db, material) == []
 
 
-def test_failed_batch_rolls_back_without_an_orphan_item(db: sessionmaker[Session]) -> None:
+def test_failed_batch_rolls_back_without_an_orphan_item(
+    db: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     user, prop, material, job = _world(db)
+    original = items_service._insert_material_candidate
+    calls = {"count": 0}
+
+    def fail_on_second(*args: object, **kwargs: object) -> None:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise AppError("VALIDATION_FAILED", "请求参数不正确")
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        items_service, "_insert_material_candidate", fail_on_second
+    )
     session = db()
     try:
         with pytest.raises(AppError) as raised:
@@ -141,7 +157,7 @@ def test_failed_batch_rolls_back_without_an_orphan_item(db: sessionmaker[Session
                 job,
                 material,
                 prop,
-                [_candidate(), _candidate(name="月" * 121)],
+                [_candidate(), _candidate(page=2)],
             )
         assert raised.value.code == "VALIDATION_FAILED"
         session.rollback()

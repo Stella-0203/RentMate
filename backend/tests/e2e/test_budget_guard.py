@@ -16,6 +16,7 @@ import pytest
 from app.core.settings import Settings
 from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.llm import (
+    FAILURE_BUDGET,
     FAILURE_CONFIG,
     FAILURE_FORBIDDEN,
     FAILURE_TIMEOUT,
@@ -290,7 +291,7 @@ def test_schema_failure_does_not_trigger_a_second_real_request() -> None:
     result = gateway.execute(_context(), renew=lambda: True)
 
     assert result.ok is False
-    assert result.failure == FAILURE_CONFIG
+    assert result.failure == FAILURE_BUDGET
     assert len(inner.chat.completions.calls) == 1
     assert state.requests_used == 1
 
@@ -350,7 +351,7 @@ def _valid_env() -> dict[str, str]:
         ("RENTMATE_E2E_DATABASE_NAME", "rentmate"),
         ("RENTMATE_E2E_MAX_REQUESTS", "4"),
         ("RENTMATE_E2E_MAX_INPUT_TOKENS", "8001"),
-        ("RENTMATE_E2E_MAX_OUTPUT_TOKENS", "2049"),
+        ("RENTMATE_E2E_MAX_OUTPUT_TOKENS", "4097"),
     ],
 )
 def test_unsafe_or_over_cap_configuration_is_rejected(key: str, value: str) -> None:

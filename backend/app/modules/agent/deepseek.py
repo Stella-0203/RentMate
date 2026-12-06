@@ -25,6 +25,11 @@ from app.modules.agent.llm import (
 )
 
 _DEFAULT_BASE_URL = "https://api.deepseek.com"
+# These values are part of the formal request, not an E2E-only wrapper. The
+# B3.9 validation showed that DeepSeek Thinking Mode must be off and that a
+# medium material needs a 4096-token output cap to avoid truncation.
+MODEL_MAX_TOKENS = 4096
+THINKING_DISABLED = {"type": "disabled"}
 _JSON_SYSTEM_MESSAGE = (
     "你是 RentMate 的结构化信息抽取器。只输出一个 json 对象；"
     "不要输出 Markdown 代码围栏、解释文字或额外字段。"
@@ -139,6 +144,8 @@ class DeepSeekCompletion:
                 messages=messages,
                 response_format={"type": "json_object"},
                 temperature=0,
+                max_tokens=MODEL_MAX_TOKENS,
+                extra_body={"thinking": THINKING_DISABLED},
                 timeout=timeout_seconds,
             )
         except ModelCallError:

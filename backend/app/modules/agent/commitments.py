@@ -173,6 +173,7 @@ def make_extract_commitments_handler(source: CommunicationSource, gateway: Agent
                 text=compose_context_text("extract_commitments", _caller_text(loaded)),
             ),
             renew=_renew,
+            job=job,
         )
         if not result.ok or not isinstance(result.output, Claims):
             code = result.failure or "server_error"

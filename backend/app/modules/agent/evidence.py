@@ -1,10 +1,13 @@
 """Pure excerpt check for structured agent output.
 
-A kept excerpt is the stripped text as a literal substring of the source.
-Blank excerpts are dropped. This module does not fold case, collapse internal
-whitespace, or accept a near match. It does not touch the database.
+A kept excerpt must contain every non-whitespace character of the source quote,
+in the same order. Only formatting whitespace is ignored: line breaks, tabs and
+runs of spaces do not have to match. Case, digits, words, punctuation and
+character order are never normalized, and near matches are rejected. This
+module does not touch the database.
 """
 
+import re
 from dataclasses import dataclass
 
 from app.modules.agent.schemas import (
@@ -16,6 +19,8 @@ from app.modules.agent.schemas import (
 
 ValidatedOutput = MaterialCandidates | Claims | ContractItems
 
+_WHITESPACE = re.compile(r"\s+")
+
 
 @dataclass(frozen=True)
 class EvidenceResult:
@@ -25,13 +30,24 @@ class EvidenceResult:
     dropped: int
 
 
+def _without_whitespace(text: str) -> str:
+    """Remove whitespace only; every non-whitespace character is preserved."""
+
+    return _WHITESPACE.sub("", text)
+
+
 def excerpt_located(source: str, excerpt: str) -> bool:
-    """Return whether the stripped excerpt occurs literally in the source."""
+    """Return whether the excerpt matches the source except for whitespace.
+
+    The matched text must keep all non-whitespace characters in their original
+    order. No case folding, punctuation folding, full-width conversion or fuzzy
+    matching is applied.
+    """
 
     needle = excerpt.strip()
     if not needle:
         return False
-    return needle in source
+    return _without_whitespace(needle) in _without_whitespace(source)
 
 
 def filter_evidence(output: ValidatedOutput, source: str) -> EvidenceResult:

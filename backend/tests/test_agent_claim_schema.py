@@ -32,7 +32,14 @@ class _Gateway:
     def __init__(self, claims: Claims) -> None:
         self.claims = claims
 
-    def execute(self, _context: object, *, renew: object = None) -> AgentResult:
+    def execute(
+        self,
+        _context: object,
+        *,
+        renew: object = None,
+        job: object = None,
+    ) -> AgentResult:
+        del renew, job
         return AgentResult(
             ok=True,
             retryable=False,

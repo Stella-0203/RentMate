@@ -45,9 +45,14 @@ class Settings(BaseSettings):
     parse_queue_timeout_seconds: float = Field(default=5.0, gt=0)
     allowed_origins: str = ""
     llm_enabled: bool = False
+    llm_provider: str = "deepseek"
     llm_api_key: str = ""
     llm_base_url: str = "https://api.deepseek.com"
     llm_model: str = ""
+    # Hard per-Job provider-call budget. One is the safe default: a Job may
+    # make one real request and must not use a schema repair unless the owner
+    # explicitly raises this to 2 or more.
+    llm_max_calls_per_job: int = Field(default=1, ge=1, le=20)
 
     @field_validator("allowed_origins")
     @classmethod

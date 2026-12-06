@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.logging import configure_logging
 from app.core.settings import Settings, get_settings
 from app.db.session import create_db_engine, create_session_factory, database_url_or_raise, public_database_target
+from app.modules.agent.budget import PostgresJobCallBudget
 from app.modules.agent.cleanup import CleanupTargetInvalid, make_cleanup_handler
 from app.modules.agent.commitments import (
     CommunicationSource,
@@ -45,6 +46,7 @@ from app.modules.agent.extract import (
     persist_extracted_candidates,
 )
 from app.modules.agent.organize import OrganizeCallback, bind_organize_callback, make_organize_observation_handler
+from app.modules.agent.prompting import PROMPT_VERSION
 from app.modules.agent.gateway import AgentGateway
 from app.modules.extraction.service import persist_from_job
 from app.modules.agent.jobs import (
@@ -68,6 +70,7 @@ _POLL_SECONDS = 1
 _HANDLER_ERROR = "handler_error"
 _CLEANUP_TASK = "cleanup_material_file"
 _CLEANUP_TARGET_ERROR = "cleanup_target_invalid"
+_SUPPORTED_LLM_PROVIDERS = frozenset({"deepseek"})
 
 
 def worker_database_url(settings: Settings) -> str:
@@ -80,11 +83,21 @@ def describe_worker(settings: Settings) -> str:
     idle = settings.session_idle_ttl_seconds
     absolute_text = "unset" if absolute is None else str(absolute)
     idle_text = "unset" if idle is None else str(idle)
-    handlers = "no job handlers registered" if not registered_task_types() else "job handlers registered"
+    registered = registered_task_types()
+    handlers = (
+        "no job handlers registered"
+        if not registered
+        else "job handlers registered: " + ",".join(registered)
+    )
+    extract_registered = "extract_material" in registered
     return (
         f"idle: {handlers}; "
+        f"extract_material_registered={str(extract_registered).lower()}; "
         f"llm_enabled={settings.llm_enabled}; "
+        f"llm_provider={settings.llm_provider.strip() or '<empty>'}; "
         f"llm_api_key_present={bool(settings.llm_api_key)}; "
+        f"prompt_version={PROMPT_VERSION}; "
+        f"llm_max_calls_per_job={settings.llm_max_calls_per_job}; "
         f"session_absolute_ttl_seconds={absolute_text}; "
         f"session_idle_ttl_seconds={idle_text}"
     )
@@ -148,12 +161,16 @@ def build_model_completion(settings: Settings) -> DeepSeekCompletion | None:
     """Build the configured model adapter, or None when extraction is disabled.
 
     A worker started with LLM_ENABLED=true must not silently run without the
-    extraction handler. Missing key/model is a startup configuration error.
+    extraction handler. Missing or unsupported provider/key/model is a startup
+    configuration error.
     """
 
     if not settings.llm_enabled:
         return None
+    provider = settings.llm_provider.strip().lower()
     missing = []
+    if not provider:
+        missing.append("LLM_PROVIDER")
     if not settings.llm_api_key.strip():
         missing.append("LLM_API_KEY")
     if not settings.llm_model.strip():
@@ -162,6 +179,11 @@ def build_model_completion(settings: Settings) -> DeepSeekCompletion | None:
         raise RuntimeError(
             "LLM_ENABLED=true but required configuration is missing: "
             + ", ".join(missing)
+        )
+    if provider not in _SUPPORTED_LLM_PROVIDERS:
+        raise RuntimeError(
+            "LLM_ENABLED=true but LLM_PROVIDER is not supported by the "
+            f"current adapter: {provider!r}"
         )
     return DeepSeekCompletion(settings)
 
@@ -176,7 +198,14 @@ def register_agent_handlers(
     if model is None:
         logger.info("agent handlers disabled because LLM_ENABLED=false")
         return False
-    gateway = AgentGateway(settings, model)
+    budget_factory = None
+    if factory is not None:
+        budget_factory = lambda job: PostgresJobCallBudget(
+            factory,
+            job,
+            settings.llm_max_calls_per_job,
+        )
+    gateway = AgentGateway(settings, model, budget_factory=budget_factory)
     register_extract_material_handler(factory, gateway)
     register_extract_commitments_handler(M06CommunicationSource(factory), gateway)
     register_organize_observation_handler(factory, gateway)
@@ -187,6 +216,22 @@ def register_agent_handlers(
         ",".join(registered_task_types()),
     )
     return True
+
+
+def ensure_extract_handler(model: DeepSeekCompletion | None) -> None:
+    """Fail closed when an LLM-enabled worker cannot handle extract_material.
+
+    A worker that is configured with a model but never registers the
+    ``extract_material`` handler would look healthy while leaving every
+    extraction job queued. This check turns that state into a startup error.
+    """
+
+    if model is None:
+        return
+    if "extract_material" not in registered_task_types():
+        raise RuntimeError(
+            "LLM_ENABLED=true but the extract_material handler is not registered"
+        )
 
 
 def register_extract_contract_items_handler(source: ContractSource, gateway: AgentGateway) -> None:
@@ -608,6 +653,7 @@ def main() -> None:
     factory = create_session_factory(engine)
     register_worker_handlers(settings, factory)
     register_agent_handlers(factory, settings, model)
+    ensure_extract_handler(model)
     logger.info("worker database target %s", public_database_target(database_url))
     logger.info("worker storage %s", settings.storage_path)
     logger.info("worker %s", describe_worker(settings))

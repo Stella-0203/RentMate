@@ -328,6 +328,7 @@ def test_production_worker_contract_path_persists_result(env) -> None:
         llm_enabled=True,
         llm_api_key="test-key",
         llm_model="fake",
+        llm_max_calls_per_job=3,
     )
     model = FakeMaterialModel([
         {

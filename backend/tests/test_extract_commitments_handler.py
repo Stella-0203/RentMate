@@ -172,7 +172,7 @@ def test_context_uses_the_prompt_and_evidence_is_only_the_version(
     assert status is not None and status.outcome == "succeeded" and status.dropped == 2
     sent = model.texts[0]
     caller = sent.split("【调用方输入】\n", maxsplit=1)[1]
-    assert sent.startswith("prompt_version: agent4.2\n")
+    assert sent.startswith("prompt_version: agent4.5\n")
     assert "沟通承诺提取" in sent
     assert _VERSION in caller
     assert f"detail={_LOCATOR}" in caller
@@ -472,6 +472,7 @@ def _gateway(model: object) -> AgentGateway:
         llm_enabled=True,
         llm_api_key="test-key",
         llm_model="fake",
+        llm_max_calls_per_job=3,
     )
     return AgentGateway(settings, model)  # type: ignore[arg-type]
 

@@ -461,6 +461,7 @@ def _gateway(model: object) -> AgentGateway:
         llm_enabled=True,
         llm_api_key="test-key",
         llm_model="fake",
+        llm_max_calls_per_job=3,
     )
     return AgentGateway(settings, model)  # type: ignore[arg-type]
 

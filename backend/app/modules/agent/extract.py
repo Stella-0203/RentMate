@@ -59,6 +59,7 @@ def make_extract_material_handler(
         result = gateway.execute(
             AgentContext(task_type="extract_material", text=prompted),
             renew=_renew,
+            job=job,
         )
         if not result.ok or result.output is None:
             code = result.failure or "server_error"

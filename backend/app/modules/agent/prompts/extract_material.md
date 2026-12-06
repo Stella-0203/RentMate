@@ -15,13 +15,33 @@
 
 ## 输出
 
-返回材料候选集合。字段和约束以既有材料候选结构为准，这里不另定一套字段。
+只返回一个 JSON 对象，顶层键必须是 `candidates`，值为候选数组。返回形状：`{"candidates": [ ... ]}`。不要输出 Markdown 代码围栏。
 
-每个候选使用这些字段：`target_item_code`（优先使用目录中语义匹配的代码；目录没有匹配项时使用 `new`）、名称、类别、性质、`value`（对象，字段见下）、`excerpt`、`locator`、`relation_to_existing`、`confidence`、`uncertainty_note`。只有存在适用条件时才填写 `condition_label`。
+不要返回裸数组，不要使用 `items`、`claims`、`data` 或其他顶层键。每个候选只使用下列字段，不得新增、改名或省略必填字段：
 
-`value` 必须是对象。按实际值类型提供 `text` 或 `number`，`unit` 可选；没有单位时不要编造单位。`unit` 需要表达完整计量语义；周期性金额（例如月租金）应写明周期（例如 `元/月`），不能只写 `元`。不要为了填满字段而同时输出 `text` 和 `number`。
+- `target_item_code`：只使用调用方提供的目录代码；目录没有语义匹配项时统一使用 `new`。不得自行发明 `property_fee`、`late_fee` 等代码；事项名称不是 item_code。
+- `name`、`category`、`nature`：与目录或材料事实一致，不得编造。
+- `value`：对象，字段见下。
+- `excerpt`：必须来自材料原文的连续摘录，并且是足以支持该候选值的最短完整片段；不得省略支撑值的关键条件，也不得附加与值无关的尾句。找不到可引用原文时不要输出该候选。
+- `locator`：对象，字段见下；不得省略。
+- `relation_to_existing`：只能是 `supplement`、`conflict`、`new`、`uncertain`。
+- `confidence`：数值。
+- `uncertainty_note`：必填；没有不确定信息时填写空字符串 `""`。
+- `condition_label`：可选；只有存在适用条件时才填写。
+
+`value` 必须是对象。按实际值类型提供 `text` 或 `number`，`unit` 可选；没有单位时不要编造单位。`unit` 需要表达完整计量语义；周期性金额（例如月租金）应写明周期（例如 `元/月`），不能只写 `元`。使用 `text` 时，尽可能逐字保留材料原文的措辞和语序；不得主动同义改写、归纳、润色或重排。不要为了填满字段而同时输出 `text` 和 `number`。
 
 `uncertainty_note` 必填；没有不确定信息时填写空字符串 `""`，存在不确定时填写具体原因。
+
+## 字段职责与证据边界
+
+- `value.text` 只写事实本身；`condition_label` 只写该事实成立或适用的条件。不要把 `condition_label` 的内容重复写进 `value.text`，除非原文事实本身就把条件作为值的一部分。
+- 同一材料中的独立事实分别输出 candidate；同一个正式 item_code 可以出现多次，不要为了“一个 code 一条”而合并、丢弃或改写事实。
+- `excerpt` 必须是连续原文，能同时支持 `value` 和 `condition_label`（如有），并只覆盖当前事实；不得包含相邻的无关事实，也不得为了缩短而删除必要条件或改变原文。
+- 只示意字段边界，不规定具体内容：
+  - 违约金：`value.text` 写“每日按应付租金的 0.05% 支付违约金”，`condition_label` 写“逾期支付租金超过 7 日”，`excerpt` 用包含两者的完整原文句。
+  - 月租金：`number`/`unit` 写金额与单位，`excerpt` 只覆盖租金金额，不把相邻的付款方式并入。
+  - 付款方式：把“租金按月支付”和“承租方应于每月 5 日前支付当月租金”作为两条独立 candidate，各自使用自己的原文片段。
 
 `target_item_code` 表示“这是什么信息项”，不是“与已有档案的关系”；`relation_to_existing` 表示“该事实与房源已有档案值的关系”。两者语义不同，不要互相替代。`target_item_code` 没有固定枚举，可以是目录代码或约定的 `new`；两者可以同时为 `new`，但含义不同：前者表示没有匹配的目录代码，后者表示没有已有值关系。
 

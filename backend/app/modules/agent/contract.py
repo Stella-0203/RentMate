@@ -136,6 +136,7 @@ def make_extract_contract_items_handler(source: ContractSource, gateway: AgentGa
         result = gateway.execute(
             AgentContext(task_type="extract_contract_items", text=_model_text(loaded)),
             renew=_renew,
+            job=job,
         )
         if not result.ok or not isinstance(result.output, ContractItems):
             code = result.failure or "server_error"

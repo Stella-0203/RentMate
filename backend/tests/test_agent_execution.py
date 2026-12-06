@@ -160,7 +160,7 @@ def test_commit_callback_writes_model_audit_fields(
             action="success",
             output=_material(),
             model="provider-model",
-            prompt_version="agent4.2",
+            prompt_version="agent4.5",
             tokens_in=12,
             tokens_out=34,
             latency_ms=56,
@@ -177,7 +177,7 @@ def test_commit_callback_writes_model_audit_fields(
     )
     assert status.outcome == "succeeded"
     row = _read_audit(factory, claimed.id)
-    assert row == ("provider-model", "agent4.2", 12, 34, 56)
+    assert row == ("provider-model", "agent4.5", 12, 34, 56)
 
 
 def test_nonretryable_failure_is_terminal_and_records_audit(
@@ -193,7 +193,7 @@ def test_nonretryable_failure_is_terminal_and_records_audit(
             last_error=FAILURE_CONFIG,
             retryable=False,
             model="provider-model",
-            prompt_version="agent4.2",
+            prompt_version="agent4.5",
             tokens_in=None,
             tokens_out=None,
             latency_ms=9,
@@ -214,7 +214,7 @@ def test_nonretryable_failure_is_terminal_and_records_audit(
     assert row["status"] == "failed"
     assert row["attempt"] == 1
     assert row["error_code"] == FAILURE_CONFIG
-    assert _read_audit(factory, claimed.id) == ("provider-model", "agent4.2", None, None, 9)
+    assert _read_audit(factory, claimed.id) == ("provider-model", "agent4.5", None, None, 9)
 
 
 def test_callback_and_complete_commit_together(db: tuple[sessionmaker[Session], str]) -> None:

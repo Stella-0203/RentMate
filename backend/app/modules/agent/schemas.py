@@ -5,20 +5,75 @@ items are appended from stage 3. Evidence checks, persistence, and confirmation
 are outside this schema.
 """
 
-from typing import Literal
+from decimal import Decimal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
+
+_REQUIRED_CODE = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
+]
+_REQUIRED_NAME = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
+_REQUIRED_CATEGORY = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)
+]
+_REQUIRED_NATURE = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)
+]
+_REQUIRED_EXCERPT = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20_000)
+]
+_OPTIONAL_TEXT = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=20_000)
+]
+_OPTIONAL_UNIT = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=16)
+]
+_OPTIONAL_CONDITION = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=200)
+]
+
+_NUMERIC_14_4_LIMIT = Decimal("10000000000")
 
 
 class CandidateValue(BaseModel):
-    """Text, number, and unit carried together as one value."""
+    """Text, number, and unit carried together as one value.
+
+    The constraints mirror the persistence boundary in
+    ``archive.items_service._prepare_candidate`` and the ``numeric(14,4)``
+    database columns. A value that validates here must not fail later only
+    because it violates one of those limits.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    text: str | None = None
-    number: float | None = None
-    unit: str | None = None
+    text: _OPTIONAL_TEXT | None = None
+    number: float | None = Field(default=None, allow_inf_nan=False)
+    unit: _OPTIONAL_UNIT | None = None
+
+    @model_validator(mode="after")
+    def _value_must_be_present_and_storable(self) -> "CandidateValue":
+        if self.number is None and not (self.text and self.text.strip()):
+            raise ValueError("value requires non-empty text or number")
+        if self.number is not None:
+            number = Decimal(str(self.number))
+            if not number.is_finite():
+                raise ValueError("number must be finite")
+            exponent = number.as_tuple().exponent
+            if isinstance(exponent, int) and exponent < -4:
+                raise ValueError("number supports at most four decimal places")
+            if abs(number) >= _NUMERIC_14_4_LIMIT:
+                raise ValueError("number exceeds the numeric(14,4) range")
+        return self
 
 
 class CandidateLocator(BaseModel):
@@ -32,21 +87,26 @@ class CandidateLocator(BaseModel):
 
 
 class MaterialCandidate(BaseModel):
-    """One candidate from stage-3 extract_material output."""
+    """One candidate from stage-3 extract_material output.
+
+    Every bounded field matches the persistence limit. Required strings are
+    stripped and rejected when blank, so a value accepted here cannot fail the
+    service layer's ``_required`` check.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    target_item_code: str = Field(min_length=1)
-    name: str = Field(min_length=1)
-    category: str = Field(min_length=1)
-    nature: str = Field(min_length=1)
+    target_item_code: _REQUIRED_CODE
+    name: _REQUIRED_NAME
+    category: _REQUIRED_CATEGORY
+    nature: _REQUIRED_NATURE
     value: CandidateValue
-    excerpt: str = Field(min_length=1)
+    excerpt: _REQUIRED_EXCERPT
     locator: CandidateLocator
     relation_to_existing: Literal["supplement", "conflict", "new", "uncertain"]
-    confidence: float
+    confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
     uncertainty_note: str
-    condition_label: str | None = None
+    condition_label: _OPTIONAL_CONDITION | None = None
 
 
 class MaterialCandidates(BaseModel):

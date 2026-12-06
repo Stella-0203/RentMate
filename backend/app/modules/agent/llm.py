@@ -23,6 +23,8 @@ FAILURE_FORBIDDEN = "forbidden"
 FAILURE_CONFIG = "config"
 FAILURE_SCHEMA = "schema"
 FAILURE_UNSUPPORTED = "unsupported_task"
+FAILURE_BUDGET = "model_call_budget_exhausted"
+FAILURE_BUDGET_UNAVAILABLE = "model_call_budget_unavailable"
 
 # Stable classification. Schema failure is a failed result and stays retryable
 # for the job policy in stage 2 §6.5.5; this module does not write job status.
@@ -35,6 +37,11 @@ RETRYABLE = {
     FAILURE_CONFIG: False,
     FAILURE_SCHEMA: True,
     FAILURE_UNSUPPORTED: False,
+    # The budget is a hard cost boundary. Neither an exhausted budget nor an
+    # unavailable counter may lead to another provider request. The Worker may
+    # retry the job, but the same persisted counter will still block the call.
+    FAILURE_BUDGET: False,
+    FAILURE_BUDGET_UNAVAILABLE: False,
 }
 
 
