@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
 from app.modules.identity.api import get_current_user
 from app.modules.identity.schemas import CurrentUser
 from app.modules.identity.sessions import CSRF_COOKIE, CSRF_HEADER, csrf_matches
@@ -53,7 +53,9 @@ async def create_property_viewing(
     user: CurrentUser = Depends(get_current_user),
 ) -> ViewingDTO:
     _require_csrf(request)
-    return create_viewing_with_checklist(db, user, pid, payload.viewed_at, payload.remark)
+    result = create_viewing_with_checklist(db, user, pid, payload.viewed_at, payload.remark)
+    commit_or_compensate(db, request)
+    return result
 
 
 async def read_viewing(
@@ -72,7 +74,9 @@ async def patch_viewing(
     user: CurrentUser = Depends(get_current_user),
 ) -> ViewingDTO:
     _require_csrf(request)
-    return update_viewing(db, user, vid, payload)
+    result = update_viewing(db, user, vid, payload)
+    commit_or_compensate(db, request)
+    return result
 
 
 async def create_observation(
@@ -83,7 +87,9 @@ async def create_observation(
     user: CurrentUser = Depends(get_current_user),
 ) -> ObservationDTO:
     _require_csrf(request)
-    return add_observation(db, user, vid, payload)
+    result = add_observation(db, user, vid, payload)
+    commit_or_compensate(db, request)
+    return result
 
 
 async def organize_viewing(
@@ -101,6 +107,7 @@ async def organize_viewing(
             details=[{"field": "Idempotency-Key", "issue": "required"}],
         )
     result = enqueue_observation_organization(db, user, vid, header)
+    commit_or_compensate(db, request)
     body = OrganizeAccepted(job_id=result.job_id, replayed=result.replayed)
     return JSONResponse(
         content=body.model_dump(mode="json"),

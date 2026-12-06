@@ -57,7 +57,12 @@ def get_owned_issue(
 
 
 def get_issue_for_update(db: Session, issue_id: uuid.UUID) -> Issue | None:
-    return db.scalar(select(Issue).where(Issue.id == issue_id).with_for_update())
+    return db.scalar(
+        select(Issue)
+        .where(Issue.id == issue_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
 
 def insert_issue(

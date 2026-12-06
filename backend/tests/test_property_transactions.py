@@ -114,3 +114,25 @@ def test_derived_counts_are_real_queries():
         assert pending_count == 2
         assert open_issues == 0  # TODO(M09): issues table does not exist yet
         db.commit()
+
+
+def test_material_count_excludes_tombstoned_material_with_stale_active_link():
+    """W3-C D-W3C-01/D-W3C-04: the M04 count joins Material and filters tombstones."""
+    user = support.new_user()
+    with support.db_session() as db:
+        _plan, prop = _setup(db, user, with_material=True)
+        db.execute(
+            text(
+                """
+                UPDATE materials
+                SET deleted_at = now(), content_deleted_at = now(),
+                    content_text = NULL, parsed_text = NULL, storage_key = NULL
+                WHERE plan_id = :plan_id
+                """
+            ),
+            {"plan_id": prop.plan_id},
+        )
+        db.commit()
+        material_count, pending_count, _open_issues = service.derived_counts(db, prop)
+        assert material_count == 0
+        assert pending_count == 0

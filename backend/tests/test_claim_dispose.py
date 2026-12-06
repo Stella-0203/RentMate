@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.settings import Settings
@@ -39,6 +40,7 @@ from app.modules.extraction.schemas import (
     OtherDisposeIn,
 )
 from app.modules.extraction.service import dispose, persist_from_job
+from app.modules.extraction import repo as extraction_repo
 from app.modules.agent.jobs import ClaimedJob
 from app.modules.agent.schemas import CandidateLocator, Claim, Claims
 from app.modules.identity.schemas import CurrentUser
@@ -299,6 +301,43 @@ def test_archive_requires_explicit_value_and_rejects_archive_fields_on_other_act
         OtherDisposeIn(action="keep", target_item_id=target)
     with pytest.raises(ValidationError):
         ArchiveValueIn(value_number="4200")
+
+
+def test_hard_delete_of_disposed_claim_user_is_blocked_by_check(env) -> None:
+    """W3-C D-W3C-04: the SET NULL path fails instead of leaving a disposed null."""
+    session, _user, ids = env
+    claim = _claim(session, ids, content="需要保留处置人")
+    disposed_user = uuid.uuid4()
+    session.execute(
+        text(
+            "INSERT INTO users (id,email,password_hash,display_name,role,status) "
+            "VALUES (:id,:email,'test-only-not-a-real-hash','Disposed','user','active')"
+        ),
+        {"id": disposed_user, "email": f"{_PREFIX}disposed-{disposed_user}@example.com"},
+    )
+    session.execute(
+        text(
+            "UPDATE extracted_claims "
+            "SET disposition='kept', disposed_by=:uid, disposed_at=now() "
+            "WHERE id=:id"
+        ),
+        {"uid": disposed_user, "id": claim.id},
+    )
+    session.flush()
+
+    with pytest.raises(IntegrityError):
+        with session.begin_nested():
+            session.execute(
+                text("DELETE FROM users WHERE id=:id"),
+                {"id": disposed_user},
+            )
+            session.flush()
+
+    session.expire_all()
+    current = session.get(ExtractedClaim, claim.id)
+    assert current is not None
+    assert current.disposition == "kept"
+    assert current.disposed_by == disposed_user
 
 
 def test_archive_new_item_from_current_claim(env) -> None:
@@ -791,7 +830,7 @@ def test_dispose_api_returns_claim_and_supports_confirmation(tmp_path: Path, env
         "value": {"value_text": "新值"},
     }
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers={"Origin": "http://testserver"}) as client:
             client.cookies.set("csrf_token", token)
             first = client.post(
                 f"/api/v1/claims/{claim.id}/dispose",
@@ -912,6 +951,48 @@ def test_concurrent_same_claim_archive_creates_one_item_and_assertion(env) -> No
     ) == 1
     session.refresh(claim)
     assert claim.disposition == "archived"
+
+
+def test_same_claim_locked_after_a_committed_action_sees_fresh_state(env) -> None:
+    session, user, ids = env
+    claim = _claim(session, ids, content="并发不同处置")
+    payload = _archive(
+        claim,
+        new_item=ArchiveNewItemIn(
+            name="并发不同处置项", category="cost", nature="fact", value_type="text"
+        ),
+        value_text="存档值",
+    )
+    session.commit()
+
+    # Preload the claim in the second session's identity map. The first
+    # action then commits before the second acquires the row lock. A lock
+    # without populate_existing would return this stale pending object and let
+    # "keep" clear the archived terminal state.
+    stale_session = sessionmaker(bind=session.get_bind(), autoflush=False, expire_on_commit=False)()
+    try:
+        loaded = extraction_repo.get_owned_claim(stale_session, claim.id, user.id)
+        assert loaded is not None and loaded.disposition == "pending"
+
+        result = dispose(session, user, claim.id, payload)
+        session.commit()
+        assert result.disposition == "archived"
+        archived_item_id = result.resulting_item_id
+
+        with pytest.raises(AppError) as caught:
+            dispose(
+                stale_session,
+                user,
+                claim.id,
+                OtherDisposeIn(action="keep"),
+            )
+        stale_session.rollback()
+        assert caught.value.code == "STATE_ILLEGAL"
+        session.refresh(claim)
+        assert claim.disposition == "archived"
+        assert claim.resulting_item_id == archived_item_id
+    finally:
+        stale_session.close()
 
 
 def test_concurrent_different_claims_same_item_obey_version(env) -> None:

@@ -68,6 +68,32 @@ def test_status_transition_mirrors_timestamps_and_logs():
         db.commit()
 
 
+def test_update_status_refreshes_a_preloaded_issue_before_transition():
+    user = support.new_user()
+    with support.db_session() as first, support.db_session() as second:
+        _plan, prop = _fixture(first, user)
+        issue = _issue(first, user, prop)
+        first.commit()
+        preloaded = repo.get_owned_issue(second, issue.id, user.id)
+        assert preloaded is not None and preloaded.status == "tracking"
+
+        service.update_status(
+            first, issue.id, user.id, IssueUpdate(status=IssueStatus.RESOLVED)
+        )
+        first.commit()
+
+        with pytest.raises(AppError) as caught:
+            service.update_status(
+                second, issue.id, user.id, IssueUpdate(status=IssueStatus.CLOSED_UNRESOLVED)
+            )
+        second.rollback()
+        assert caught.value.code == "STATE_ILLEGAL"
+        with support.db_session() as check:
+            assert check.execute(
+                text("SELECT status FROM issues WHERE id=:id"), {"id": issue.id}
+            ).scalar_one() == "resolved"
+
+
 def test_resolved_to_closed_unresolved_is_rejected():
     user = support.new_user()
     with support.db_session() as db:

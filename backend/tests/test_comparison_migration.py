@@ -138,7 +138,7 @@ def test_0014_check_and_foreign_key_actions(tmp_path):
                 text(
                     "SELECT version_num FROM alembic_version"
                 )
-            ).scalar_one() == "0015_comparison_idempotency"
+            ).scalar_one() == "0017_extract_job_active"
 
         with pytest.raises(IntegrityError):
             with engine.begin() as db:

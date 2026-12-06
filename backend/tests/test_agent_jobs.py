@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.settings import Settings
@@ -50,6 +51,67 @@ def db() -> Iterator[sessionmaker[Session]]:
     finally:
         _purge(factory)
         engine.dispose()
+
+
+def test_one_active_extract_job_per_material_is_enforced_by_0017(
+    db: sessionmaker[Session],
+) -> None:
+    user_id = _user(db)
+    material_id = uuid.uuid4()
+    with _tx(db) as session:
+        first = enqueue(
+            session,
+            task_type="extract_material",
+            target_type="material",
+            target_id=material_id,
+            user_id=user_id,
+            enqueue_key="active-first",
+            payload={},
+        )
+    with pytest.raises(IntegrityError):
+        with _tx(db) as session:
+            enqueue(
+                session,
+                task_type="extract_material",
+                target_type="material",
+                target_id=material_id,
+                user_id=user_id,
+                enqueue_key="active-second",
+                payload={},
+            )
+
+    # A different material has its own active slot.
+    with _tx(db) as session:
+        other = enqueue(
+            session,
+            task_type="extract_material",
+            target_type="material",
+            target_id=uuid.uuid4(),
+            user_id=user_id,
+            enqueue_key="active-other",
+            payload={},
+        )
+    assert other.replayed is False
+
+    with _tx(db) as session:
+        session.execute(
+            text(
+                "UPDATE agent_jobs SET status='succeeded', finished_at=now() WHERE id=:id"
+            ),
+            {"id": first.id},
+        )
+    with _tx(db) as session:
+        later = enqueue(
+            session,
+            task_type="extract_material",
+            target_type="material",
+            target_id=material_id,
+            user_id=user_id,
+            enqueue_key="active-later",
+            payload={},
+        )
+    assert later.replayed is False
+    assert later.id != first.id
 
 
 def test_duplicate_enqueue_returns_the_same_job(db: sessionmaker[Session]) -> None:
@@ -339,6 +401,43 @@ def test_exhausted_attempts_fail_on_reap(db: sessionmaker[Session]) -> None:
     assert row["worker_id"] is None
     with _tx(db) as session:
         assert claim(session, "worker-b", _TYPES, now + timedelta(hours=1)) is None
+
+
+def test_claim_and_complete_clear_previous_retry_error_fields(db: sessionmaker[Session]) -> None:
+    user_id = _user(db)
+    job_id = _add(db, user_id, "retry-clean")
+    with _tx(db) as session:
+        claimed = claim(session, "worker-a", _TYPES, _T0)
+        assert claimed is not None
+        assert fail(session, job_id, "worker-a", "timeout", "attempt one", _T0) is True
+    retry_at = _T0 + timedelta(seconds=30)
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["error_code"] == "timeout"
+    assert row["last_error"] == "attempt one"
+    assert row["next_attempt_at"] is not None
+
+    with _tx(db) as session:
+        retried = claim(session, "worker-b", _TYPES, retry_at)
+        assert retried is not None
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "running"
+    assert row["error_code"] is None
+    assert row["last_error"] is None
+    assert row["next_attempt_at"] is None
+    assert row["finished_at"] is None
+
+    with _tx(db) as session:
+        assert complete(session, job_id, "worker-b", retry_at) is True
+    row = _read(db, job_id)
+    assert row is not None
+    assert row["status"] == "succeeded"
+    assert row["error_code"] is None
+    assert row["last_error"] is None
+    assert row["next_attempt_at"] is None
+    assert row["finished_at"] is not None
 
 
 def test_retry_backoff_is_thirty_then_sixty_then_failed(db: sessionmaker[Session]) -> None:

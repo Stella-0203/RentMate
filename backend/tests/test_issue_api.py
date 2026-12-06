@@ -4,7 +4,10 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
+from app.modules.archive.models import Material
 from tests import _m09_support as support
 
 
@@ -84,6 +87,96 @@ def test_issue_list_status_filter_and_tracking_first(tmp_path: Path):
             f"/api/v1/properties/{property_id}/issues", params={"status": "not-a-status"}
         )
         assert bad.status_code == 422
+
+
+def test_issue_writes_commit_failure_rolls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = support.new_user()
+    with support.api_client(tmp_path, user) as client:
+        property_id = _seed(client, user)
+        headers = support.csrf_headers()
+        cookies = support.csrf_cookies()
+        original = Session.commit
+        armed = {"on": False}
+
+        def commit(self: Session) -> None:
+            if armed["on"]:
+                raise RuntimeError("db commit failed")
+            original(self)
+
+        monkeypatch.setattr(Session, "commit", commit)
+        armed["on"] = True
+        with pytest.raises(RuntimeError, match="db commit failed"):
+            client.post(
+                f"/api/v1/properties/{property_id}/issues",
+                json={"title": "不应落库"},
+                headers=headers,
+                cookies=cookies,
+            )
+        armed["on"] = False
+        assert client.get(f"/api/v1/properties/{property_id}/issues").json()["total"] == 0
+
+        created = client.post(
+            f"/api/v1/properties/{property_id}/issues",
+            json={"title": "保留问题"},
+            headers=headers,
+            cookies=cookies,
+        )
+        assert created.status_code == 201
+        issue_id = created.json()["id"]
+
+        armed["on"] = True
+        with pytest.raises(RuntimeError, match="db commit failed"):
+            client.patch(
+                f"/api/v1/issues/{issue_id}",
+                json={"status": "resolved"},
+                headers=headers,
+                cookies=cookies,
+            )
+        armed["on"] = False
+        assert client.get(f"/api/v1/issues/{issue_id}").json()["status"] == "tracking"
+
+        armed["on"] = True
+        with pytest.raises(RuntimeError, match="db commit failed"):
+            client.post(
+                f"/api/v1/issues/{issue_id}/logs",
+                json={"content": "不应写入"},
+                headers=headers,
+                cookies=cookies,
+            )
+        armed["on"] = False
+        assert client.get(f"/api/v1/issues/{issue_id}").json()["logs"] == []
+
+        with support.db_session() as session:
+            plan_id = session.execute(
+                text("SELECT plan_id FROM properties WHERE id=:pid"),
+                {"pid": property_id},
+            ).scalar_one()
+            material = Material(
+                plan_id=plan_id,
+                title="m09-link.txt",
+                material_type="text",
+                origin="other",
+                content_text="链接目标",
+                parse_status="parsed",
+                uploaded_by=user.id,
+            )
+            session.add(material)
+            session.flush()
+            material_id = str(material.id)
+            session.commit()
+
+        armed["on"] = True
+        with pytest.raises(RuntimeError, match="db commit failed"):
+            client.post(
+                f"/api/v1/issues/{issue_id}/links",
+                json={"target_type": "material", "target_id": material_id},
+                headers=headers,
+                cookies=cookies,
+            )
+        armed["on"] = False
+        assert client.get(f"/api/v1/issues/{issue_id}").json()["links"] == []
 
 
 def test_issue_lifecycle(tmp_path: Path):

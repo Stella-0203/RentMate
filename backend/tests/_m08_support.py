@@ -64,7 +64,7 @@ def verify_m08_tables() -> None:
             )
             if database != "rentmate_test":
                 raise RuntimeError(f"M08 API tests must run on rentmate_test, got {database}")
-            if version not in {"0012_verification_recheck", "0013_contract_job_unique", "0014_comparison", "0015_comparison_idempotency"}:
+            if version not in {"0012_verification_recheck", "0013_contract_job_unique", "0014_comparison", "0015_comparison_idempotency", "0016_role_grants", "0017_extract_job_active"}:
                 raise RuntimeError(
                     f"M08 API tests require 0012_verification_recheck or newer, got {version}; "
                     "run 'alembic upgrade head' on the test DB first"

@@ -77,7 +77,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     settings = get_settings()
-    engine = create_db_engine(settings.database_url)
+    migration_url = settings.database_url_migrator
+    if not migration_url:
+        print(
+            "refused: DATABASE_URL_MIGRATOR is required for admin bootstrap",
+            file=sys.stderr,
+        )
+        return 2
+    engine = create_db_engine(migration_url)
     factory = create_session_factory(engine)
     try:
         with factory() as db:

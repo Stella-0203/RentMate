@@ -4,7 +4,7 @@ The context carries only the task type and text supplied by the caller.
 This module does not read the database, material tables, or file storage.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -49,6 +49,27 @@ class AgentContext:
 ValidatedOutput = MaterialCandidates | Claims | ContractItems
 
 
+class ModelOutput(dict):
+    """JSON payload plus provider metadata; a plain Mapping is still accepted.
+
+    Subclassing dict keeps fake models and existing callers compatible while
+    letting the gateway record the actual model name and token usage.
+    """
+
+    def __init__(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        model: str | None,
+        tokens_in: int | None,
+        tokens_out: int | None,
+    ) -> None:
+        super().__init__(payload)
+        self.model = model
+        self.tokens_in = tokens_in
+        self.tokens_out = tokens_out
+
+
 @dataclass(frozen=True)
 class AgentResult:
     """Outcome of one gateway call. ``failure`` is a stable code, not a payload.
@@ -62,20 +83,57 @@ class AgentResult:
     failure: str | None
     candidates: tuple[MaterialCandidate, ...]
     output: ValidatedOutput | None = None
+    model: str | None = None
+    prompt_version: str | None = None
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    latency_ms: int | None = None
+    # Provider-output classification. A truncated response is a schema failure
+    # for the public API but must never trigger the JSON repair call.
+    truncated: bool = False
+    empty_content: bool = False
+    finish_reason: str | None = None
 
 
 class ModelCallError(Exception):
-    """Transport failure raised by a model completion. The message is the code only."""
+    """Transport failure raised by a model completion. The message is the code only.
 
-    def __init__(self, code: str) -> None:
+    Provider usage and wall-clock latency are attached whenever the adapter has
+    already received a response. They remain ``None`` when the call failed
+    before the provider answered (for example a client/config failure), so
+    callers can distinguish "unknown" from a real zero.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        *,
+        tokens_in: int | None = None,
+        tokens_out: int | None = None,
+        latency_ms: int | None = None,
+        truncated: bool = False,
+        empty_content: bool = False,
+        finish_reason: str | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
+        self.tokens_in = tokens_in
+        self.tokens_out = tokens_out
+        self.latency_ms = latency_ms
+        self.truncated = truncated
+        self.empty_content = empty_content
+        self.finish_reason = finish_reason
 
 
 class LlmPort(Protocol):
     """Stage-5 signature: AgentContext in, AgentResult out. Task type sits on the context."""
 
-    def execute(self, context: AgentContext) -> AgentResult: ...
+    def execute(
+        self,
+        context: AgentContext,
+        *,
+        renew: Callable[[], bool] | None = None,
+    ) -> AgentResult: ...
 
 
 class ModelCompletion(Protocol):

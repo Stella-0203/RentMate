@@ -7,18 +7,19 @@ cleanup handler before the first claim.
 
 import asyncio
 import logging
-import os
+from uuid import UUID, uuid4
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from importlib.util import find_spec
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import configure_logging
 from app.core.settings import Settings, get_settings
 from app.db.session import create_db_engine, create_session_factory, database_url_or_raise, public_database_target
-from app.modules.agent.cleanup import make_cleanup_handler
+from app.modules.agent.cleanup import CleanupTargetInvalid, make_cleanup_handler
 from app.modules.agent.commitments import (
     CommunicationSource,
     M06CommunicationSource,
@@ -65,6 +66,8 @@ from app.ports.storage import LocalStorage
 logger = logging.getLogger("rentmate.worker")
 _POLL_SECONDS = 1
 _HANDLER_ERROR = "handler_error"
+_CLEANUP_TASK = "cleanup_material_file"
+_CLEANUP_TARGET_ERROR = "cleanup_target_invalid"
 
 
 def worker_database_url(settings: Settings) -> str:
@@ -87,11 +90,49 @@ def describe_worker(settings: Settings) -> str:
     )
 
 
-def register_worker_handlers(settings: Settings) -> None:
-    """Register the cleanup handler. Call this before the poll loop, not at import."""
+def _cleanup_target_is_tombstoned(
+    factory: sessionmaker[Session],
+    payload: Mapping[str, Any],
+) -> bool:
+    """Read-only recheck performed immediately before a physical delete."""
+
+    raw = payload.get("material_id")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        material_id = UUID(raw)
+    except ValueError:
+        return False
+    session = factory()
+    try:
+        row = session.execute(
+            text("SELECT deleted_at FROM materials WHERE id = :id"),
+            {"id": material_id},
+        ).first()
+        return row is not None and row[0] is not None
+    finally:
+        session.close()
+
+
+def register_worker_handlers(
+    settings: Settings,
+    factory: sessionmaker[Session] | None = None,
+) -> None:
+    """Register the cleanup handler. Call this before the poll loop, not at import.
+
+    Production passes the session factory so every cleanup rechecks the
+    material tombstone before deleting; tests that only exercise the storage
+    adapter may omit it.
+    """
 
     storage = LocalStorage(settings.storage_path)
-    register_handler("cleanup_material_file", make_cleanup_handler(storage))
+    verifier = None
+    if factory is not None:
+        verifier = lambda payload: _cleanup_target_is_tombstoned(factory, payload)
+    register_handler(
+        _CLEANUP_TASK,
+        make_cleanup_handler(storage, verifier=verifier),
+    )
 
 
 def register_extract_material_handler(
@@ -190,7 +231,13 @@ def run_agent_iteration(
     fence uses ``clock`` or the current UTC time. It does not reuse ``now``.
     """
 
-    claimed, payload, handler = _claim_work(factory, worker_id, now, task_types)
+    claimed, payload, handler = _claim_work(
+        factory,
+        worker_id,
+        now,
+        task_types,
+        on_terminal_failure=on_terminal_failure,
+    )
     if claimed is None or payload is None or handler is None:
         return None
     return execute_claimed(
@@ -335,6 +382,8 @@ def run_iteration(
     worker_id: str,
     now: datetime,
     task_types: tuple[str, ...] | None = None,
+    *,
+    on_terminal_failure: TerminalFailureCallback | None = None,
 ) -> None:
     """Reap and claim in one transaction, run the handler, then finish in another.
 
@@ -343,7 +392,13 @@ def run_iteration(
     minutes. A delete that outlives the lease is fenced by ``worker_id``.
     """
 
-    claimed, payload, handler = _claim_work(factory, worker_id, now, task_types)
+    claimed, payload, handler = _claim_work(
+        factory,
+        worker_id,
+        now,
+        task_types,
+        on_terminal_failure=on_terminal_failure,
+    )
     if claimed is None or payload is None or handler is None:
         return
     _run_handler(factory, claimed, payload, handler, worker_id, now)
@@ -354,6 +409,8 @@ def _claim_work(
     worker_id: str,
     now: datetime,
     task_types: tuple[str, ...] | None = None,
+    *,
+    on_terminal_failure: TerminalFailureCallback | None = None,
 ) -> tuple[ClaimedJob | None, dict[str, Any] | None, Callable[..., Any] | None]:
     """Transaction A: reap, claim a registered type, read payload, commit."""
 
@@ -362,9 +419,23 @@ def _claim_work(
     payload: dict[str, Any] | None = None
     handler: Callable[..., Any] | None = None
     try:
-        reap_expired(session, now)
         registered = registered_task_types()
-        selected = registered if task_types is None else tuple(name for name in task_types if name in registered)
+        selected = registered if task_types is None else tuple(
+            name for name in task_types if name in registered
+        )
+        # Never terminal-fail an extract job without its M04 terminal
+        # callback. Generic iterations (cleanup/tests) without a callback
+        # leave exhausted extract jobs for the extract iteration, which
+        # supplies mark_terminal_extraction_failure.
+        reap_types = selected
+        if on_terminal_failure is None:
+            reap_types = tuple(name for name in selected if name != "extract_material")
+        reap_expired(
+            session,
+            now,
+            task_types=reap_types,
+            on_terminal_failure=on_terminal_failure,
+        )
         if selected:
             claimed = claim(session, worker_id, selected, now)
         if claimed is None:
@@ -410,7 +481,17 @@ def _run_handler(
     except Exception as exc:
         error = exc
         logger.error("worker handler failed: %s", type(exc).__name__)
-    _finish_job(factory, claimed, worker_id, now, error)
+    retryable = not isinstance(error, CleanupTargetInvalid)
+    error_code = _CLEANUP_TARGET_ERROR if not retryable else _HANDLER_ERROR
+    _finish_job(
+        factory,
+        claimed,
+        worker_id,
+        now,
+        error,
+        retryable=retryable,
+        error_code=error_code,
+    )
 
 
 def _finish_job(
@@ -419,6 +500,9 @@ def _finish_job(
     worker_id: str,
     now: datetime,
     error: Exception | None,
+    *,
+    retryable: bool = True,
+    error_code: str = _HANDLER_ERROR,
 ) -> None:
     """Transaction B. A rejected fence does not write another status."""
 
@@ -433,12 +517,24 @@ def _finish_job(
                 session,
                 claimed.id,
                 worker_id,
-                _HANDLER_ERROR,
+                error_code,
                 type(error).__name__,
                 now,
+                retryable=retryable,
             )
             if not accepted:
                 logger.error("worker fail rejected job_id=%s", claimed.id)
+            elif claimed.task_type == _CLEANUP_TASK:
+                terminal = not retryable or claimed.attempt >= claimed.max_attempts
+                log = logger.error if terminal else logger.warning
+                log(
+                    "cleanup job failed job_id=%s attempt=%s/%s error=%s terminal=%s",
+                    claimed.id,
+                    claimed.attempt,
+                    claimed.max_attempts,
+                    type(error).__name__,
+                    terminal,
+                )
         session.commit()
     except Exception as exc:
         session.rollback()
@@ -448,7 +544,14 @@ def _finish_job(
 
 
 def _worker_id() -> str:
-    return f"worker-{os.getpid()}"[:64]
+    """Return a unique worker-instance identity for lease fencing.
+
+    PID is deliberately not the identity: containers commonly run every replica
+    as PID 1, and a stale replica must never pass another replica's fence merely
+    because the numeric PID collides. The PID remains available in process logs.
+    """
+
+    return f"worker-{uuid4().hex}"[:64]
 
 
 def run_worker_round(
@@ -501,9 +604,9 @@ def main() -> None:
         message = "LLM_ENABLED=true but the openai package is not installed"
         logger.error("worker configuration error: %s", message)
         raise RuntimeError(message)
-    register_worker_handlers(settings)
     engine = create_db_engine(database_url)
     factory = create_session_factory(engine)
+    register_worker_handlers(settings, factory)
     register_agent_handlers(factory, settings, model)
     logger.info("worker database target %s", public_database_target(database_url))
     logger.info("worker storage %s", settings.storage_path)

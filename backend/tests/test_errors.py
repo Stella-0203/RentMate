@@ -33,7 +33,7 @@ def test_app_error_serializes_the_envelope(tmp_path: Path) -> None:
             details={"current_status": "confirmed"},
         )
 
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
         response = client.get("/_test/conflict")
 
     body = response.json()
@@ -54,7 +54,7 @@ def test_app_error_details_are_null_when_omitted(tmp_path: Path) -> None:
     def missing() -> None:
         raise AppError("NOT_FOUND", "资源不存在")
 
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
         response = client.get("/_test/missing")
 
     body = response.json()
@@ -92,7 +92,7 @@ def test_missing_field_becomes_validation_failed(tmp_path: Path) -> None:
     def validate(payload: Payload) -> dict[str, bool]:
         return {"ok": True, "has_password": bool(payload.password)}
 
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
         response = client.post("/_test/validate", json={"password": "s3cret-value"})
 
     body = response.json()
@@ -112,7 +112,7 @@ def test_unhandled_exception_hides_the_message(tmp_path: Path, caplog) -> None:
         raise RuntimeError("session=s3cret-token")
 
     with caplog.at_level(logging.ERROR, logger="rentmate.error"):
-        with TestClient(app) as client:
+        with TestClient(app, headers={"Origin": "http://testserver"}) as client:
             response = client.get("/_test/boom")
 
     body = response.json()
@@ -128,7 +128,7 @@ def test_unhandled_exception_hides_the_message(tmp_path: Path, caplog) -> None:
 
 def test_unknown_path_is_not_found(tmp_path: Path) -> None:
     app = _app(tmp_path)
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
         response = client.get("/does-not-exist")
 
     body = response.json()
@@ -141,7 +141,7 @@ def test_unknown_path_is_not_found(tmp_path: Path) -> None:
 
 def test_method_not_allowed_stays_405(tmp_path: Path) -> None:
     app = _app(tmp_path)
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
         response = client.post("/healthz")
 
     body = response.json()
@@ -157,7 +157,7 @@ def test_success_response_has_server_request_id(tmp_path: Path) -> None:
     def ok() -> dict[str, bool]:
         return {"ok": True}
 
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
         response = client.get("/_test/ok", headers={"X-Request-Id": "client-picked"})
 
     assert response.status_code == 200
@@ -168,7 +168,7 @@ def test_success_response_has_server_request_id(tmp_path: Path) -> None:
 
 def test_healthz_keeps_its_503_body(tmp_path: Path) -> None:
     app = _app(tmp_path)
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
         response = client.get("/healthz")
 
     assert response.status_code == 503
@@ -191,7 +191,7 @@ def test_request_context_does_not_leak(tmp_path: Path) -> None:
     def who() -> dict[str, str | None]:
         return {"user_id": current_user_id()}
 
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
         first = client.get("/_test/bind")
         second = client.get("/_test/who")
 

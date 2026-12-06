@@ -8,6 +8,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.modules.verification.schemas import (
     UnlinkedClaimView,
@@ -107,6 +108,56 @@ def _create_task(client: TestClient, property_id: str, material_id: str, key: st
         headers=_headers(**{"Idempotency-Key": key}),
         cookies=support.csrf_cookies(),
     )
+
+
+def test_disposition_and_archive_link_commit_failure_rolls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = support.new_user()
+    support.provision_user(user)
+    with support.api_client(tmp_path, user) as client:
+        _, property_id = _seed_property(client)
+        material_id = _upload_material(client, property_id)
+        created = _create_task(
+            client, property_id, material_id, f"m08-api-commit-{uuid.uuid4()}"
+        )
+        assert created.status_code == 202, created.text
+        task_id = created.json()["verification_id"]
+        task = client.get(f"/api/v1/verifications/{task_id}").json()
+        item_id = task["items"][0]["id"]
+        archive_item_id = _create_item(
+            client, property_id, item_code="floor", value_text="中楼层"
+        )
+        original = Session.commit
+        armed = {"on": False}
+
+        def commit(self: Session) -> None:
+            if armed["on"]:
+                raise RuntimeError("db commit failed")
+            original(self)
+
+        monkeypatch.setattr(Session, "commit", commit)
+        armed["on"] = True
+        with pytest.raises(RuntimeError, match="db commit failed"):
+            client.post(
+                f"/api/v1/verification-items/{item_id}/disposition",
+                json={"action": "ignore"},
+                headers=_headers(),
+                cookies=support.csrf_cookies(),
+            )
+        armed["on"] = False
+        assert client.get(f"/api/v1/verification-items/{item_id}").json()["disposition"] == "pending"
+
+        armed["on"] = True
+        with pytest.raises(RuntimeError, match="db commit failed"):
+            client.post(
+                f"/api/v1/verification-items/{item_id}/archive-link",
+                json={"archive_item_id": archive_item_id},
+                headers=_headers(),
+                cookies=support.csrf_cookies(),
+            )
+        armed["on"] = False
+        assert client.get(f"/api/v1/verification-items/{item_id}").json()["archive_link_status"] == "unlinked"
 
 
 def test_ver_01_to_04_real_job_idempotency_and_dto(tmp_path: Path):

@@ -117,6 +117,42 @@ def test_append_version_is_immutable_and_enqueues():
         db.commit()
 
 
+def test_append_refreshes_a_preloaded_record_before_assigning_version():
+    user = support.new_user()
+    with support.db_session() as first, support.db_session() as second:
+        _plan, prop = _fixture(first, user)
+        record = service.create_communication(
+            first,
+            user.id,
+            prop.id,
+            CommunicationCreate(occurred_at="2026-11-29T10:00:00+00:00", content="v1"),
+            enqueue_port=lambda *_args, **_kwargs: None,
+        )
+        first.commit()
+        preloaded = repo.get_owned_record(second, record.id, user.id)
+        assert preloaded is not None and preloaded.current_version_no == 1
+
+        service.append_version(
+            first,
+            user.id,
+            record.id,
+            VersionCreate(content="v2"),
+            enqueue_port=lambda *_args, **_kwargs: None,
+        )
+        first.commit()
+
+        third = service.append_version(
+            second,
+            user.id,
+            record.id,
+            VersionCreate(content="v3"),
+            enqueue_port=lambda *_args, **_kwargs: None,
+        )
+        second.commit()
+        assert third.version_no == 3
+        assert [row.version_no for row in repo.list_versions(second, record.id)] == [1, 2, 3]
+
+
 def test_cross_user_record_is_overreach():
     user = support.new_user()
     other = support.new_user()

@@ -222,7 +222,7 @@ def _api(tmp_path: Path) -> Iterator[TestClient]:
         allow_register=True,
         cookie_secure=False,
     )
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), headers={"Origin": "http://testserver"}) as client:
         yield client
 
 

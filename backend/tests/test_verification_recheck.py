@@ -191,6 +191,20 @@ def test_recheck_closes_old_and_creates_new_task_and_job(tmp_path: Path):
         assert wrong_key.status_code == 422
         assert wrong_key.json()["code"] == "VALIDATION_FAILED"
 
+        # W3-B: a create request must not reuse a recheck Key and receive the
+        # recheck successor as its "created" task.
+        reverse = client.post(
+            f"/api/v1/properties/{property_id}/verifications",
+            json={"material_id": material_id},
+            headers=_headers(key),
+            cookies=support.csrf_cookies(),
+        )
+        assert reverse.status_code == 422
+        assert reverse.json()["code"] == "VALIDATION_FAILED"
+        assert reverse.json()["details"] == [
+            {"field": "Idempotency-Key", "issue": "mismatch"}
+        ]
+
         # The active new task has a queued Job, so it is not eligible.
         not_ready = _recheck(client, new["verification_id"], f"m08-recheck-queued-{uuid.uuid4()}")
         assert not_ready.status_code == 409

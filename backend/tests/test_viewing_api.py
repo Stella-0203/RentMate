@@ -69,7 +69,7 @@ def api(tmp_path: Path) -> Iterator[TestClient]:
         )
     )
     try:
-        with TestClient(application) as client:
+        with TestClient(application, headers={"Origin": "http://testserver"}) as client:
             _use_viewing_schema(application.state.engine, schema)
             client.emails = {}
             try:
@@ -265,6 +265,65 @@ def test_observations_and_organize(api: TestClient) -> None:
     assert _job_count(api, owner_id) == before
     assert _job_count(api, stranger_id) == 0
     assert get_handler("organize_observation") is None
+
+
+def test_create_update_observation_commit_failure_rolls_back(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _user_id, property_id, _requirement_id = _seed(api)
+    headers = _csrf(api)
+    original = Session.commit
+    armed = {"on": False}
+
+    def commit(self: Session) -> None:
+        if armed["on"]:
+            raise RuntimeError("db commit failed")
+        original(self)
+
+    monkeypatch.setattr(Session, "commit", commit)
+    armed["on"] = True
+    failed = api.post(
+        f"/api/v1/properties/{property_id}/viewings",
+        json=_create_body(),
+        headers=headers,
+    )
+    assert failed.status_code == 500
+    assert failed.json()["code"] == "INTERNAL_ERROR"
+    armed["on"] = False
+    with _open(api.app) as session:
+        assert session.execute(
+            text("SELECT count(*) FROM viewing_records WHERE property_id=:pid"),
+            {"pid": property_id},
+        ).scalar_one() == 0
+
+    created = api.post(
+        f"/api/v1/properties/{property_id}/viewings",
+        json=_create_body(),
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    viewing_id = created.json()["id"]
+    assert created.json()["remark"] == "上午"
+
+    armed["on"] = True
+    failed_patch = api.patch(
+        f"/api/v1/viewings/{viewing_id}",
+        json={"remark": "changed"},
+        headers=headers,
+    )
+    assert failed_patch.status_code == 500
+    armed["on"] = False
+    assert api.get(f"/api/v1/viewings/{viewing_id}").json()["remark"] == "上午"
+
+    armed["on"] = True
+    failed_observation = api.post(
+        f"/api/v1/viewings/{viewing_id}/observations",
+        json={"content": "新观察"},
+        headers=headers,
+    )
+    assert failed_observation.status_code == 500
+    armed["on"] = False
+    assert api.get(f"/api/v1/viewings/{viewing_id}").json()["observations"] == []
 
 
 def _create_path(property_id: uuid.UUID) -> str:

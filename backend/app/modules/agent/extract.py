@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.modules.agent.execution import HandlerResult
+from app.modules.agent.execution import HandlerResult, Renew
 from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.jobs import ClaimedJob, load_job_payload
 from app.modules.agent.llm import AgentContext
@@ -22,6 +22,16 @@ from app.shared.errors import AppError
 _TARGET_INVALID = "target invalid"
 
 
+def _audit(result: object) -> dict[str, object]:
+    return {
+        "model": getattr(result, "model", None),
+        "prompt_version": getattr(result, "prompt_version", None),
+        "tokens_in": getattr(result, "tokens_in", None),
+        "tokens_out": getattr(result, "tokens_out", None),
+        "latency_ms": getattr(result, "latency_ms", None),
+    }
+
+
 def make_extract_material_handler(
     factory: sessionmaker[Session],
     gateway: AgentGateway,
@@ -32,7 +42,7 @@ def make_extract_material_handler(
         job: ClaimedJob,
         payload: Mapping[str, Any],
         _source_text: str,
-        _renew: object,
+        _renew: Renew,
     ) -> HandlerResult:
         material_id = _agreed_material_id(job, payload)
         if material_id is None:
@@ -46,13 +56,42 @@ def make_extract_material_handler(
         if len(context.property_ids) != 1:
             return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
         prompted = compose_context_text("extract_material", _caller_text(context))
-        result = gateway.execute(AgentContext(task_type="extract_material", text=prompted))
+        result = gateway.execute(
+            AgentContext(task_type="extract_material", text=prompted),
+            renew=_renew,
+        )
         if not result.ok or result.output is None:
             code = result.failure or "server_error"
-            return HandlerResult(action="failure", error_code=code, last_error=code)
-        return HandlerResult(action="success", output=result.output, evidence_text=context.text)
+            return HandlerResult(
+                action="failure",
+                error_code=code,
+                last_error=_failure_detail(result, code),
+                retryable=result.retryable,
+                **_audit(result),
+            )
+        return HandlerResult(
+            action="success",
+            output=result.output,
+            evidence_text=context.text,
+            **_audit(result),
+        )
 
     return handle
+
+
+def _failure_detail(result: object, code: str) -> str:
+    """Keep the public code stable while recording the provider-output reason.
+
+    ``error_code`` stays in the existing public set (``schema`` for an output
+    that is empty, truncated or not valid JSON). ``error_message`` carries the
+    specific reason so a truncated response is not mistaken for a JSON bug.
+    """
+
+    if getattr(result, "truncated", False):
+        return "output_truncated"
+    if getattr(result, "empty_content", False):
+        return "empty_content"
+    return code
 
 
 def _caller_text(context: ExtractContext) -> str:

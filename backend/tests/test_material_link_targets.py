@@ -219,6 +219,20 @@ def test_trusted_verification_link_is_idempotent_and_public_api_stays_closed(
         assert public.status_code == 404
         assert public.json()["code"] == "OVERREACH"
 
+        # W3-C/E4: public unlink is fail-closed for the same trusted target.
+        public_unlink = _unlink(
+            client, material_id, "verification_task", task_id, headers
+        )
+        assert public_unlink.status_code == 404
+        assert public_unlink.json()["code"] == "OVERREACH"
+        with _open(client.app) as session:
+            active = [
+                link
+                for link in list_active_links(session, material_id)
+                if link.target_type == "verification_task"
+            ]
+            assert len(active) == 1
+
 
 def test_trusted_verification_link_rejects_cross_plan_and_foreign_owner(
     tmp_path: Path,

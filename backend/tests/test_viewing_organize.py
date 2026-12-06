@@ -189,12 +189,12 @@ def test_owner_enqueues_once_per_key_without_changing_the_viewing(db: sessionmak
         assert other_key.job_id != first.job_id
         assert _job(session, other_key.job_id)["enqueue_key"] == _OTHER_KEY
         second_viewing = create_viewing(session, actor, property_id, _moment(3), None, _snapshot())
-        same_key_other_record = enqueue_observation_organization(
-            session, actor, second_viewing.id, _SAME_KEY
-        )
-        assert same_key_other_record.replayed is True
-        assert same_key_other_record.job_id == first.job_id
-        assert _job(session, first.job_id)["target_id"] == created.id
+        with pytest.raises(AppError) as mismatch:
+            enqueue_observation_organization(session, actor, second_viewing.id, _SAME_KEY)
+        assert mismatch.value.code == "VALIDATION_FAILED"
+        assert mismatch.value.details == [
+            {"field": "Idempotency-Key", "issue": "mismatch"}
+        ]
         assert _job_count(session) == 2
         session.refresh(stored)
         session.refresh(observation)

@@ -284,6 +284,45 @@ def test_archive_fk_set_null_is_blocked_by_consistency_check(env) -> None:
     assert current.archive_item_id == ids["archive_item"]
 
 
+def test_disposed_by_set_null_is_blocked_by_consistency_check(env) -> None:
+    """W3-C D-W3C-04: deleting a disposer must not leave a disposed null."""
+    session, user, ids = env
+    created = _create(session, user, ids, "m08-state-disposed-fk-0001")
+    deposit = _by_code(session, created.task.id, "deposit")
+    disposed_user = uuid.uuid4()
+    session.execute(
+        text(
+            "INSERT INTO users (id,email,password_hash,display_name,role,status) "
+            "VALUES (:id,:email,'test-only-not-a-real-hash','Disposer','user','active')"
+        ),
+        {"id": disposed_user, "email": f"m08-state-disposed-{disposed_user}@example.com"},
+    )
+    session.execute(
+        text(
+            "UPDATE verification_items "
+            "SET disposition='accepted', manual_excerpt=NULL, disposition_note=NULL, "
+            "disposed_by=:uid, disposed_at=now() "
+            "WHERE id=:id"
+        ),
+        {"uid": disposed_user, "id": deposit.id},
+    )
+    session.flush()
+
+    with pytest.raises(IntegrityError):
+        with session.begin_nested():
+            session.execute(
+                text("DELETE FROM users WHERE id=:id"),
+                {"id": disposed_user},
+            )
+            session.flush()
+
+    session.expire_all()
+    current = repo.item_by_id(session, deposit.id)
+    assert current is not None
+    assert current.disposition == "accepted"
+    assert current.disposed_by == disposed_user
+
+
 def test_archive_link_failure_rolls_back_link_fields(env, monkeypatch) -> None:
     session, user, ids = env
     created = _create(session, user, ids, "m08-state-link-rollback-0001")

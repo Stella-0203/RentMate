@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
 from app.modules.identity.api import get_current_user
 from app.modules.identity.schemas import CurrentUser
 from app.modules.identity.sessions import CSRF_COOKIE, CSRF_HEADER, csrf_matches
@@ -63,6 +63,7 @@ async def create_verification(
         payload.material_id,
         request.headers.get("idempotency-key", ""),
     )
+    commit_or_compensate(db, request)
     response.status_code = 200 if created.replayed else 202
     return VerificationCreateResponse(
         verification_id=created.task_id,
@@ -91,6 +92,7 @@ async def recheck_verification(
         vid,
         request.headers.get("idempotency-key", ""),
     )
+    commit_or_compensate(db, request)
     response.status_code = 200 if created.replayed else 202
     return VerificationCreateResponse(
         verification_id=created.task_id,
@@ -129,7 +131,7 @@ async def dispose_verification_item(
     user: CurrentUser = Depends(get_current_user),
 ) -> VerificationItemView:
     _require_csrf(request)
-    return service.dispose_item(
+    result = service.dispose_item(
         db,
         user,
         viid,
@@ -137,6 +139,8 @@ async def dispose_verification_item(
         payload.excerpt,
         payload.note,
     )
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.post(
@@ -151,7 +155,9 @@ async def link_verification_archive(
     user: CurrentUser = Depends(get_current_user),
 ) -> VerificationItemView:
     _require_csrf(request)
-    return service.link_archive_item(db, user, viid, payload.archive_item_id)
+    result = service.link_archive_item(db, user, viid, payload.archive_item_id)
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.delete(
@@ -165,4 +171,6 @@ async def clear_verification_archive(
     user: CurrentUser = Depends(get_current_user),
 ) -> VerificationItemView:
     _require_csrf(request)
-    return service.clear_archive_item(db, user, viid)
+    result = service.clear_archive_item(db, user, viid)
+    commit_or_compensate(db, request)
+    return result

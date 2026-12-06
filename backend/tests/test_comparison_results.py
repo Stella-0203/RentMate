@@ -5,8 +5,9 @@ from pathlib import Path
 from time import sleep
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
+from app.modules.comparison import service
 from tests import _m10_support as support
 
 
@@ -33,6 +34,59 @@ def _seed_result(client):
     response = support.generate(client, comparison["id"], "m10b-results-0001")
     assert response.status_code == 200, response.text
     return comparison, response.json()
+
+
+def test_cmp08_batches_input_state_and_slices_each_result_snapshot(tmp_path: Path):
+    """W3-C D-W3C-03: one input-state read for all results, per-result slices."""
+    user = support.new_user()
+    support.provision_user(user)
+    with support.api_client(tmp_path, user) as client:
+        plan, properties = support.create_plan_with_properties(
+            client, properties=("甲", "乙", "丙")
+        )
+        comparison = support.create_comparison(
+            client, plan["id"], property_ids=[row["id"] for row in properties]
+        )
+        for row in properties[:2]:
+            support.confirm_item(
+                client,
+                support.create_item(client, row["id"], value_number=4500)["id"],
+            )
+        first = support.generate(client, comparison["id"], "m10c-batch-first")
+        assert first.status_code == 200, first.text
+        removed = client.delete(
+            f"/api/v1/comparisons/{comparison['id']}/properties/{properties[2]['id']}",
+            headers=support.csrf_headers(),
+            cookies=support.csrf_cookies(),
+        )
+        assert removed.status_code == 204, removed.text
+        second = support.generate(client, comparison["id"], "m10c-batch-second")
+        assert second.status_code == 200, second.text
+
+    with support.db_session() as db:
+        statements: list[str] = []
+
+        def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+
+        bind = db.get_bind()
+        event.listen(bind, "before_cursor_execute", record)
+        try:
+            listing = service.list_results(
+                db, user, uuid.UUID(comparison["id"])
+            )
+        finally:
+            event.remove(bind, "before_cursor_execute", record)
+
+    assert len(listing.items) == 2
+    assert [item.stale for item in listing.items] == [False, False]
+    selects = [
+        statement
+        for statement in statements
+        if statement.lstrip().upper().startswith("SELECT")
+    ]
+    # get plan, ownership, requirements (2), results, ownership batch, state group.
+    assert len(selects) <= 8
 
 
 def test_cmp09_detail_and_cmp08_list_shapes(tmp_path: Path):

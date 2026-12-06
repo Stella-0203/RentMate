@@ -10,13 +10,25 @@ from typing import Any, Protocol
 
 from sqlalchemy.orm import Session
 
-from app.modules.agent.execution import HandlerResult
+from app.modules.agent.execution import HandlerResult, Renew
 from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.jobs import ClaimedJob
 from app.modules.agent.llm import AgentContext
 from app.modules.agent.schemas import ContractItem, ContractItems
 
 _TARGET_INVALID = "target invalid"
+
+
+def _audit(result: object) -> dict[str, object]:
+    return {
+        "model": getattr(result, "model", None),
+        "prompt_version": getattr(result, "prompt_version", None),
+        "tokens_in": getattr(result, "tokens_in", None),
+        "tokens_out": getattr(result, "tokens_out", None),
+        "latency_ms": getattr(result, "latency_ms", None),
+    }
+
+
 _MISMATCH = "contract items do not match the formal definitions"
 
 
@@ -106,7 +118,7 @@ def make_extract_contract_items_handler(source: ContractSource, gateway: AgentGa
         job: ClaimedJob,
         payload: Mapping[str, Any],
         _source_text: str,
-        _renew: object,
+        _renew: Renew,
     ) -> HandlerResult:
         task_id = _agreed_task_id(job, payload)
         if task_id is None:
@@ -122,12 +134,24 @@ def make_extract_contract_items_handler(source: ContractSource, gateway: AgentGa
                 evidence_text=evidence,
             )
         result = gateway.execute(
-            AgentContext(task_type="extract_contract_items", text=_model_text(loaded))
+            AgentContext(task_type="extract_contract_items", text=_model_text(loaded)),
+            renew=_renew,
         )
         if not result.ok or not isinstance(result.output, ContractItems):
             code = result.failure or "server_error"
-            return HandlerResult(action="failure", error_code=code, last_error=code)
-        return HandlerResult(action="success", output=result.output, evidence_text=evidence)
+            return HandlerResult(
+                action="failure",
+                error_code=code,
+                last_error=code,
+                retryable=result.retryable,
+                **_audit(result),
+            )
+        return HandlerResult(
+            action="success",
+            output=result.output,
+            evidence_text=evidence,
+            **_audit(result),
+        )
 
     return handle
 

@@ -6,6 +6,8 @@ from pathlib import Path
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.shared.origin import parse_allowed_origins
+
 _BACKEND_ROOT = Path(__file__).resolve().parents[2]
 _REPO_ROOT = _BACKEND_ROOT.parent
 
@@ -44,6 +46,11 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.deepseek.com"
     llm_model: str = ""
 
+    @field_validator("allowed_origins")
+    @classmethod
+    def _allowed_origins_must_be_valid(cls, value: str) -> str:
+        return ",".join(parse_allowed_origins(value))
+
     @field_validator("session_absolute_ttl_seconds", "session_idle_ttl_seconds")
     @classmethod
     def _session_ttl_must_be_positive(cls, value: int | None) -> int | None:
@@ -64,7 +71,7 @@ class Settings(BaseSettings):
 
     @property
     def allowed_origin_list(self) -> tuple[str, ...]:
-        return tuple(part.strip() for part in self.allowed_origins.split(",") if part.strip())
+        return tuple(part for part in self.allowed_origins.split(",") if part)
 
 
 @lru_cache(maxsize=1)

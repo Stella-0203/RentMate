@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.modules.agent.jobs import enqueue
+from app.modules.agent.queries import job_by_enqueue_key
 from app.modules.identity.schemas import CurrentUser
 from app.modules.planning.models import RentalPlan
 from app.modules.property.models import Property
@@ -146,6 +147,12 @@ def enqueue_observation_organization(
             details=[{"field": "Idempotency-Key", "issue": "invalid"}],
         )
     record = _require_record(db, user, viewing_id)
+
+    replay = job_by_enqueue_key(db, user.id, idempotency_key)
+    if replay is not None:
+        _require_organize_target(replay, record.id)
+        return OrganizeEnqueued(job_id=replay.id, replayed=True)
+
     result = enqueue(
         db,
         task_type="organize_observation",
@@ -155,7 +162,28 @@ def enqueue_observation_organization(
         enqueue_key=idempotency_key,
         payload={},
     )
+    if result.replayed:
+        _require_organize_target(result, record.id)
     return OrganizeEnqueued(job_id=result.id, replayed=result.replayed)
+
+
+def _require_organize_target(job: object, viewing_id: uuid.UUID) -> None:
+    """A replay may only return the same viewing's organize job.
+
+    M11's unique key is scoped to the user, not to the target. The caller must
+    reject a reused key instead of returning another viewing's job.
+    """
+
+    if (
+        getattr(job, "task_type", None) != "organize_observation"
+        or getattr(job, "target_type", None) != "viewing_record"
+        or getattr(job, "target_id", None) != viewing_id
+    ):
+        raise AppError(
+            "VALIDATION_FAILED",
+            _INVALID,
+            details=[{"field": "Idempotency-Key", "issue": "mismatch"}],
+        )
 
 
 def update_viewing(

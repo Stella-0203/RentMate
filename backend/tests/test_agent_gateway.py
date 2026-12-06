@@ -2,6 +2,8 @@
 
 from app.core.settings import Settings
 from app.modules.agent.gateway import AgentGateway, FakeMaterialModel
+from app.modules.agent.jobs import LEASE
+from app.modules.agent.prompting import PROMPT_VERSION
 from app.modules.agent.schemas import Claims, ContractItems, MaterialCandidates
 from app.modules.agent.llm import (
     CALL_TIMEOUT_SECONDS,
@@ -15,6 +17,7 @@ from app.modules.agent.llm import (
     FAILURE_UNSUPPORTED,
     AgentContext,
     ModelCallError,
+    ModelOutput,
 )
 
 _DATABASE_URL = "postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate"
@@ -89,6 +92,83 @@ def test_schema_error_after_one_repair_is_a_failed_result() -> None:
     assert result.retryable is True
     assert result.candidates == ()
     assert len(model.calls) == 2
+
+
+def test_truncated_output_is_non_retryable_and_skips_repair() -> None:
+    gateway, model = _gateway(
+        [
+            ModelCallError(
+                FAILURE_SCHEMA,
+                tokens_in=1245,
+                tokens_out=2048,
+                latency_ms=7000,
+                truncated=True,
+                empty_content=True,
+                finish_reason="length",
+            )
+        ]
+    )
+
+    result = gateway.execute(_context())
+
+    assert result.ok is False
+    assert result.failure == FAILURE_SCHEMA
+    assert result.retryable is False
+    assert result.truncated is True
+    assert result.empty_content is True
+    assert result.finish_reason == "length"
+    assert (result.tokens_in, result.tokens_out) == (1245, 2048)
+    assert result.latency_ms == 7000
+    assert len(model.calls) == 1
+
+
+def test_empty_content_is_retryable_and_repair_usage_is_aggregated() -> None:
+    first = ModelCallError(
+        FAILURE_SCHEMA,
+        tokens_in=10,
+        tokens_out=20,
+        latency_ms=30,
+        empty_content=True,
+        finish_reason="stop",
+    )
+    second = ModelOutput(
+        {"candidates": [_candidate()]},
+        model="fake-model",
+        tokens_in=5,
+        tokens_out=6,
+    )
+    gateway, model = _gateway([first, second])
+
+    result = gateway.execute(_context())
+
+    assert result.ok is True
+    assert len(model.calls) == 2
+    assert (result.tokens_in, result.tokens_out) == (15, 26)
+    assert result.latency_ms is not None and result.latency_ms >= 30
+
+
+def test_parse_failure_usage_is_kept_when_repair_succeeds() -> None:
+    first = ModelCallError(
+        FAILURE_SCHEMA,
+        tokens_in=7,
+        tokens_out=9,
+        latency_ms=11,
+        finish_reason="stop",
+    )
+    second = ModelOutput(
+        {"candidates": [_candidate()]},
+        model="fake-model",
+        tokens_in=5,
+        tokens_out=6,
+    )
+    gateway, model = _gateway([first, second])
+
+    result = gateway.execute(_context())
+
+    assert result.ok is True
+    assert len(model.calls) == 2
+    assert (result.tokens_in, result.tokens_out) == (12, 15)
+    assert result.latency_ms is not None and result.latency_ms >= 11
 
 
 def test_transport_errors_keep_a_stable_retry_class() -> None:
@@ -216,3 +296,65 @@ def test_other_task_types_are_not_called() -> None:
     assert result.failure == FAILURE_UNSUPPORTED
     assert result.retryable is False
     assert model.calls == []
+
+
+def test_renew_is_called_before_and_after_each_model_call() -> None:
+    calls: list[str] = []
+
+    def renew() -> bool:
+        calls.append("renew")
+        return True
+
+    gateway, model = _gateway([{"candidates": [_candidate()]}])
+    result = gateway.execute(_context(), renew=renew)
+    assert result.ok is True
+    assert len(model.calls) == 1
+    assert len(calls) == 2  # before and after the single model call
+
+
+def test_renewal_failure_prevents_the_model_call() -> None:
+    gateway, model = _gateway([{"candidates": [_candidate()]}])
+    result = gateway.execute(_context(), renew=lambda: False)
+    assert result.ok is False
+    assert result.failure == FAILURE_SERVER
+    assert result.retryable is True
+    assert model.calls == []
+    assert result.latency_ms is None
+
+
+def test_provider_metadata_is_propagated_from_model_output() -> None:
+    payload = {"candidates": [_candidate()]}
+
+    class _MetadataModel(FakeMaterialModel):
+        def complete(self, context, *, repair_error, timeout_seconds):
+            self.calls.append((repair_error, timeout_seconds))
+            return ModelOutput(
+                payload,
+                model="provider-model",
+                tokens_in=11,
+                tokens_out=22,
+            )
+
+    gateway = AgentGateway(_settings(), _MetadataModel([]))
+    result = gateway.execute(_context())
+    assert result.ok is True
+    assert result.model == "provider-model"
+    assert result.prompt_version == PROMPT_VERSION
+    assert result.tokens_in == 11
+    assert result.tokens_out == 22
+    assert result.latency_ms is not None and result.latency_ms >= 0
+
+
+def test_fake_without_usage_leaves_tokens_null_but_records_model_and_latency() -> None:
+    gateway, _model = _gateway([{"candidates": [_candidate()]}])
+    result = gateway.execute(_context())
+    assert result.ok is True
+    assert result.model == "fake-model"
+    assert result.prompt_version == PROMPT_VERSION
+    assert result.tokens_in is None
+    assert result.tokens_out is None
+    assert result.latency_ms is not None and result.latency_ms >= 0
+
+
+def test_two_model_calls_fit_inside_the_five_minute_lease() -> None:
+    assert CALL_TIMEOUT_SECONDS * 2 < LEASE.total_seconds()

@@ -179,7 +179,11 @@ def claim(
                     worker_id = :worker_id,
                     lease_expires_at = :lease_expires_at,
                     attempt = job.attempt + 1,
-                    started_at = :now
+                    started_at = :now,
+                    next_attempt_at = NULL,
+                    finished_at = NULL,
+                    error_code = NULL,
+                    last_error = NULL
                 WHERE job.id = (
                     SELECT id
                     FROM agent_jobs
@@ -228,38 +232,92 @@ def claim(
     )
 
 
-def reap_expired(db: Session, now: datetime) -> tuple[int, int]:
+def reap_expired(
+    db: Session,
+    now: datetime,
+    *,
+    task_types: Collection[str] | None = None,
+    on_terminal_failure: Callable[[Session, ClaimedJob], None] | None = None,
+) -> tuple[int, int]:
     """Close exhausted leases and requeue the ones that can still run.
 
     Returns ``(closed, requeued)``. Retryable expired jobs go back to
     ``queued`` immediately. This is not the 30/60 second failure backoff.
     Exhausted ``cleanup_material_file`` jobs become ``needs_manual``. Every
     other exhausted job becomes ``failed``. ``error_code`` is left untouched.
+
+    ``task_types`` scopes the reap to the task types a caller is about to
+    process. Production workers use this so the cleanup iteration cannot
+    terminal-fail an extract job before the extract iteration can run its
+    business terminal callback. ``on_terminal_failure`` runs in this same
+    transaction for exhausted non-cleanup jobs. It must not commit; any
+    exception rolls the reaper transaction back.
     """
 
-    failed = db.execute(
-        text(
-            """
-            UPDATE agent_jobs
-            SET status = CASE
-                    WHEN task_type = :cleanup_task THEN 'needs_manual'
-                    ELSE 'failed'
-                END,
-                finished_at = :now,
-                worker_id = NULL,
-                lease_expires_at = NULL,
-                next_attempt_at = NULL,
-                last_error = :last_error
-            WHERE status = 'running'
-              AND lease_expires_at < :now
-              AND attempt >= max_attempts
-            """
-        ),
-        {"now": now, "last_error": _LEASE_EXPIRED, "cleanup_task": _CLEANUP_TASK},
-    ).rowcount
+    params: dict[str, object] = {
+        "now": now,
+        "last_error": _LEASE_EXPIRED,
+        "cleanup_task": _CLEANUP_TASK,
+    }
+    type_filter = ""
+    selected = None if task_types is None else tuple(task_types)
+    if selected is not None:
+        if not selected:
+            return 0, 0
+        type_filter = " AND task_type = ANY(CAST(:task_types AS text[]))"
+        params["task_types"] = list(selected)
+
+    failed_rows = (
+        db.execute(
+            text(
+                f"""
+                UPDATE agent_jobs
+                SET status = CASE
+                        WHEN task_type = :cleanup_task THEN 'needs_manual'
+                        ELSE 'failed'
+                    END,
+                    finished_at = :now,
+                    worker_id = NULL,
+                    lease_expires_at = NULL,
+                    next_attempt_at = NULL,
+                    last_error = :last_error
+                WHERE status = 'running'
+                  AND lease_expires_at < :now
+                  AND attempt >= max_attempts
+                  {type_filter}
+                RETURNING id, user_id, task_type, target_type, target_id,
+                          status, attempt, max_attempts, started_at, enqueue_key
+                """
+            ),
+            params,
+        )
+        .mappings()
+        .all()
+    )
+    for row in failed_rows:
+        if on_terminal_failure is None or row["task_type"] == _CLEANUP_TASK:
+            continue
+        on_terminal_failure(
+            db,
+            ClaimedJob(
+                id=row["id"],
+                user_id=row["user_id"],
+                task_type=row["task_type"],
+                target_type=row["target_type"],
+                target_id=row["target_id"],
+                status="failed",
+                attempt=row["attempt"],
+                max_attempts=row["max_attempts"],
+                worker_id="expired",
+                lease_expires_at=now,
+                started_at=row["started_at"] or now,
+                enqueue_key=row["enqueue_key"],
+            ),
+        )
+
     requeued = db.execute(
         text(
-            """
+            f"""
             UPDATE agent_jobs
             SET status = 'queued',
                 worker_id = NULL,
@@ -268,11 +326,12 @@ def reap_expired(db: Session, now: datetime) -> tuple[int, int]:
             WHERE status = 'running'
               AND lease_expires_at < :now
               AND attempt < max_attempts
+              {type_filter}
             """
         ),
-        {"now": now},
+        params,
     ).rowcount
-    return int(failed), int(requeued)
+    return len(failed_rows), int(requeued)
 
 
 def utc_now() -> datetime:
@@ -373,7 +432,10 @@ def complete(db: Session, job_id: uuid.UUID, worker_id: str, now: datetime) -> b
             SET status = 'succeeded',
                 finished_at = :now,
                 worker_id = NULL,
-                lease_expires_at = NULL
+                lease_expires_at = NULL,
+                next_attempt_at = NULL,
+                error_code = NULL,
+                last_error = NULL
             WHERE {_OWNED_LEASE}
             RETURNING id
             """
@@ -390,13 +452,16 @@ def fail(
     error_code: str,
     last_error: str,
     now: datetime,
+    *,
+    retryable: bool = True,
 ) -> bool:
     """Backoff a retryable failure, or finish when attempts are used up.
 
-    The error code is stored as given. This function does not classify model errors.
-    Exhausted ``cleanup_material_file`` jobs become ``needs_manual``. Every
-    other exhausted job becomes ``failed``. Returns False when the lease has
-    expired or another worker owns the job, and then changes nothing.
+    ``retryable=False`` is terminal immediately, even before max_attempts; it is
+    used for permanent model/configuration/auth failures. The error code is
+    stored as given. Exhausted ``cleanup_material_file`` jobs become
+    ``needs_manual``; every other terminal job becomes ``failed``. Returns
+    False when the lease has expired or another worker owns the job.
     """
 
     locked = (
@@ -416,7 +481,11 @@ def fail(
     )
     if locked is None:
         return False
-    delay = _backoff(int(locked["attempt"]), int(locked["max_attempts"]))
+    delay = (
+        _backoff(int(locked["attempt"]), int(locked["max_attempts"]))
+        if retryable
+        else None
+    )
     if delay is None:
         terminal = "needs_manual" if locked["task_type"] == _CLEANUP_TASK else "failed"
         db.execute(

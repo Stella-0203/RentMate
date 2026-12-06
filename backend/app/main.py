@@ -22,6 +22,7 @@ from app.modules.property.api import router as property_router
 from app.modules.verification.api import router as verification_router
 from app.modules.viewing.api import router as viewing_router
 from app.shared.errors import register_exception_handlers
+from app.shared.origin import OriginValidationMiddleware
 from app.shared.request_context import RequestContextMiddleware
 
 
@@ -43,9 +44,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     database_url_or_raise(resolved.database_url)
     if resolved.database_url_migrator:
         database_url_or_raise(resolved.database_url_migrator)
+    allowed_origins = resolved.allowed_origin_list
+    if not allowed_origins:
+        raise RuntimeError(
+            "ALLOWED_ORIGINS must list at least one origin; "
+            "an empty allowlist is not a disabled check"
+        )
     configure_logging()
     app = FastAPI(title="RentMate", version="0.1.0", lifespan=_lifespan)
     app.state.settings = resolved
+    # Last added is outermost: RequestContext assigns request_id before the
+    # origin guard rejects an unsafe request.
+    app.add_middleware(OriginValidationMiddleware, allowed_origins=allowed_origins)
     app.add_middleware(RequestContextMiddleware)
     register_exception_handlers(app)
     app.include_router(health_router)

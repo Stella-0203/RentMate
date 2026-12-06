@@ -9,7 +9,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
 from app.modules.identity.api import get_current_user
 from app.modules.identity.schemas import CurrentUser
 from app.modules.identity.sessions import CSRF_COOKIE, CSRF_HEADER, csrf_matches
@@ -89,7 +89,9 @@ async def create_issue(
 ) -> IssueDTO:
     _require_csrf(request)
     row = service.create_issue(db, user.id, pid, payload)
-    return _dto(db, row)
+    result = _dto(db, row)
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.get("/issues/{iid}", response_model=IssueDTO)
@@ -112,7 +114,9 @@ async def update_issue(
 ) -> IssueDTO:
     _require_csrf(request)
     row = service.update_status(db, iid, user.id, payload)
-    return _dto(db, row)
+    result = _dto(db, row)
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.post("/issues/{iid}/logs", status_code=201, response_model=dict)
@@ -125,7 +129,9 @@ async def append_log(
 ) -> dict:
     _require_csrf(request)
     row = service.append_log(db, iid, user.id, payload)
-    return {"id": row.id, "content": row.content, "created_at": row.created_at}
+    result = {"id": row.id, "content": row.content, "created_at": row.created_at}
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.post("/issues/{iid}/links", status_code=201, response_model=dict)
@@ -138,7 +144,9 @@ async def add_link(
 ) -> dict:
     _require_csrf(request)
     row = service.add_link(db, iid, user.id, payload)
-    return {
+    result = {
         "target_type": row.target_type,
         "target_id": row.target_id,
     }
+    commit_or_compensate(db, request)
+    return result

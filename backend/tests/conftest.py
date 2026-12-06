@@ -1,9 +1,11 @@
 """Test defaults. Schema is never created with metadata.create_all().
 
 Defaults point at the dedicated test database (rentmate_test), never at the
-development database. Database-backed tests declare the minimum Alembic
-revision they need; M06/M04 communication tests need 0007, M09/default needs
-0008. Rebuild the test DB to the current head before running DB tests.
+development database. A session guard verifies the URL and server-side
+current_database() before any test; explicit dev/E2E/other targets fail closed.
+Database-backed tests declare the minimum Alembic revision they need; M06/M04
+communication tests need 0007, M09/default needs 0008. Rebuild the test DB to
+the current head before running DB tests.
 """
 
 import os
@@ -11,15 +13,68 @@ from collections.abc import Iterator
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 
+os.environ.setdefault("ALLOWED_ORIGINS", "http://testserver")
 os.environ.setdefault(
     "DATABASE_URL",
     "postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate_test",
 )
 os.environ.setdefault(
     "DATABASE_URL_MIGRATOR",
-    "postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate_test",
+    "postgresql+psycopg://rentmate_migrator:change-me@127.0.0.1:5432/rentmate_test",
 )
+os.environ.setdefault(
+    "DATABASE_URL_APP",
+    "postgresql+psycopg://rentmate_app:change-me@127.0.0.1:5432/rentmate_test",
+)
+
+TEST_DATABASE_NAME = "rentmate_test"
+
+
+def verify_test_database(url: str) -> str:
+    """Fail closed unless ``url`` targets the dedicated test database.
+
+    The URL's database name is checked before connecting so an accidental
+    development/E2E target is never touched. The server-side
+    ``current_database()`` is checked after connecting so URL rewriting /
+    proxies cannot silently redirect the tests.
+    """
+
+    try:
+        parsed = make_url(url)
+    except Exception as exc:
+        raise pytest.UsageError("DATABASE_URL is not a valid database URL") from exc
+    if parsed.get_backend_name() != "postgresql":
+        raise pytest.UsageError("DATABASE_URL must use PostgreSQL")
+    if parsed.database != TEST_DATABASE_NAME:
+        shown = parsed.render_as_string(hide_password=True)
+        raise pytest.UsageError(
+            f"DATABASE_URL must target the dedicated test database "
+            f"{TEST_DATABASE_NAME!r}; got {parsed.database!r} ({shown})"
+        )
+
+    engine = create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 3})
+    try:
+        with engine.connect() as connection:
+            actual = connection.execute(text("SELECT current_database()")).scalar_one()
+    except Exception as exc:
+        raise pytest.UsageError(
+            "cannot verify DATABASE_URL target; tests refuse to run without "
+            f"a reachable {TEST_DATABASE_NAME!r} database"
+        ) from exc
+    finally:
+        engine.dispose()
+    if actual != TEST_DATABASE_NAME:
+        raise pytest.UsageError(
+            f"DATABASE_URL resolved to {actual!r}, expected {TEST_DATABASE_NAME!r}"
+        )
+    return actual
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    verify_test_database(os.environ["DATABASE_URL"])
+
 
 _REVISION_ORDER = (
     "0001_sprint0_base",
@@ -37,8 +92,10 @@ _REVISION_ORDER = (
     "0013_contract_job_unique",
     "0014_comparison",
     "0015_comparison_idempotency",
+    "0016_role_grants",
+    "0017_extract_job_active",
 )
-_DEFAULT_DB_REVISION = "0015_comparison_idempotency"
+_DEFAULT_DB_REVISION = "0017_extract_job_active"
 _DB_TEST_MODULES = frozenset(
     {
         "test_agent_execution.py",

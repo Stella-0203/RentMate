@@ -71,6 +71,10 @@ def commit_or_compensate(session: Session, request: Request) -> None:
         _rollback_quietly(session)
         _compensate(request)
         raise
+    else:
+        # The transaction is durable; a later response-serialization failure
+        # must not delete files that are now referenced by committed rows.
+        setattr(request.state, _COMPENSATIONS, [])
 
 
 def get_db(request: Request) -> Iterator[Session]:

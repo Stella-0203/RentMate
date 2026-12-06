@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.core.settings import Settings
-from app.db.session import get_db, register_storage_compensation
+from app.db.session import commit_or_compensate, get_db, register_storage_compensation
 from app.modules.archive.item_schemas import MaterialClaims
 from app.modules.archive.schemas import (
     ExtractAccepted,
@@ -69,7 +69,13 @@ async def upload_material(
                 "请求参数不正确",
                 details=[{"field": "content_text", "issue": "invalid"}],
             ) from exc
-        material, job = upload_text(db, user, pid, payload.content_text)
+        material, job = upload_text(
+            db,
+            user,
+            pid,
+            payload.content_text,
+            payload.original_filename,
+        )
     else:
         filename, declared, data = await read_upload(request, _settings(request).max_upload_bytes)
         material, job = upload_file(
@@ -83,6 +89,7 @@ async def upload_material(
             data,
             _arm(request, storage),
         )
+    commit_or_compensate(db, request)
     return UploadAccepted(material=material_dto(material, job), job=job)
 
 
@@ -155,6 +162,7 @@ async def delete_one(
 ) -> Response:
     _require_csrf(request)
     delete_material(db, user, mid)
+    commit_or_compensate(db, request)
     return Response(status_code=204)
 
 
@@ -176,6 +184,7 @@ async def extract_again(
         header,
         payload.property_id if payload is not None else None,
     )
+    commit_or_compensate(db, request)
     body = ExtractAccepted(job_id=job_id, replayed=replayed)
     return Response(
         content=body.model_dump_json(),
@@ -193,13 +202,15 @@ async def add_link(
 ) -> LinkOut:
     _require_csrf(request)
     link = create_link(db, user, mid, payload.target_type, payload.target_id)
-    return LinkOut(
+    result = LinkOut(
         id=link.id,
         material_id=link.material_id,
         target_type=link.target_type,
         target_id=link.target_id,
         linked_at=link.linked_at,
     )
+    commit_or_compensate(db, request)
+    return result
 
 
 async def drop_link(
@@ -212,6 +223,7 @@ async def drop_link(
 ) -> Response:
     _require_csrf(request)
     remove_link(db, user, mid, target_type, target_id)
+    commit_or_compensate(db, request)
     return Response(status_code=204)
 
 

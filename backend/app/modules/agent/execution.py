@@ -44,9 +44,9 @@ class TerminalFailureCallback(Protocol):
 
 
 class Renew(Protocol):
-    """Extend the lease in a short transaction. False means the lease is lost."""
+    """Extend the lease using the execution clock. False means the lease is lost."""
 
-    def __call__(self, now: datetime) -> bool: ...
+    def __call__(self) -> bool: ...
 
 
 class AgentHandler(Protocol):
@@ -74,6 +74,12 @@ class HandlerResult:
     error_code: str = _HANDLER_ERROR
     last_error: str = ""
     evidence_text: str | None = None
+    retryable: bool = True
+    model: str | None = None
+    prompt_version: str | None = None
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    latency_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -91,11 +97,18 @@ class LeaseKeeper:
         self,
         factory: sessionmaker[Session],
         job: ClaimedJob,
+        clock: Callable[[], datetime],
     ) -> None:
         self._factory = factory
         self._job = job
+        self._clock = clock
         self._last_renewed_at: datetime | None = None
         self.lost = False
+
+    def renew_now(self) -> bool:
+        """Renew at the executor's clock, keeping fake-time tests deterministic."""
+
+        return self.renew(self._clock())
 
     def renew(self, now: datetime) -> bool:
         if self.lost:
@@ -142,9 +155,9 @@ def execute_claimed(
     fence. Model work and the handler itself run with no write transaction open.
     """
 
-    keeper = LeaseKeeper(factory, claimed)
+    keeper = LeaseKeeper(factory, claimed, clock)
     try:
-        result = handler(claimed, payload, source_text, keeper.renew)
+        result = handler(claimed, payload, source_text, keeper.renew_now)
     except Exception as exc:
         logger.error("worker handler failed: %s", type(exc).__name__)
         accepted = _fail_job(
@@ -171,6 +184,8 @@ def execute_claimed(
             result.last_error or result.action,
             at,
             on_terminal_failure,
+            retryable=result.retryable,
+            audit=result,
         )
         return ExecutionStatus("failed" if accepted else "rejected")
     source = source_text if result.evidence_text is None else result.evidence_text
@@ -182,6 +197,7 @@ def execute_claimed(
         checked.output,
         at,
         on_terminal_failure,
+        audit=result,
     )
     return ExecutionStatus(outcome, checked.dropped)
 
@@ -193,6 +209,8 @@ def _commit_callback(
     output: ValidatedOutput,
     now: datetime,
     on_terminal_failure: TerminalFailureCallback | None,
+    *,
+    audit: HandlerResult | None = None,
 ) -> Literal["succeeded", "failed", "rejected"]:
     """Lock, call back, and complete in one transaction.
 
@@ -207,6 +225,7 @@ def _commit_callback(
             logger.error("worker callback fence rejected job_id=%s", claimed.id)
             return "rejected"
         callback(session, claimed, output)
+        _record_audit(session, claimed.id, audit)
         if not complete(session, claimed.id, claimed.worker_id, now):
             session.rollback()
             logger.error("worker complete rejected job_id=%s", claimed.id)
@@ -223,6 +242,7 @@ def _commit_callback(
             type(exc).__name__,
             now,
             on_terminal_failure,
+            audit=audit,
         )
         return "failed" if accepted else "rejected"
     finally:
@@ -236,6 +256,9 @@ def _fail_job(
     last_error: str,
     now: datetime,
     on_terminal_failure: TerminalFailureCallback | None = None,
+    *,
+    retryable: bool = True,
+    audit: HandlerResult | None = None,
 ) -> bool:
     """Fail the job. A terminal ``failed`` row runs the callback before commit.
 
@@ -245,11 +268,20 @@ def _fail_job(
 
     session = factory()
     try:
-        accepted = fail(session, claimed.id, claimed.worker_id, error_code, last_error, now)
+        accepted = fail(
+            session,
+            claimed.id,
+            claimed.worker_id,
+            error_code,
+            last_error,
+            now,
+            retryable=retryable,
+        )
         if not accepted:
             session.rollback()
             logger.error("worker fail rejected job_id=%s", claimed.id)
             return False
+        _record_audit(session, claimed.id, audit)
         if on_terminal_failure is not None and _job_status(session, claimed.id) == "failed":
             on_terminal_failure(session, claimed)
         session.commit()
@@ -260,6 +292,49 @@ def _fail_job(
         return False
     finally:
         session.close()
+
+
+def _record_audit(
+    session: Session,
+    job_id: object,
+    audit: HandlerResult | None,
+) -> None:
+    """Write model/prompt/token/latency fields on the same transaction, when known."""
+
+    if audit is None:
+        return
+    if all(
+        value is None
+        for value in (
+            audit.model,
+            audit.prompt_version,
+            audit.tokens_in,
+            audit.tokens_out,
+            audit.latency_ms,
+        )
+    ):
+        return
+    session.execute(
+        text(
+            """
+            UPDATE agent_jobs
+            SET model = COALESCE(:model, model),
+                prompt_version = COALESCE(:prompt_version, prompt_version),
+                tokens_in = COALESCE(:tokens_in, tokens_in),
+                tokens_out = COALESCE(:tokens_out, tokens_out),
+                latency_ms = COALESCE(:latency_ms, latency_ms)
+            WHERE id = :id
+            """
+        ),
+        {
+            "id": job_id,
+            "model": audit.model,
+            "prompt_version": audit.prompt_version,
+            "tokens_in": audit.tokens_in,
+            "tokens_out": audit.tokens_out,
+            "latency_ms": audit.latency_ms,
+        },
+    )
 
 
 def _job_status(session: Session, job_id: object) -> str | None:

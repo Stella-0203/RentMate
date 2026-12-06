@@ -317,20 +317,13 @@ def _validate_target(
             raise _cross_scope()
         return
     if target_type is LinkTargetType.MATERIAL:
-        # materials has plan_id, not property_id: compare through the owning plan.
-        row = db.scalar(
-            select(Material).where(Material.id == target_id, Material.deleted_at.is_(None))
-        )
-        if row is None:
+        # Lock the material through M04's public write boundary before the
+        # issue link is inserted. This serializes with tombstone deletion.
+        from app.modules.archive.service import lock_owned_material_for_write
+
+        if db.scalar(select(Material).where(Material.id == target_id)) is None:
             raise _not_found()
-        plan = db.scalar(
-            select(RentalPlan).where(
-                RentalPlan.id == row.plan_id,
-                RentalPlan.user_id == user_id,
-            )
-        )
-        if plan is None:
-            raise _overreach()
+        row = lock_owned_material_for_write(db, user_id, target_id)
         issue_plan_id = db.scalar(
             select(Property.plan_id).where(Property.id == issue.property_id)
         )

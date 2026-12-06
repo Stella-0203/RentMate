@@ -36,11 +36,10 @@ def enters_new_comparison(status: PropertyStatus) -> bool:
 
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.modules.archive.item_models import InformationItem
-from app.modules.archive.models import MaterialLink
+from app.modules.archive import queries as archive_queries
 from app.modules.planning.models import RentalPlan
 from app.modules.property import repo
 from app.modules.property.models import Property
@@ -105,58 +104,15 @@ def update_property(db: Session, row: Property, payload: PropertyUpdate) -> Prop
 def derived_counts(db: Session, row: Property) -> tuple[int, int, int]:
     """(material_count, pending_item_count, open_issue_count).
 
-    ``open_issue_count`` is a live aggregate of M09 tracking issues; there is
-    no stored counter to synchronize or repair.
+    The two M04 counts come from M04's read-only query; ``open_issue_count``
+    remains M09's tracking-only aggregate. This module owns no archive SQL.
     """
-    material_count = repo.count_materials(db, row.id)
-    pending_item_count = repo.count_pending_items(db, row.id)
+    counts = archive_queries.property_derived_counts(db, row.id)
     open_issue_count = repo.count_open_issues(db, row.id)
-    return material_count, pending_item_count, open_issue_count
+    return counts.material_count, counts.pending_item_count, open_issue_count
 
 
 def overview_counts(db: Session, row: Property) -> tuple[dict[str, int], dict[str, int]]:
-    """Four archive sections + badge summary (aggregation of M04 results)."""
-    status_rows = db.execute(
-        select(InformationItem.confirm_status, func.count())
-        .where(InformationItem.property_id == row.id)
-        .group_by(InformationItem.confirm_status)
-    ).all()
-    sections = {key: 0 for key in ("pending", "confirmed", "recheck", "excluded")}
-    for status, count in status_rows:
-        if status in sections:
-            sections[status] = count
-
-    # Badges are real queries against M04 tables (no M09 table involved):
-    # difference = open difference_records on this property's items;
-    # recheck = items in recheck; source_unavailable = deleted source assertions.
-    from app.modules.archive.item_models import DifferenceRecord, SourceAssertion
-
-    recheck = db.scalar(
-        select(func.count())
-        .select_from(InformationItem)
-        .where(
-            InformationItem.property_id == row.id,
-            InformationItem.confirm_status == "recheck",
-        )
-    ) or 0
-    difference = db.scalar(
-        select(func.count())
-        .select_from(DifferenceRecord)
-        .join(InformationItem, InformationItem.id == DifferenceRecord.item_id)
-        .where(InformationItem.property_id == row.id, DifferenceRecord.status == "open")
-    ) or 0
-    source_unavailable = db.scalar(
-        select(func.count())
-        .select_from(SourceAssertion)
-        .join(InformationItem, InformationItem.id == SourceAssertion.item_id)
-        .where(
-            InformationItem.property_id == row.id,
-            SourceAssertion.source_status == "deleted",
-        )
-    ) or 0
-    badges = {
-        "difference": difference,
-        "recheck": recheck,
-        "source_unavailable": source_unavailable,
-    }
-    return sections, badges
+    """Four archive sections + badge summary from M04's read-only aggregate."""
+    counts = archive_queries.property_archive_counts(db, row.id)
+    return counts.sections, counts.badges

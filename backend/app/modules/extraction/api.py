@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
 from app.modules.extraction import service
 from app.modules.extraction.queries import ClaimQuery
 from app.modules.extraction.schemas import ClaimDisposeIn, ClaimDisposeOut, ClaimPage
@@ -31,7 +31,9 @@ async def dispose_claim(
     user: CurrentUser = Depends(get_current_user),
 ) -> ClaimDisposeOut:
     _require_csrf(request)
-    return service.dispose(db, user, clid, payload)
+    result = service.dispose(db, user, clid, payload)
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.get("/communications/{cid}/claims", response_model=ClaimPage)

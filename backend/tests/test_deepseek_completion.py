@@ -58,8 +58,28 @@ def _payload() -> dict[str, object]:
     return {"candidates": [_candidate()]}
 
 
-def _response(content: str | None) -> object:
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+def _response(
+    content: str | None,
+    *,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    finish_reason: str = "stop",
+) -> object:
+    usage = None
+    if prompt_tokens is not None or completion_tokens is not None:
+        usage = SimpleNamespace(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=content),
+                finish_reason=finish_reason,
+            )
+        ],
+        usage=usage,
+    )
 
 
 class _Completions:
@@ -102,6 +122,33 @@ def test_complete_sends_json_mode_and_returns_mapping() -> None:
     assert messages[1] == {"role": "user", "content": _context().text}
 
 
+def test_provider_usage_is_returned_with_the_payload() -> None:
+    adapter, _client = _adapter(
+        [
+            _response(
+                json.dumps(_payload(), ensure_ascii=False),
+                prompt_tokens=7,
+                completion_tokens=9,
+            )
+        ]
+    )
+
+    result = adapter.complete(_context(), repair_error=None, timeout_seconds=120)
+
+    assert result.tokens_in == 7
+    assert result.tokens_out == 9
+    assert result.model == "test-model"
+
+
+def test_provider_without_usage_returns_null_tokens() -> None:
+    adapter, _client = _adapter([_response(json.dumps(_payload(), ensure_ascii=False))])
+
+    result = adapter.complete(_context(), repair_error=None, timeout_seconds=120)
+
+    assert result.tokens_in is None
+    assert result.tokens_out is None
+
+
 def test_repair_error_is_added_to_the_second_request() -> None:
     adapter, client = _adapter([_response(json.dumps(_payload(), ensure_ascii=False))])
 
@@ -128,6 +175,134 @@ def test_invalid_json_raises_schema_error(content: str | None) -> None:
         adapter.complete(_context(), repair_error=None, timeout_seconds=120)
 
     assert caught.value.code == FAILURE_SCHEMA
+
+
+def test_length_finish_reason_is_truncation_with_provider_usage() -> None:
+    adapter, _client = _adapter(
+        [
+            _response(
+                "",
+                prompt_tokens=1245,
+                completion_tokens=2048,
+                finish_reason="length",
+            )
+        ]
+    )
+
+    with pytest.raises(ModelCallError) as caught:
+        adapter.complete(_context(), repair_error=None, timeout_seconds=120)
+
+    error = caught.value
+    assert error.code == FAILURE_SCHEMA
+    assert error.truncated is True
+    assert error.empty_content is True
+    assert error.finish_reason == "length"
+    assert (error.tokens_in, error.tokens_out) == (1245, 2048)
+    assert error.latency_ms is not None and error.latency_ms >= 0
+
+
+def test_length_with_partial_content_is_still_truncated() -> None:
+    adapter, _client = _adapter(
+        [
+            _response(
+                '{"candidates":[',
+                prompt_tokens=10,
+                completion_tokens=50,
+                finish_reason="length",
+            )
+        ]
+    )
+
+    with pytest.raises(ModelCallError) as caught:
+        adapter.complete(_context(), repair_error=None, timeout_seconds=120)
+
+    error = caught.value
+    assert error.truncated is True
+    assert error.empty_content is False
+    assert error.finish_reason == "length"
+
+
+def test_gateway_does_not_repair_an_adapter_truncation() -> None:
+    adapter, client = _adapter(
+        [
+            _response(
+                "",
+                prompt_tokens=1245,
+                completion_tokens=2048,
+                finish_reason="length",
+            )
+        ]
+    )
+    gateway = AgentGateway(_settings(), adapter)
+
+    result = gateway.execute(_context())
+
+    assert result.ok is False
+    assert result.failure == FAILURE_SCHEMA
+    assert result.retryable is False
+    assert result.truncated is True
+    assert (result.tokens_in, result.tokens_out) == (1245, 2048)
+    assert result.latency_ms is not None and result.latency_ms >= 0
+    assert len(client.chat.completions.calls) == 1
+
+
+def test_empty_stop_content_is_not_classified_as_truncation() -> None:
+    adapter, _client = _adapter(
+        [
+            _response(
+                "   ",
+                prompt_tokens=7,
+                completion_tokens=0,
+                finish_reason="stop",
+            )
+        ]
+    )
+
+    with pytest.raises(ModelCallError) as caught:
+        adapter.complete(_context(), repair_error=None, timeout_seconds=120)
+
+    error = caught.value
+    assert error.code == FAILURE_SCHEMA
+    assert error.truncated is False
+    assert error.empty_content is True
+    assert error.finish_reason == "stop"
+    assert (error.tokens_in, error.tokens_out) == (7, 0)
+
+
+def test_invalid_json_keeps_provider_usage_and_is_not_truncated() -> None:
+    adapter, _client = _adapter(
+        [
+            _response(
+                "not json",
+                prompt_tokens=7,
+                completion_tokens=9,
+                finish_reason="stop",
+            )
+        ]
+    )
+
+    with pytest.raises(ModelCallError) as caught:
+        adapter.complete(_context(), repair_error=None, timeout_seconds=120)
+
+    error = caught.value
+    assert error.code == FAILURE_SCHEMA
+    assert error.truncated is False
+    assert error.empty_content is False
+    assert (error.tokens_in, error.tokens_out) == (7, 9)
+    assert error.latency_ms is not None and error.latency_ms >= 0
+
+
+def test_transport_error_has_latency_but_no_usage() -> None:
+    adapter, _client = _adapter([_StatusError(500)])
+
+    with pytest.raises(ModelCallError) as caught:
+        adapter.complete(_context(), repair_error=None, timeout_seconds=120)
+
+    error = caught.value
+    assert error.code == FAILURE_SERVER
+    assert error.tokens_in is None
+    assert error.tokens_out is None
+    assert error.latency_ms is not None and error.latency_ms >= 0
 
 
 def test_markdown_fence_is_stripped_before_json_decode() -> None:
@@ -200,6 +375,9 @@ def test_client_build_failure_is_config(monkeypatch: pytest.MonkeyPatch) -> None
         adapter._build_client()
 
     assert caught.value.code == FAILURE_CONFIG
+    assert caught.value.tokens_in is None
+    assert caught.value.tokens_out is None
+    assert caught.value.latency_ms is None
 
 
 

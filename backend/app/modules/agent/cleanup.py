@@ -1,6 +1,7 @@
 """Delete the object named by a cleanup_material_file payload.
 
-The handler does not touch the database, register itself, or retry.
+The handler does not register itself or retry. A production caller may supply a
+read-only target verifier so a stale/invalid job cannot delete a live file.
 """
 
 import logging
@@ -12,11 +13,20 @@ from app.ports.storage import StoragePort
 logger = logging.getLogger("rentmate.agent.cleanup")
 
 
-def make_cleanup_handler(storage: StoragePort) -> Callable[[Mapping[str, Any]], None]:
-    """Return a handler closed over the given storage port."""
+class CleanupTargetInvalid(RuntimeError):
+    """The material target is missing or is not tombstoned."""
+
+
+def make_cleanup_handler(
+    storage: StoragePort,
+    verifier: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> Callable[[Mapping[str, Any]], None]:
+    """Return a handler closed over the storage port and optional verifier."""
 
     def handle(payload: Mapping[str, Any]) -> None:
         material_id = payload.get("material_id")
+        if verifier is not None and not verifier(payload):
+            raise CleanupTargetInvalid("cleanup target is not a live tombstone")
         key = _deletable_storage_key(payload)
         if key is None:
             logger.info("cleanup skipped empty storage key material_id=%s", material_id)

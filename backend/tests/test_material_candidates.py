@@ -1,8 +1,11 @@
 """M04 material-candidate persistence. The caller owns the transaction."""
 
 import os
+import threading
+import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -22,8 +25,11 @@ from app.modules.archive.items_service import (
 )
 from app.modules.archive.item_schemas import ItemCreate
 from app.modules.archive.models import Material, MaterialLink
+from app.modules.archive.service import delete_material, link_owned_material, link_verification_material, reextract
 from app.modules.identity.models import User
 from app.modules.identity.schemas import CurrentUser
+from app.modules.issue import service as issue_service
+from app.modules.issue.schemas import IssueCreate, LinkCreate, LinkTargetType
 from app.modules.planning.models import RentalPlan
 from app.modules.property.models import Property
 from app.shared.errors import AppError
@@ -65,6 +71,16 @@ def test_persist_creates_a_pending_material_assertion(db: sessionmaker[Session])
 
 def test_same_evidence_is_skipped_across_jobs_and_locators_differ(db: sessionmaker[Session]) -> None:
     user, prop, material, first_job = _world(db)
+    # W3-A: one active extract job per material. The first job is made terminal
+    # so this test can create a second historical job for dedupe coverage.
+    with _tx(db) as session:
+        session.execute(
+            text(
+                "UPDATE agent_jobs SET status='succeeded', finished_at=now(), "
+                "worker_id=NULL, lease_expires_at=NULL WHERE id=:id"
+            ),
+            {"id": first_job},
+        )
     second_job = _job(db, user.id, material, "again")
     with _tx(db) as session:
         first = persist_material_candidates(session, user, first_job, material, prop, [_candidate()])
@@ -173,6 +189,310 @@ def test_mark_extraction_failed_keeps_text_and_ignores_other_materials(db: sessi
     assert second["updated_at"] == first["updated_at"]
     assert _material(db, other)["parse_status"] == "parsed"
     assert _material(db, other)["parsed_text"] == "另一份"
+
+
+def test_success_after_failure_restores_parsed_and_old_failure_is_ignored(
+    db: sessionmaker[Session],
+) -> None:
+    user, prop, material, first_job = _world(db, parsed_text="月租金4500元")
+    with _tx(db) as session:
+        mark_extraction_failed(session, material, first_job)
+        session.execute(
+            text(
+                "UPDATE agent_jobs SET status='failed', finished_at=now(), "
+                "worker_id=NULL, lease_expires_at=NULL WHERE id=:id"
+            ),
+            {"id": first_job},
+        )
+    assert _material(db, material)["parse_status"] == "extraction_failed"
+
+    second_job = _job(db, user.id, material, "success-after-failure")
+    with _tx(db) as session:
+        persist_material_candidates(session, user, second_job, material, prop, [_candidate()])
+        session.execute(
+            text(
+                "UPDATE agent_jobs SET status='succeeded', finished_at=now(), "
+                "worker_id=NULL, lease_expires_at=NULL WHERE id=:id"
+            ),
+            {"id": second_job},
+        )
+    assert _material(db, material)["parse_status"] == "parsed"
+
+    # A late callback from the older failed job must not overwrite the newer
+    # successful job's parsed state.
+    with _tx(db) as session:
+        mark_extraction_failed(session, material, first_job)
+    assert _material(db, material)["parse_status"] == "parsed"
+
+
+def test_reextract_rejects_a_second_active_job(db: sessionmaker[Session]) -> None:
+    user, _prop, material, _first_job = _world(db)
+    session = db()
+    try:
+        with pytest.raises(AppError) as caught:
+            reextract(session, user, material, "new-while-active")
+        session.rollback()
+    finally:
+        session.close()
+    assert caught.value.code == "STATE_ILLEGAL"
+    with db() as check:
+        assert check.execute(
+            text(
+                "SELECT count(*) FROM agent_jobs WHERE task_type='extract_material' "
+                "AND target_id=:mid"
+            ),
+            {"mid": material},
+        ).scalar_one() == 1
+
+
+def test_concurrent_reextract_creates_only_one_active_job(db: sessionmaker[Session]) -> None:
+    user, _prop, material, first_job = _world(db)
+    with _tx(db) as session:
+        session.execute(
+            text(
+                "UPDATE agent_jobs SET status='failed', finished_at=now(), "
+                "worker_id=NULL, lease_expires_at=NULL WHERE id=:id"
+            ),
+            {"id": first_job},
+        )
+    barrier = threading.Barrier(2)
+    outcomes: list[object] = []
+
+    def request(key: str) -> None:
+        session = db()
+        try:
+            barrier.wait(timeout=5)
+            outcomes.append(reextract(session, user, material, key))
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            outcomes.append(exc)
+        finally:
+            session.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(request, key) for key in ("concurrent-a", "concurrent-b")]
+        for future in futures:
+            future.result(timeout=10)
+
+    successes = [item for item in outcomes if isinstance(item, tuple)]
+    failures = [item for item in outcomes if isinstance(item, AppError)]
+    assert len(successes) == 1
+    assert len(failures) == 1
+    assert failures[0].code == "STATE_ILLEGAL"
+    with db() as session:
+        assert session.execute(
+            text(
+                "SELECT count(*) FROM agent_jobs WHERE task_type='extract_material' "
+                "AND target_id=:mid"
+            ),
+            {"mid": material},
+        ).scalar_one() == 2
+
+
+def test_delete_blocks_extract_callback_until_it_can_see_the_tombstone(
+    db: sessionmaker[Session],
+) -> None:
+    user, prop, material, job = _world(db)
+    lock_holder = db()
+    worker_session = db()
+    entered = threading.Event()
+    outcome: list[object] = []
+
+    try:
+        delete_material(lock_holder, user, material)
+    except Exception:
+        lock_holder.rollback()
+        lock_holder.close()
+        worker_session.close()
+        raise
+
+    def callback() -> None:
+        entered.set()
+        try:
+            persist_material_candidates(
+                worker_session, user, job, material, prop, [_candidate()]
+            )
+            outcome.append("unexpected-success")
+        except Exception as exc:  # AppError is expected after the tombstone commit
+            outcome.append(exc)
+        finally:
+            worker_session.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(callback)
+        entered.wait(timeout=2)
+        time.sleep(0.2)
+        assert future.done() is False
+        lock_holder.commit()
+        lock_holder.close()
+        future.result(timeout=5)
+
+    assert outcome and isinstance(outcome[0], AppError)
+    assert _assertions(db, material) == []
+
+
+def test_delete_blocks_verification_link_until_it_can_see_the_tombstone(
+    db: sessionmaker[Session],
+) -> None:
+    user, _prop, material, _job = _world(db)
+    lock_holder = db()
+    worker_session = db()
+    entered = threading.Event()
+    outcome: list[object] = []
+
+    delete_material(lock_holder, user, material)
+
+    def link() -> None:
+        entered.set()
+        try:
+            link_verification_material(
+                worker_session,
+                user_id=user.id,
+                material_id=material,
+                property_id=_prop,
+                verification_task_id=uuid.uuid4(),
+            )
+            outcome.append("unexpected-success")
+        except Exception as exc:
+            outcome.append(exc)
+        finally:
+            worker_session.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(link)
+        entered.wait(timeout=2)
+        time.sleep(0.2)
+        assert future.done() is False
+        lock_holder.commit()
+        lock_holder.close()
+        future.result(timeout=5)
+
+    assert outcome and isinstance(outcome[0], AppError)
+    with db() as session:
+        assert session.execute(
+            text("SELECT count(*) FROM material_links WHERE material_id=:mid AND unlinked_at IS NULL"),
+            {"mid": material},
+        ).scalar_one() == 0
+
+
+def test_delete_blocks_m09_issue_link_until_it_can_see_the_tombstone(
+    db: sessionmaker[Session],
+) -> None:
+    user, prop, material, _job = _world(db)
+    with _tx(db) as session:
+        issue = issue_service.create_issue(
+            session, user.id, prop, IssueCreate(title="并发关联问题")
+        )
+    lock_holder = db()
+    worker_session = db()
+    entered = threading.Event()
+    outcome: list[object] = []
+
+    delete_material(lock_holder, user, material)
+
+    def link() -> None:
+        entered.set()
+        try:
+            issue_service.add_link(
+                worker_session,
+                issue.id,
+                user.id,
+                LinkCreate(target_type=LinkTargetType.MATERIAL, target_id=material),
+            )
+            outcome.append("unexpected-success")
+        except Exception as exc:
+            outcome.append(exc)
+        finally:
+            worker_session.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(link)
+        entered.wait(timeout=2)
+        time.sleep(0.2)
+        assert future.done() is False
+        lock_holder.commit()
+        lock_holder.close()
+        future.result(timeout=5)
+
+    assert outcome and isinstance(outcome[0], AppError)
+    with db() as session:
+        assert session.execute(
+            text(
+                "SELECT count(*) FROM issue_links WHERE target_type='material' "
+                "AND target_id=:mid"
+            ),
+            {"mid": material},
+        ).scalar_one() == 0
+
+
+def test_delete_after_verification_link_unlinks_the_existing_association(
+    db: sessionmaker[Session],
+) -> None:
+    user, prop, material, _job = _world(db)
+    with _tx(db) as session:
+        link_verification_material(
+            session,
+            user_id=user.id,
+            material_id=material,
+            property_id=prop,
+            verification_task_id=uuid.uuid4(),
+        )
+    with _tx(db) as session:
+        delete_material(session, user, material)
+    with db() as session:
+        active = session.execute(
+            text(
+                "SELECT count(*) FROM material_links "
+                "WHERE material_id=:mid AND target_type='verification_task' "
+                "AND unlinked_at IS NULL"
+            ),
+            {"mid": material},
+        ).scalar_one()
+        deleted = session.execute(
+            text("SELECT deleted_at FROM materials WHERE id=:mid"), {"mid": material}
+        ).scalar_one()
+    assert active == 0
+    assert deleted is not None
+
+
+def test_delete_blocks_m06_material_link_until_it_can_see_the_tombstone(
+    db: sessionmaker[Session],
+) -> None:
+    user, prop, material, _job = _world(db)
+    lock_holder = db()
+    worker_session = db()
+    entered = threading.Event()
+    outcome: list[object] = []
+
+    delete_material(lock_holder, user, material)
+
+    def link() -> None:
+        entered.set()
+        try:
+            link_owned_material(
+                worker_session,
+                user_id=user.id,
+                material_id=material,
+                target_type="property",
+                target_id=prop,
+            )
+            outcome.append("unexpected-success")
+        except Exception as exc:
+            outcome.append(exc)
+        finally:
+            worker_session.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(link)
+        entered.wait(timeout=2)
+        time.sleep(0.2)
+        assert future.done() is False
+        lock_holder.commit()
+        lock_holder.close()
+        future.result(timeout=5)
+
+    assert outcome and isinstance(outcome[0], AppError)
 
 
 def test_mark_extraction_failed_rejects_missing_or_foreign_targets(db: sessionmaker[Session]) -> None:
@@ -465,6 +785,52 @@ def _purge(factory: sessionmaker[Session]) -> None:
                 """
                 DELETE FROM materials
                 WHERE uploaded_by IN (SELECT id FROM users WHERE email LIKE 'm11c-%@example.com')
+                """
+            )
+        )
+        session.execute(
+            text(
+                """
+                DELETE FROM issue_links
+                WHERE issue_id IN (
+                    SELECT id FROM issues WHERE property_id IN (
+                        SELECT id FROM properties
+                        WHERE plan_id IN (
+                            SELECT id FROM rental_plans
+                            WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'm11c-%@example.com')
+                        )
+                    )
+                )
+                """
+            )
+        )
+        session.execute(
+            text(
+                """
+                DELETE FROM issue_logs
+                WHERE issue_id IN (
+                    SELECT id FROM issues WHERE property_id IN (
+                        SELECT id FROM properties
+                        WHERE plan_id IN (
+                            SELECT id FROM rental_plans
+                            WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'm11c-%@example.com')
+                        )
+                    )
+                )
+                """
+            )
+        )
+        session.execute(
+            text(
+                """
+                DELETE FROM issues
+                WHERE property_id IN (
+                    SELECT id FROM properties
+                    WHERE plan_id IN (
+                        SELECT id FROM rental_plans
+                        WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'm11c-%@example.com')
+                    )
+                )
                 """
             )
         )

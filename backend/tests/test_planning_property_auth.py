@@ -39,7 +39,7 @@ def _csrf(client: TestClient) -> dict[str, str]:
 def test_plan_and_property_ownership_is_enforced(tmp_path: Path) -> None:
     support.purge()
     try:
-        with TestClient(create_app(_settings(tmp_path))) as client:
+        with TestClient(create_app(_settings(tmp_path)), headers={"Origin": "http://testserver"}) as client:
             _register(client, "m02m03-auth-owner@m02m03-test.example.com")
             created = client.post(
                 "/api/v1/plans",

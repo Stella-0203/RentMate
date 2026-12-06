@@ -9,8 +9,6 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.modules.archive.item_models import InformationItem
-from app.modules.archive.models import MaterialLink
 from app.modules.planning.models import RentalPlan
 from app.modules.property.models import Property
 
@@ -77,31 +75,6 @@ def update_property(
     return row
 
 
-def count_materials(db: Session, property_id: uuid.UUID) -> int:
-    """Active material references for this property (tombstones excluded)."""
-    return db.scalar(
-        select(func.count())
-        .select_from(MaterialLink)
-        .where(
-            MaterialLink.target_type == "property",
-            MaterialLink.target_id == property_id,
-            MaterialLink.unlinked_at.is_(None),
-        )
-    ) or 0
-
-
-def count_pending_items(db: Session, property_id: uuid.UUID) -> int:
-    """Information items still awaiting confirmation."""
-    return db.scalar(
-        select(func.count())
-        .select_from(InformationItem)
-        .where(
-            InformationItem.property_id == property_id,
-            InformationItem.confirm_status == "pending",
-        )
-    ) or 0
-
-
 def count_open_issues(db: Session, property_id: uuid.UUID) -> int:
     """Open issues on this property.
 
@@ -111,8 +84,3 @@ def count_open_issues(db: Session, property_id: uuid.UUID) -> int:
     from app.modules.issue.repo import count_open
 
     return count_open(db, property_id)
-
-
-def pending_count(db: Session, property_id: uuid.UUID) -> int:
-    """Alias kept for readability at call sites."""
-    return count_pending_items(db, property_id)

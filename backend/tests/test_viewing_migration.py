@@ -79,7 +79,7 @@ def test_viewing_migration_exposes_real_schema() -> None:
 
 
 def test_viewing_api_works_on_migrated_public_schema(tmp_path: Path) -> None:
-    with TestClient(create_app(_settings(tmp_path))) as client:
+    with TestClient(create_app(_settings(tmp_path)), headers={"Origin": "http://testserver"}) as client:
         email = f"m05-migration-{uuid.uuid4().hex}@example.com"
         registered = client.post(
             "/api/v1/auth/register",

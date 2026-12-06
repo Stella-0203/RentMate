@@ -1,6 +1,7 @@
 """M10 persistence. Callers own the transaction."""
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import delete, select
@@ -88,6 +89,53 @@ def list_property_ids(
             .order_by(ComparisonPlanProperty.added_at.asc(), ComparisonPlanProperty.property_id)
         )
     )
+
+
+def dimensions_for_plans(
+    db: Session, comparison_plan_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[ComparisonDimension]]:
+    """Batch-load dimensions for plan-list rendering; one query for all plans."""
+
+    if not comparison_plan_ids:
+        return {}
+    rows = db.scalars(
+        select(ComparisonDimension)
+        .where(ComparisonDimension.comparison_plan_id.in_(comparison_plan_ids))
+        .order_by(
+            ComparisonDimension.comparison_plan_id.asc(),
+            ComparisonDimension.sort_order.asc(),
+            ComparisonDimension.id.asc(),
+        )
+    ).all()
+    grouped: dict[uuid.UUID, list[ComparisonDimension]] = {}
+    for row in rows:
+        grouped.setdefault(row.comparison_plan_id, []).append(row)
+    return grouped
+
+
+def property_ids_for_plans(
+    db: Session, comparison_plan_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """Batch-load property columns for plan-list rendering; one query for all plans."""
+
+    if not comparison_plan_ids:
+        return {}
+    rows = db.execute(
+        select(
+            ComparisonPlanProperty.comparison_plan_id,
+            ComparisonPlanProperty.property_id,
+        )
+        .where(ComparisonPlanProperty.comparison_plan_id.in_(comparison_plan_ids))
+        .order_by(
+            ComparisonPlanProperty.comparison_plan_id.asc(),
+            ComparisonPlanProperty.added_at.asc(),
+            ComparisonPlanProperty.property_id.asc(),
+        )
+    ).all()
+    grouped: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for comparison_plan_id, property_id in rows:
+        grouped.setdefault(comparison_plan_id, []).append(property_id)
+    return grouped
 
 
 def has_property(

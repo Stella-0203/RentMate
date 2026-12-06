@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from app.core.settings import Settings
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
 from app.modules.identity.schemas import CurrentUser, LoginIn, RegisterIn, UserDTO, user_dto
 from app.modules.identity.service import load_current_user, login_user, logout_user, register_user
 from app.modules.identity.sessions import apply_auth_cookies, clear_auth_cookies
@@ -58,6 +58,7 @@ async def register(
 ) -> UserDTO:
     bind_request_context(module="identity", action="register")
     current, issued = register_user(db, payload, request, _settings(request))
+    commit_or_compensate(db, request)
     apply_auth_cookies(response, issued, secure=_settings(request).cookie_secure)
     bind_request_context(user_id=str(current.id))
     return user_dto(current)
@@ -72,6 +73,7 @@ async def login(
 ) -> UserDTO:
     bind_request_context(module="identity", action="login")
     current, issued = login_user(db, payload, request, _settings(request))
+    commit_or_compensate(db, request)
     apply_auth_cookies(response, issued, secure=_settings(request).cookie_secure)
     bind_request_context(user_id=str(current.id))
     return user_dto(current)
@@ -81,6 +83,7 @@ async def login(
 async def logout(request: Request, db: Session = Depends(get_db)) -> Response:
     bind_request_context(module="identity", action="logout")
     user_id = logout_user(db, request, _settings(request))
+    commit_or_compensate(db, request)
     bind_request_context(user_id=str(user_id))
     response = Response(status_code=204)
     clear_auth_cookies(response, secure=_settings(request).cookie_secure)

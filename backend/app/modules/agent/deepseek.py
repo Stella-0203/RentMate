@@ -6,6 +6,7 @@ MaterialCandidates schema; AgentGateway owns that step.
 """
 
 import json
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -20,6 +21,7 @@ from app.modules.agent.llm import (
     FAILURE_TIMEOUT,
     FAILURE_UNAUTHORIZED,
     ModelCallError,
+    ModelOutput,
 )
 
 _DEFAULT_BASE_URL = "https://api.deepseek.com"
@@ -51,8 +53,67 @@ class DeepSeekCompletion:
         if client is None:
             client = self._build_client()
             self._client = client
-        response = self._create(client, context, repair_error, timeout_seconds)
-        return _json_object(_content_of(response))
+        started = time.perf_counter()
+        try:
+            response = self._create(client, context, repair_error, timeout_seconds)
+        except ModelCallError as exc:
+            # The provider was not reached (client/config) or the transport
+            # failed. Preserve any metadata an inner client already attached;
+            # otherwise usage stays unknown and only the latency is added.
+            raise ModelCallError(
+                exc.code,
+                tokens_in=exc.tokens_in,
+                tokens_out=exc.tokens_out,
+                latency_ms=exc.latency_ms
+                if exc.latency_ms is not None
+                else _elapsed_ms(started),
+                truncated=exc.truncated,
+                empty_content=exc.empty_content,
+                finish_reason=exc.finish_reason,
+            ) from exc
+        latency_ms = _elapsed_ms(started)
+        tokens_in, tokens_out = _usage(response)
+        finish_reason = _finish_reason(response)
+        content = _content_text(response)
+
+        if finish_reason == "length":
+            # The provider stopped because max_tokens was reached. The body is
+            # partial or empty; it must never be treated as a valid result and
+            # must not trigger the JSON repair call.
+            raise ModelCallError(
+                FAILURE_SCHEMA,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                latency_ms=latency_ms,
+                truncated=True,
+                empty_content=not (content and content.strip()),
+                finish_reason=finish_reason,
+            )
+        if content is None or not content.strip():
+            raise ModelCallError(
+                FAILURE_SCHEMA,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                latency_ms=latency_ms,
+                empty_content=True,
+                finish_reason=finish_reason,
+            )
+        try:
+            payload = _json_object(content)
+        except ModelCallError as exc:
+            raise ModelCallError(
+                exc.code,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                latency_ms=latency_ms,
+                finish_reason=finish_reason,
+            ) from exc
+        return ModelOutput(
+            payload,
+            model=self._settings.llm_model,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+        )
 
     def _create(
         self,
@@ -80,6 +141,8 @@ class DeepSeekCompletion:
                 temperature=0,
                 timeout=timeout_seconds,
             )
+        except ModelCallError:
+            raise
         except Exception as exc:
             raise ModelCallError(_classify_error(exc)) from exc
 
@@ -101,15 +164,35 @@ class DeepSeekCompletion:
         return (self._settings.llm_base_url.strip() or _DEFAULT_BASE_URL).rstrip("/")
 
 
-def _content_of(response: Any) -> str:
-    choices = getattr(response, "choices", None)
+def _usage(response: Any) -> tuple[int | None, int | None]:
+    usage = getattr(response, "usage", None)
+    prompt_tokens = getattr(usage, "prompt_tokens", None)
+    completion_tokens = getattr(usage, "completion_tokens", None)
+    return (
+        prompt_tokens if isinstance(prompt_tokens, int) else None,
+        completion_tokens if isinstance(completion_tokens, int) else None,
+    )
+
+
+def _elapsed_ms(started: float) -> int:
+    return max(0, int((time.perf_counter() - started) * 1000))
+
+
+def _finish_reason(response: Any) -> str | None:
+    choices = getattr(response, "choices", None) or []
     if not choices:
-        raise ModelCallError(FAILURE_SCHEMA)
+        return None
+    value = getattr(choices[0], "finish_reason", None)
+    return value if isinstance(value, str) else None
+
+
+def _content_text(response: Any) -> str | None:
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        return None
     message = getattr(choices[0], "message", None)
     content = getattr(message, "content", None)
-    if not isinstance(content, str) or not content.strip():
-        raise ModelCallError(FAILURE_SCHEMA)
-    return content
+    return content if isinstance(content, str) else None
 
 
 def _json_object(content: str) -> dict[str, Any]:

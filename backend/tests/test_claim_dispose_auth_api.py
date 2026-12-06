@@ -36,7 +36,7 @@ def _api(tmp_path: Path) -> Iterator[TestClient]:
             session_idle_ttl_seconds=None,
         )
     )
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Origin": "http://testserver"}) as client:
         client.app = app
         try:
             yield client

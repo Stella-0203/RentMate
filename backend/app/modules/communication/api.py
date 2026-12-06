@@ -10,7 +10,7 @@ import uuid
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
 from app.modules.communication import repo, service
 from app.modules.communication.schemas import (
     CommunicationCreate,
@@ -91,7 +91,9 @@ async def create_communication(
 ) -> CommunicationDTO:
     _require_csrf(request)
     record = service.create_communication(db, user.id, pid, payload)
-    return _dto(db, record)
+    result = _dto(db, record)
+    commit_or_compensate(db, request)
+    return result
 
 
 @router.get("/communications/{cid}", response_model=CommunicationDTO)
@@ -118,4 +120,6 @@ async def append_version(
 ) -> VersionDTO:
     _require_csrf(request)
     version = service.append_version(db, user.id, cid, payload)
-    return version_dto(version)
+    result = version_dto(version)
+    commit_or_compensate(db, request)
+    return result

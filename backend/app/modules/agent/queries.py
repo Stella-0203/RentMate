@@ -17,6 +17,8 @@ from app.modules.agent.models import AgentJob
 
 CONTRACT_TASK_TYPE = "extract_contract_items"
 VERIFICATION_TARGET_TYPE = "verification_task"
+EXTRACT_TASK_TYPE = "extract_material"
+MATERIAL_TARGET_TYPE = "material"
 
 
 @dataclass(frozen=True)
@@ -101,6 +103,45 @@ def contract_jobs_for_task(
         .order_by(AgentJob.created_at.desc(), AgentJob.id.desc())
     )
     return [_view(row) for row in rows]
+
+
+def job_by_enqueue_key(
+    db: Session,
+    user_id: uuid.UUID,
+    enqueue_key: str,
+) -> JobView | None:
+    """Return the user-scoped enqueue-key row for caller-side replay checks."""
+
+    row = db.scalar(
+        select(AgentJob).where(
+            AgentJob.user_id == user_id,
+            AgentJob.enqueue_key == enqueue_key,
+        )
+    )
+    return None if row is None else _view(row)
+
+
+def active_extract_job(
+    db: Session,
+    user_id: uuid.UUID,
+    material_id: uuid.UUID,
+) -> JobView | None:
+    """Return the single active extract job for one material, if any.
+
+    Active means queued or running. The 0017 partial unique index is the
+    database authority; this query is the service-level friendly pre-check.
+    """
+
+    row = db.scalar(
+        select(AgentJob).where(
+            AgentJob.user_id == user_id,
+            AgentJob.task_type == EXTRACT_TASK_TYPE,
+            AgentJob.target_type == MATERIAL_TARGET_TYPE,
+            AgentJob.target_id == material_id,
+            AgentJob.status.in_(("queued", "running")),
+        )
+    )
+    return None if row is None else _view(row)
 
 
 def contract_job_by_enqueue_key(

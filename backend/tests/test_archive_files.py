@@ -359,7 +359,7 @@ async def _chunked_oversize() -> None:
 
 
 async def _post_chunked(application, transport) -> None:
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"Origin": "http://testserver"}) as client:
         email = f"m04-{uuid.uuid4().hex}@example.com"
         registered = await client.post(
             "/api/v1/auth/register",

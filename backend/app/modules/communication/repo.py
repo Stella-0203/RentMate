@@ -67,7 +67,8 @@ def get_owned_record_for_update(
         .join(Property, Property.id == CommunicationRecord.property_id)
         .join(RentalPlan, RentalPlan.id == Property.plan_id)
         .where(CommunicationRecord.id == record_id, RentalPlan.user_id == user_id)
-        .with_for_update()
+        .with_for_update(of=CommunicationRecord)
+        .execution_options(populate_existing=True)
     )
 
 
@@ -110,6 +111,7 @@ def get_record_for_update(
         select(CommunicationRecord)
         .where(CommunicationRecord.id == record_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
 

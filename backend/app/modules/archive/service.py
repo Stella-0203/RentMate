@@ -5,11 +5,13 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.settings import Settings
 from app.modules.agent.jobs import enqueue, load_job_payload
+from app.modules.agent.queries import active_extract_job, job_by_enqueue_key
 from app.modules.archive.files import UploadRejected, check_upload, storage_name
 from app.modules.archive.item_schemas import ItemDTO
 from app.modules.archive.items_service import (
@@ -109,12 +111,20 @@ def upload_text(
     user: CurrentUser,
     property_id: uuid.UUID,
     content_text: str,
+    original_filename: str | None = None,
 ) -> tuple[Material, JobDTO | None]:
     text_value = content_text.strip()
     if not text_value:
         raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "content_text", "issue": "invalid"}])
     if len(text_value) > 20000:
         raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "content_text", "issue": "invalid"}])
+    title = (original_filename or "").strip() or "paste.txt"
+    if len(title) > 200:
+        raise AppError(
+            "VALIDATION_FAILED",
+            "请求参数不正确",
+            details=[{"field": "original_filename", "issue": "invalid"}],
+        )
     found = _owned_property(db, user, property_id)
     encoded = text_value.encode("utf-8")
     material = insert_material(
@@ -122,7 +132,7 @@ def upload_text(
         Material(
             id=uuid.uuid4(),
             plan_id=found[1],
-            title="paste.txt",
+            title=title,
             material_type="text",
             origin="upload",
             content_text=text_value,
@@ -148,6 +158,49 @@ def _owned_material_for_user(
     return material
 
 
+def _lock_owned_material(
+    db: Session, user_id: uuid.UUID, material_id: uuid.UUID
+) -> Material:
+    """Lock the material row before a write that can create/remove its links.
+
+    ``delete_material`` uses the same lock. Keeping this single lock order
+    (material -> item/link) serializes tombstone deletion with extraction
+    persistence and cross-module link creation. The locked row, not a prior
+    identity-map read, decides whether the material is still alive.
+    """
+
+    locked = lock_material_key(db, material_id)
+    if (
+        locked is None
+        or locked["deleted_at"] is not None
+        or plan_owner(db, locked["plan_id"]) != user_id
+    ):
+        raise AppError("OVERREACH", _MISSING)
+    material = db.scalar(
+        select(Material)
+        .where(Material.id == material_id)
+        .execution_options(populate_existing=True)
+    )
+    if material is None:
+        raise AppError("OVERREACH", _MISSING)
+    return material
+
+
+def lock_owned_material_for_write(
+    db: Session,
+    user_id: uuid.UUID,
+    material_id: uuid.UUID,
+) -> Material:
+    """Public M04 write boundary for callers that create links to a material.
+
+    The material row is locked before the caller inserts its link. Callers must
+    hold the transaction and must not commit. This is intentionally a
+    write-specific function; ordinary reads keep using ``get_owned_material``.
+    """
+
+    return _lock_owned_material(db, user_id, material_id)
+
+
 def get_owned_material(db: Session, user: CurrentUser, material_id: uuid.UUID) -> Material:
     return _owned_material_for_user(db, user.id, material_id)
 
@@ -162,6 +215,16 @@ def list_property_materials(
 ) -> tuple[list[Material], int]:
     _owned_property(db, user, property_id)
     return list_materials_for_property(db, property_id, limit=size, offset=(page - 1) * size)
+
+
+def has_active_property_link(
+    db: Session,
+    material_id: uuid.UUID,
+    property_id: uuid.UUID,
+) -> bool:
+    """Single-statement check used by M08 after it has validated ownership."""
+
+    return get_active_link(db, material_id, "property", property_id) is not None
 
 
 def list_plan_materials(
@@ -264,9 +327,7 @@ def link_owned_material(
     Communication targets resolve through the communication record's property
     and the material's plan.
     """
-    material = _owned_material_for_user(db, user_id, material_id)
-    if material.deleted_at is not None:
-        raise AppError("OVERREACH", _MISSING)
+    material = _lock_owned_material(db, user_id, material_id)
     if target_type not in _LINK_TARGETS:
         raise AppError(
             "VALIDATION_FAILED",
@@ -329,13 +390,13 @@ def link_verification_material(
     active link; a concurrent duplicate is reduced to the same active link.
     """
 
-    material = _owned_material_for_user(db, user_id, material_id)
-    if material.deleted_at is not None:
-        raise AppError("OVERREACH", _MISSING)
+    material = _lock_owned_material(db, user_id, material_id)
     found = property_record(db, property_id)
     if found is None or found[2] != user_id:
         raise AppError("OVERREACH", _MISSING)
     if material.plan_id != found[1]:
+        raise AppError("OVERREACH", _MISSING)
+    if get_active_link(db, material.id, "property", property_id) is None:
         raise AppError("OVERREACH", _MISSING)
 
     existing = get_active_link(
@@ -370,9 +431,11 @@ def remove_link(
     target_type: str,
     target_id: uuid.UUID,
 ) -> None:
-    material = get_owned_material(db, user, material_id)
+    material = _lock_owned_material(db, user.id, material_id)
     if target_type not in _LINK_TARGETS:
         raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "target_type", "issue": "invalid"}])
+    if target_type in _UNVERIFIED_TARGETS:
+        raise AppError("OVERREACH", _MISSING)
     removed = unlink_active(db, material.id, target_type, target_id, _now())
     if not removed:
         raise AppError("OVERREACH", _MISSING)
@@ -419,26 +482,67 @@ def reextract(
     key = idempotency_key.strip()
     if not key or len(key) > 200:
         raise AppError("VALIDATION_FAILED", "请求参数不正确", details=[{"field": "Idempotency-Key", "issue": "invalid"}])
-    material = get_owned_material(db, user, material_id)
+    material = _lock_owned_material(db, user.id, material_id)
     if material.material_type == "image":
         raise AppError("STATE_ILLEGAL", IMAGE_STATUS_TEXT)
-    if material.deleted_at is not None or material.parse_status != "parsed":
+    if material.parse_status not in {"parsed", "extraction_failed"}:
         raise AppError("STATE_ILLEGAL", "材料尚未解析成功")
+
     active = [
         link.target_id
         for link in list_active_links(db, material.id)
         if link.target_type == "property"
     ]
     selected = _selected_property(db, user, material, active, property_id)
-    result = enqueue(
-        db,
-        task_type="extract_material",
-        target_type="material",
-        target_id=material.id,
-        user_id=user.id,
-        enqueue_key=key,
-        payload={"material_id": str(material.id), "property_id": str(selected)},
-    )
+
+    replay = job_by_enqueue_key(db, user.id, key)
+    if replay is not None:
+        if (
+            replay.task_type != "extract_material"
+            or replay.target_type != "material"
+            or replay.target_id != material.id
+        ):
+            raise AppError(
+                "VALIDATION_FAILED",
+                "请求参数不正确",
+                details=[{"field": "Idempotency-Key", "issue": "mismatch"}],
+            )
+        previous = load_job_payload(db, replay.id)
+        previous_property = previous.get("property_id")
+        if previous_property is not None and previous_property != str(selected):
+            raise AppError(
+                "VALIDATION_FAILED",
+                "请求参数不正确",
+                details=[{"field": "property_id", "issue": "mismatch"}],
+            )
+        if previous_property is None and len(active) > 1:
+            raise AppError(
+                "VALIDATION_FAILED",
+                "请求参数不正确",
+                details=[{"field": "property_id", "issue": "required"}],
+            )
+        return replay.id, True
+
+    if active_extract_job(db, user.id, material.id) is not None:
+        raise AppError("STATE_ILLEGAL", "材料已有进行中的提取任务")
+    try:
+        with db.begin_nested():
+            result = enqueue(
+                db,
+                task_type="extract_material",
+                target_type="material",
+                target_id=material.id,
+                user_id=user.id,
+                enqueue_key=key,
+                payload={"material_id": str(material.id), "property_id": str(selected)},
+            )
+    except IntegrityError as exc:
+        # The 0017 partial unique index is the concurrency authority for one
+        # active extract job per material. A concurrent request may have won
+        # after our friendly pre-check; map the raw database race to 409.
+        if active_extract_job(db, user.id, material.id) is not None:
+            raise AppError("STATE_ILLEGAL", "材料已有进行中的提取任务") from exc
+        raise
     if result.replayed:
         previous = load_job_payload(db, result.id)
         previous_property = previous.get("property_id")

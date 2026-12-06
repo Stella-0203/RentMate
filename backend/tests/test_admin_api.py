@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.settings import Settings
 from app.main import create_app
 from app.modules.admin import repo, service
+from app.modules.agent.admin_queries import list_admin_jobs
 from app.modules.agent.models import AgentJob
 from app.modules.archive.models import Material
 from app.modules.identity.api import get_current_user
@@ -48,7 +50,7 @@ def _verify_test_database() -> None:
         engine.dispose()
     if name != "rentmate_test":
         pytest.skip(f"M12 tests must run on rentmate_test, got {name}")
-    if version not in {"0013_contract_job_unique", "0014_comparison", "0015_comparison_idempotency"}:
+    if version not in {"0013_contract_job_unique", "0014_comparison", "0015_comparison_idempotency", "0016_role_grants", "0017_extract_job_active"}:
         pytest.skip(f"M12 tests require 0013_contract_job_unique or newer, got {version}")
 
 
@@ -167,7 +169,7 @@ def _api_client(tmp_path: Path, user: CurrentUser | None) -> Iterator[TestClient
             return user
 
         application.dependency_overrides[get_current_user] = fake_current_user
-    with TestClient(application) as client:
+    with TestClient(application, headers={"Origin": "http://testserver"}) as client:
         yield client
 
 
@@ -278,10 +280,14 @@ def _seed(user: CurrentUser) -> dict[str, object]:
                     )
                 )
 
-            add_job("queued", status="queued", attempt=0)
+            # W3-A D-W3-1: queued/running extract jobs on the same material
+            # are intentionally forbidden; use distinct targets for the admin
+            # status-count fixture.
+            add_job("queued", status="queued", attempt=0, target_id=uuid.uuid4())
             add_job(
                 "running",
                 status="running",
+                target_id=uuid.uuid4(),
                 worker_id="m12-worker",
                 lease_expires_at=base + timedelta(minutes=5),
             )
@@ -408,6 +414,42 @@ def test_admin_endpoints_require_login(tmp_path: Path) -> None:
         assert overview.status_code == 401
         assert jobs.status_code == 401
         assert overview.json()["code"] == "AUTH_REQUIRED"
+
+
+def test_admin_job_page_count_and_items_are_independent_reads() -> None:
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        task_type="extract_material",
+        status="queued",
+        target_type="material",
+        target_id=uuid.uuid4(),
+        attempt=0,
+        max_attempts=3,
+        error_code=None,
+        created_at=datetime.now(timezone.utc),
+        started_at=None,
+        finished_at=None,
+    )
+
+    class _Session:
+        def __init__(self) -> None:
+            self.scalar_calls = 0
+            self.scalars_calls = 0
+
+        def scalar(self, _statement):
+            self.scalar_calls += 1
+            return 3
+
+        def scalars(self, _statement):
+            self.scalars_calls += 1
+            return SimpleNamespace(all=lambda: [row])
+
+    session = _Session()
+    page = list_admin_jobs(session, page=1, size=20)
+    assert session.scalar_calls == 1
+    assert session.scalars_calls == 1
+    assert page.total == 3
+    assert len(page.items) == 1
 
 
 def test_admin_overview_counts(tmp_path: Path) -> None:

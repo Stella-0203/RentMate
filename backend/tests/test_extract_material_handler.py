@@ -16,7 +16,16 @@ from app.db.session import create_db_engine, create_session_factory
 from app.modules.agent.extract import mark_terminal_extraction_failure, persist_extracted_candidates
 from app.modules.agent.gateway import AgentGateway, FakeMaterialModel
 from app.modules.agent.jobs import enqueue
-from app.modules.agent.llm import FAILURE_SERVER, AgentContext, ModelCallError
+from app.modules.agent.llm import (
+    FAILURE_CONFIG,
+    FAILURE_FORBIDDEN,
+    FAILURE_SCHEMA,
+    FAILURE_SERVER,
+    FAILURE_UNAUTHORIZED,
+    AgentContext,
+    ModelCallError,
+    ModelOutput,
+)
 from app.modules.archive.item_models import InformationItem
 from app.modules.archive.models import Material, MaterialLink
 from app.modules.identity.models import User
@@ -148,9 +157,11 @@ def test_partial_evidence_drop_saves_the_rest(db: sessionmaker[Session]) -> None
 
 def test_repeat_extract_does_not_duplicate_the_assertion(db: sessionmaker[Session]) -> None:
     material_id, _prop_id, first_job = _world(db)
-    second_job = _enqueue(db, material_id, "again")
     model = _model([{"candidates": [_candidate()]}, {"candidates": [_candidate()]}])
     assert _run(db, model).outcome == "succeeded"  # type: ignore[union-attr]
+    # W3-A: the first job must be terminal before a second active job can be
+    # created for the same material.
+    second_job = _enqueue(db, material_id, "again")
     assert _run(db, model).outcome == "succeeded"  # type: ignore[union-attr]
     rows = _assertions(db, material_id)
     assert len(rows) == 1
@@ -227,6 +238,166 @@ def test_retryable_failure_does_not_mark_the_material(db: sessionmaker[Session])
     assert _assertions(db, material_id) == []
 
 
+def test_handler_writes_job_audit_metadata(db: sessionmaker[Session]) -> None:
+    material_id, _prop_id, job_id = _world(db)
+
+    class _UsageModel:
+        def complete(self, context: AgentContext, *, repair_error, timeout_seconds):
+            return ModelOutput(
+                {"candidates": [_candidate()]},
+                model="provider-model",
+                tokens_in=5,
+                tokens_out=6,
+            )
+
+    status = _run(db, _UsageModel())
+    assert status is not None and status.outcome == "succeeded"
+    model_name, prompt_version, tokens_in, tokens_out, latency_ms = _job_audit(
+        db, job_id
+    )
+    assert (model_name, prompt_version, tokens_in, tokens_out) == (
+        "provider-model",
+        "agent4.2",
+        5,
+        6,
+    )
+    assert latency_ms is not None and latency_ms >= 0
+    assert _assertions(db, material_id)
+
+
+def test_truncated_output_is_terminal_and_records_usage_and_detail(
+    db: sessionmaker[Session],
+) -> None:
+    material_id, _prop_id, job_id = _world(db)
+    model = _model(
+        [
+            ModelCallError(
+                FAILURE_SCHEMA,
+                tokens_in=1245,
+                tokens_out=2048,
+                latency_ms=7000,
+                truncated=True,
+                empty_content=True,
+                finish_reason="length",
+            )
+        ]
+    )
+
+    status = _run(db, model)
+
+    assert status is not None and status.outcome == "failed"
+    job = _job(db, job_id)
+    assert job["status"] == "failed"
+    assert job["error_code"] == FAILURE_SCHEMA
+    assert job["last_error"] == "output_truncated"
+    assert _job_audit(db, job_id) == ("fake", "agent4.2", 1245, 2048, 7000)
+    assert _material(db, material_id)["parse_status"] == "extraction_failed"
+    assert _assertions(db, material_id) == []
+
+
+def test_empty_content_failure_records_detail_and_usage(
+    db: sessionmaker[Session],
+) -> None:
+    _material_id, _prop_id, job_id = _world(db)
+    model = _model(
+        [
+            ModelCallError(
+                FAILURE_SCHEMA,
+                tokens_in=10,
+                tokens_out=0,
+                latency_ms=25,
+                empty_content=True,
+                finish_reason="stop",
+            ),
+            ModelCallError(
+                FAILURE_SCHEMA,
+                tokens_in=12,
+                tokens_out=4,
+                latency_ms=30,
+                empty_content=True,
+                finish_reason="stop",
+            ),
+        ]
+    )
+
+    status = _run(db, model)
+
+    assert status is not None and status.outcome == "failed"
+    job = _job(db, job_id)
+    assert job["status"] == "queued"
+    assert job["error_code"] == FAILURE_SCHEMA
+    assert job["last_error"] == "empty_content"
+    assert _job_audit(db, job_id) == ("fake", "agent4.2", 22, 4, 55)
+
+
+def test_invalid_json_failure_keeps_usage_and_generic_detail(
+    db: sessionmaker[Session],
+) -> None:
+    _material_id, _prop_id, job_id = _world(db)
+    model = _model(
+        [
+            ModelCallError(
+                FAILURE_SCHEMA,
+                tokens_in=7,
+                tokens_out=9,
+                latency_ms=30,
+                finish_reason="stop",
+            ),
+            ModelCallError(
+                FAILURE_SCHEMA,
+                tokens_in=11,
+                tokens_out=13,
+                latency_ms=40,
+                finish_reason="stop",
+            ),
+        ]
+    )
+
+    status = _run(db, model)
+
+    assert status is not None and status.outcome == "failed"
+    job = _job(db, job_id)
+    assert job["status"] == "queued"
+    assert job["error_code"] == FAILURE_SCHEMA
+    assert job["last_error"] == FAILURE_SCHEMA
+    assert _job_audit(db, job_id) == ("fake", "agent4.2", 18, 22, 70)
+
+
+def test_pre_call_config_failure_leaves_audit_unknown(
+    db: sessionmaker[Session],
+) -> None:
+    _material_id, _prop_id, job_id = _world(db)
+    model = _model([ModelCallError(FAILURE_CONFIG)])
+
+    status = _run(db, model)
+
+    assert status is not None and status.outcome == "failed"
+    job = _job(db, job_id)
+    assert job["status"] == "failed"
+    assert job["error_code"] == FAILURE_CONFIG
+    assert job["last_error"] == FAILURE_CONFIG
+    assert _job_audit(db, job_id) == ("fake", "agent4.2", None, None, None)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [FAILURE_CONFIG, FAILURE_UNAUTHORIZED, FAILURE_FORBIDDEN],
+)
+def test_permanent_model_failure_is_terminal_on_the_first_attempt(
+    db: sessionmaker[Session], code: str
+) -> None:
+    material_id, _prop_id, job_id = _world(db)
+    model = _model([ModelCallError(code)])
+    status = _run(db, model)
+    assert status is not None and status.outcome == "failed"
+    row = _job(db, job_id)
+    assert row["status"] == "failed"
+    assert row["attempt"] == 1
+    assert row["error_code"] == code
+    assert _material(db, material_id)["parse_status"] == "extraction_failed"
+    assert len(model.texts) == 1
+
+
 def test_terminal_failure_marks_extraction_failed_with_the_job(db: sessionmaker[Session]) -> None:
     material_id, _prop_id, job_id = _world(db)
     _attempts(db, job_id, 1)
@@ -255,6 +426,54 @@ def test_third_attempt_marks_extraction_failed(db: sessionmaker[Session]) -> Non
     stored = _material(db, material_id)
     assert stored["parse_status"] == "extraction_failed"
     assert stored["parsed_text"] == _TEXT
+
+
+def test_reaper_marks_extraction_failed_with_the_job(db: sessionmaker[Session]) -> None:
+    material_id, _prop_id, job_id = _world(db)
+    with _tx(db) as session:
+        session.execute(
+            text(
+                "UPDATE agent_jobs SET status='running', attempt=1, max_attempts=1, "
+                "worker_id='stale-worker', started_at=now(), "
+                "lease_expires_at=now() - interval '1 minute' WHERE id=:id"
+            ),
+            {"id": job_id},
+        )
+    model = _model([])
+    # run_extract_iteration reaps its own task type and invokes the same
+    # terminal callback used by the normal failure path.
+    assert _run(db, model) is None
+    assert _job(db, job_id)["status"] == "failed"
+    stored = _material(db, material_id)
+    assert stored["parse_status"] == "extraction_failed"
+    assert stored["parsed_text"] == _TEXT
+
+    # Repeated reclaim is idempotent: no row is reaped and no duplicate write.
+    assert _run(db, model) is None
+    assert _job(db, job_id)["status"] == "failed"
+    assert _material(db, material_id)["parse_status"] == "extraction_failed"
+
+
+def test_reaper_callback_failure_rolls_back_the_reap(db: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch) -> None:
+    material_id, _prop_id, job_id = _world(db)
+    with _tx(db) as session:
+        session.execute(
+            text(
+                "UPDATE agent_jobs SET status='running', attempt=1, max_attempts=1, "
+                "worker_id='stale-worker', started_at=now(), "
+                "lease_expires_at=now() - interval '1 minute' WHERE id=:id"
+            ),
+            {"id": job_id},
+        )
+
+    def boom(_db: object, _material_id: object, _job_id: object) -> None:
+        raise AppError("STATE_ILLEGAL", "callback failed")
+
+    monkeypatch.setattr("app.modules.agent.extract.mark_extraction_failed", boom)
+    with pytest.raises(AppError):
+        _run(db, _model([]))
+    assert _job(db, job_id)["status"] == "running"
+    assert _material(db, material_id)["parse_status"] == "parsed"
 
 
 def test_callback_failure_rolls_back_items_and_does_not_mark_early(
@@ -646,13 +865,28 @@ def _tx(factory: sessionmaker[Session]) -> Iterator[Session]:
         session.close()
 
 
+def _job_audit(factory: sessionmaker[Session], job_id: uuid.UUID) -> tuple:
+    session = factory()
+    try:
+        row = session.execute(
+            text(
+                "SELECT model, prompt_version, tokens_in, tokens_out, latency_ms "
+                "FROM agent_jobs WHERE id = :id"
+            ),
+            {"id": job_id},
+        ).one()
+    finally:
+        session.close()
+    return tuple(row)
+
+
 def _job(factory: sessionmaker[Session], job_id: uuid.UUID) -> dict:
     session = factory()
     try:
         row = session.execute(
             text(
                 """
-                SELECT status, error_code, attempt, next_attempt_at
+                SELECT status, error_code, last_error, attempt, next_attempt_at
                 FROM agent_jobs WHERE id = :id
                 """
             ),

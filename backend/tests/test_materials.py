@@ -1,6 +1,7 @@
 """M04 material and link checks against the local PostgreSQL database."""
 
 import io
+import logging
 import os
 import uuid
 import zipfile
@@ -24,7 +25,7 @@ from app.db.session import (
     register_storage_compensation,
 )
 from app.main import create_app
-from app.modules.agent.jobs import register_handler
+from app.modules.agent.jobs import enqueue, register_handler
 from app.modules.archive.files import UploadRejected, check_upload
 from app.modules.archive.models import Material, MaterialLink
 from app.modules.archive.repo import (
@@ -220,7 +221,7 @@ def test_committed_delete_is_cleaned_by_the_worker(db: sessionmaker[Session], tm
         assert jobs[0]["enqueue_key"] == cleanup_enqueue_key(material_id, stored.deleted_at)
         assert list_active_links(session, material_id) == []
     with _only_cleanup_job(db, material_id):
-        register_worker_handlers(settings)
+        register_worker_handlers(settings, db)
         now = datetime.now(timezone.utc)
         run_iteration(db, "worker-m04", now)
     assert not storage.resolve(key).exists()
@@ -253,6 +254,54 @@ def test_cleanup_failure_reaches_needs_manual(db: sessionmaker[Session], tmp_pat
         job = _jobs(session, material_id, "cleanup_material_file")[0]
     assert job["status"] == "needs_manual"
     assert job["attempt"] == 3
+
+
+def test_cleanup_rechecks_tombstone_before_deleting_a_live_file(
+    db: sessionmaker[Session], tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """W3-C D-W3C-05: a stale cleanup job cannot delete a live material file."""
+    user_id, _plan_id, property_id = _seed(db)
+    user = _current(user_id)
+    storage = LocalStorage(tmp_path)
+    settings = _settings(tmp_path)
+    with _tx(db) as session:
+        material, _job = _upload(
+            session,
+            storage,
+            settings,
+            user,
+            property_id,
+            "live.txt",
+            "text/plain",
+            b"still live",
+            lambda _key: None,
+        )
+        material_id = material.id
+        key = material.storage_key
+        assert key is not None
+        enqueue(
+            session,
+            task_type="cleanup_material_file",
+            target_type="material",
+            target_id=material_id,
+            user_id=user_id,
+            enqueue_key="m04-cleanup-live-target",
+            payload={"material_id": str(material_id), "storage_key": key},
+        )
+
+    register_worker_handlers(settings, db)
+    with caplog.at_level(logging.WARNING, logger="rentmate.worker"):
+        run_iteration(db, "worker-m04", datetime.now(timezone.utc))
+
+    assert storage.read_bytes(key) == b"still live"
+    with _tx(db) as session:
+        job = _jobs(session, material_id, "cleanup_material_file")[0]
+    assert job["status"] == "needs_manual"
+    assert job["attempt"] == 1
+    assert any(
+        "cleanup job failed" in record.message and "terminal=True" in record.message
+        for record in caplog.records
+    )
 
 
 def test_commit_failure_removes_the_new_file(tmp_path: Path) -> None:
@@ -298,6 +347,37 @@ def test_check_upload_rejects_bad_files() -> None:
     assert check_upload("a.md", "text/plain", b"# hi", 100)[0] == "text"
     assert check_upload("a.png", "image/png", _PNG, 100)[0] == "image"
     assert check_upload("a.jpg", "image/jpeg", _JPEG, 100)[0] == "image"
+
+
+def test_pasted_text_accepts_display_filename_and_keeps_default(tmp_path: Path) -> None:
+    """E3: optional original_filename is persisted as the display title."""
+    with _api(tmp_path) as client:
+        owner = _register(client)
+        _plan_id, property_id = _seed_app(client.app, owner)
+        headers = _csrf(client, owner)
+        named = client.post(
+            f"/api/v1/properties/{property_id}/materials",
+            json={"content_text": "中介聊天记录", "original_filename": "中介聊天.txt"},
+            headers=headers,
+        )
+        assert named.status_code == 202, named.text
+        assert named.json()["material"]["original_filename"] == "中介聊天.txt"
+
+        default = client.post(
+            f"/api/v1/properties/{property_id}/materials",
+            json={"content_text": "未命名文本"},
+            headers=headers,
+        )
+        assert default.status_code == 202, default.text
+        assert default.json()["material"]["original_filename"] == "paste.txt"
+
+        too_long = client.post(
+            f"/api/v1/properties/{property_id}/materials",
+            json={"content_text": "x", "original_filename": "n" * 201},
+            headers=headers,
+        )
+        assert too_long.status_code == 422
+        assert too_long.json()["code"] == "VALIDATION_FAILED"
 
 
 def test_material_api_and_openapi(tmp_path: Path) -> None:
@@ -511,6 +591,20 @@ def test_material_api_and_openapi(tmp_path: Path) -> None:
         )
         assert removed.status_code == 204
 
+        with _open(client.app) as session:
+            # W3-A: the upload-created extract job is active. Make it terminal
+            # before exercising a manual reextract and its replay.
+            session.execute(
+                text(
+                    "UPDATE agent_jobs SET status='succeeded', finished_at=now(), "
+                    "worker_id=NULL, lease_expires_at=NULL "
+                    "WHERE target_id=:material_id AND task_type='extract_material' "
+                    "AND status='queued'"
+                ),
+                {"material_id": uuid.UUID(material_id)},
+            )
+            session.commit()
+
         again = client.post(
             f"/api/v1/materials/{material_id}/extract",
             headers={**headers, "Idempotency-Key": "again-1"},
@@ -622,6 +716,72 @@ def test_image_upload_saves_without_parsing_or_extracting(tmp_path: Path, monkey
             assert jobs[0]["payload"]["storage_key"]
 
 
+def test_link_create_and_drop_commit_fails_without_false_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _api(tmp_path) as client:
+        owner = _register(client)
+        plan_id, property_id = _seed_app(client.app, owner)
+        extra = _extra_property(client.app, plan_id)
+        headers = _csrf(client, owner)
+        uploaded = client.post(
+            f"/api/v1/properties/{property_id}/materials",
+            json={"content_text": "link commit material"},
+            headers=headers,
+        )
+        assert uploaded.status_code == 202
+        material_id = uuid.UUID(uploaded.json()["material"]["id"])
+        original = Session.commit
+        armed = {"on": False}
+
+        def commit(self: Session) -> None:
+            if armed["on"]:
+                raise RuntimeError("db commit failed")
+            original(self)
+
+        monkeypatch.setattr(Session, "commit", commit)
+        armed["on"] = True
+        failed = client.post(
+            f"/api/v1/materials/{material_id}/links",
+            json={"target_type": "property", "target_id": str(extra)},
+            headers=headers,
+        )
+        assert failed.status_code == 500
+        assert failed.json()["code"] == "INTERNAL_ERROR"
+        armed["on"] = False
+        with _open(client.app) as session:
+            assert session.execute(
+                text(
+                    "SELECT count(*) FROM material_links WHERE material_id=:mid "
+                    "AND target_type='property' AND target_id=:tid AND unlinked_at IS NULL"
+                ),
+                {"mid": material_id, "tid": extra},
+            ).scalar_one() == 0
+
+        linked = client.post(
+            f"/api/v1/materials/{material_id}/links",
+            json={"target_type": "property", "target_id": str(extra)},
+            headers=headers,
+        )
+        assert linked.status_code == 201
+        armed["on"] = True
+        failed_drop = client.delete(
+            f"/api/v1/materials/{material_id}/links/property/{extra}",
+            headers=headers,
+        )
+        assert failed_drop.status_code == 500
+        assert failed_drop.json()["code"] == "INTERNAL_ERROR"
+        armed["on"] = False
+        with _open(client.app) as session:
+            assert session.execute(
+                text(
+                    "SELECT count(*) FROM material_links WHERE material_id=:mid "
+                    "AND target_type='property' AND target_id=:tid AND unlinked_at IS NULL"
+                ),
+                {"mid": material_id, "tid": extra},
+            ).scalar_one() == 1
+
+
 def test_image_commit_failure_removes_the_new_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with _api(tmp_path) as client:
         owner = _register(client)
@@ -637,12 +797,14 @@ def test_image_commit_failure_removes_the_new_file(tmp_path: Path, monkeypatch: 
 
         monkeypatch.setattr(Session, "commit", commit)
         armed["on"] = True
-        with pytest.raises(RuntimeError, match="db commit failed"):
-            client.post(
-                f"/api/v1/properties/{property_id}/materials",
-                files={"file": ("room.png", _PNG, "image/png")},
-                headers=headers,
-            )
+        failed = client.post(
+            f"/api/v1/properties/{property_id}/materials",
+            files={"file": ("room.png", _PNG, "image/png")},
+            headers=headers,
+        )
+        assert failed.status_code == 500
+        assert failed.json()["code"] == "INTERNAL_ERROR"
+        assert "db commit failed" not in failed.text
         armed["on"] = False
         files = [path for path in Path(client.app.state.settings.storage_path).rglob("*") if path.is_file()]
         assert files == []
@@ -663,12 +825,14 @@ def test_api_commit_failure_compensates(tmp_path: Path, monkeypatch: pytest.Monk
 
         monkeypatch.setattr(Session, "commit", commit)
         armed["on"] = True
-        with pytest.raises(RuntimeError, match="db commit failed"):
-            client.post(
-                f"/api/v1/properties/{property_id}/materials",
-                files={"file": ("note.txt", b"compensate", "text/plain")},
-                headers=headers,
-            )
+        failed = client.post(
+            f"/api/v1/properties/{property_id}/materials",
+            files={"file": ("note.txt", b"compensate", "text/plain")},
+            headers=headers,
+        )
+        assert failed.status_code == 500
+        assert failed.json()["code"] == "INTERNAL_ERROR"
+        assert "db commit failed" not in failed.text
         armed["on"] = False
         stored = list(Path(client.app.state.settings.storage_path).rglob("*"))
         files = [path for path in stored if path.is_file()]
@@ -1002,7 +1166,7 @@ def _api(tmp_path: Path, **overrides: object) -> Iterator[TestClient]:
     }
     values.update(overrides)
     application = create_app(Settings(_env_file=None, **values))
-    with TestClient(application) as client:
+    with TestClient(application, headers={"Origin": "http://testserver"}) as client:
         try:
             yield client
         finally:
@@ -1080,6 +1244,19 @@ def test_reextract_multi_property_selection_and_fail_closed(tmp_path: Path) -> N
         )
         assert linked.status_code == 201, linked.text
         with _open(client.app) as session:
+            # W3-A: the upload-created extract job is active and, by D-W3-1,
+            # blocks a second extract job. Complete the initial job so this
+            # test can exercise the manual reextract selection rules.
+            session.execute(
+                text(
+                    "UPDATE agent_jobs SET status='succeeded', finished_at=now(), "
+                    "worker_id=NULL, lease_expires_at=NULL "
+                    "WHERE target_id=:material_id AND task_type='extract_material' "
+                    "AND status='queued'"
+                ),
+                {"material_id": material_id},
+            )
+            session.commit()
             before = len(_jobs(session, material_id, "extract_material"))
 
         no_property = client.post(
@@ -1143,3 +1320,33 @@ def test_reextract_multi_property_selection_and_fail_closed(tmp_path: Path) -> N
             headers={**headers, "Idempotency-Key": "m04-d3-extra"},
         )
         assert mismatch.status_code == 422
+
+        # The same Key must not be replayed onto a different material.
+        second_upload = client.post(
+            f"/api/v1/properties/{property_id}/materials",
+            json={"content_text": "second material for key scope"},
+            headers=headers,
+        )
+        assert second_upload.status_code == 202, second_upload.text
+        second_material = uuid.UUID(second_upload.json()["material"]["id"])
+        with _open(client.app) as session:
+            session.execute(
+                text(
+                    "UPDATE agent_jobs SET status='succeeded', finished_at=now(), "
+                    "worker_id=NULL, lease_expires_at=NULL "
+                    "WHERE target_id=:material_id AND task_type='extract_material' "
+                    "AND status='queued'"
+                ),
+                {"material_id": second_material},
+            )
+            session.commit()
+        cross_material = client.post(
+            f"/api/v1/materials/{second_material}/extract",
+            headers={**headers, "Idempotency-Key": "m04-d3-extra"},
+        )
+        assert cross_material.status_code == 422
+        assert cross_material.json()["details"] == [
+            {"field": "Idempotency-Key", "issue": "mismatch"}
+        ]
+        with _open(client.app) as session:
+            assert len(_jobs(session, second_material, "extract_material")) == 1

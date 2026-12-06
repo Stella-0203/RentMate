@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 import yaml
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
 
 from app.modules.agent.models import AgentJob
 from app.modules.communication.schemas import VersionDTO
@@ -121,6 +122,46 @@ def test_create_list_detail_append(tmp_path: Path):
         assert appended_body == detail2["current_version"]
         # The detail read keeps returning the full Communication record.
         assert {"id", "property_id", "occurred_at", "current_version", "versions", "attachments"} <= set(detail2)
+
+
+def test_create_and_append_commit_failure_rolls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = support.new_user()
+    with support.api_client(tmp_path, user) as client:
+        property_id = _seed(client, user)
+        original = Session.commit
+        armed = {"on": False}
+
+        def commit(self: Session) -> None:
+            if armed["on"]:
+                raise RuntimeError("db commit failed")
+            original(self)
+
+        monkeypatch.setattr(Session, "commit", commit)
+        armed["on"] = True
+        with pytest.raises(RuntimeError, match="db commit failed"):
+            _create_communication(client, property_id)
+        armed["on"] = False
+        listing = client.get(f"/api/v1/properties/{property_id}/communications")
+        assert listing.status_code == 200
+        assert listing.json()["total"] == 0
+
+        created = _create_communication(client, property_id)
+        assert created.status_code == 201, created.text
+        record_id = created.json()["id"]
+        armed["on"] = True
+        with pytest.raises(RuntimeError, match="db commit failed"):
+            client.post(
+                f"/api/v1/communications/{record_id}/versions",
+                json={"content": "新版本"},
+                headers=support.csrf_headers(),
+                cookies=support.csrf_cookies(),
+            )
+        armed["on"] = False
+        detail = client.get(f"/api/v1/communications/{record_id}")
+        assert detail.status_code == 200
+        assert [row["version_no"] for row in detail.json()["versions"]] == [1]
 
 
 def test_csrf_and_validation(tmp_path: Path):

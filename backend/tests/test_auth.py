@@ -43,7 +43,7 @@ def api_client(tmp_path: Path, **overrides: object) -> Iterator[TestClient]:
     }
     values.update(overrides)
     application = create_app(Settings(_env_file=None, **values))
-    with TestClient(application) as client:
+    with TestClient(application, headers={"Origin": "http://testserver"}) as client:
         try:
             yield client
         finally:
@@ -72,6 +72,36 @@ def test_csrf_match_rejects_missing_and_mismatch() -> None:
     assert csrf_matches("token", None) is False
     assert csrf_matches("token", "other") is False
     assert csrf_matches("token", "token") is True
+
+
+def test_register_commit_failure_does_not_return_success_or_leave_a_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    email = _email("CommitFailure")
+    with api_client(tmp_path) as client:
+        original = Session.commit
+        armed = {"on": False}
+
+        def commit(self: Session) -> None:
+            if armed["on"]:
+                raise RuntimeError("db commit failed")
+            original(self)
+
+        monkeypatch.setattr(Session, "commit", commit)
+        armed["on"] = True
+        failed = client.post(
+            "/api/v1/auth/register",
+            json={"email": email, "password": _PASSWORD, "display_name": "Stella"},
+        )
+        assert failed.status_code == 500
+        assert failed.json()["code"] == "INTERNAL_ERROR"
+        assert "db commit failed" not in failed.text
+        armed["on"] = False
+        with client.app.state.session_factory() as session:
+            assert session.execute(
+                text("SELECT count(*) FROM users WHERE lower(email)=lower(:email)"),
+                {"email": email},
+            ).scalar_one() == 0
 
 
 def test_register_success_sets_both_cookies(tmp_path: Path) -> None:

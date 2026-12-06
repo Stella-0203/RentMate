@@ -6,6 +6,7 @@ from app.core.settings import Settings
 from app.modules.agent.deepseek import DeepSeekCompletion
 from app.modules.agent.jobs import get_handler, registered_task_types
 from app.worker_main import (
+    _worker_id,
     build_model_completion,
     describe_worker,
     register_agent_handlers,
@@ -35,6 +36,18 @@ def test_worker_reports_idle_without_inventing_session_ttl() -> None:
     assert "llm_enabled=False" in text
     assert "session_absolute_ttl_seconds=unset" in text
     assert "session_idle_ttl_seconds=unset" in text
+
+
+def test_worker_instance_id_is_unique_even_when_pid_is_reused() -> None:
+    # Containers commonly run every replica as PID 1. The lease identity must
+    # therefore come from the process instance, not the numeric PID.
+    first = _worker_id()
+    second = _worker_id()
+    assert first.startswith("worker-")
+    assert second.startswith("worker-")
+    assert first != second
+    assert len(first) <= 64
+    assert len(second) <= 64
 
 
 def test_worker_database_url_ignores_migrator() -> None:

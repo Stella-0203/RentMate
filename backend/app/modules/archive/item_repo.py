@@ -92,6 +92,60 @@ def list_non_excluded_items(db: Session, property_id: uuid.UUID) -> list[Informa
     )
 
 
+def snapshot_items(db: Session, property_id: uuid.UUID) -> list[tuple[InformationItem, int, int, bool]]:
+    """All items plus assertion/open-difference state in one SQL statement.
+
+    M08 uses this for a create/recheck snapshot. The caller has already
+    validated property ownership; this is a read-only bulk query and does not
+    lock rows. Returning stats with each row avoids mixing item reads with
+    later assertion/difference queries.
+    """
+
+    total = (
+        select(func.count())
+        .select_from(SourceAssertion)
+        .where(SourceAssertion.item_id == InformationItem.id)
+        .scalar_subquery()
+    )
+    available = (
+        select(func.count())
+        .select_from(SourceAssertion)
+        .where(
+            SourceAssertion.item_id == InformationItem.id,
+            SourceAssertion.source_status == "available",
+        )
+        .scalar_subquery()
+    )
+    has_open = (
+        select(DifferenceRecord.id)
+        .where(
+            DifferenceRecord.item_id == InformationItem.id,
+            DifferenceRecord.status == "open",
+        )
+        .exists()
+    )
+    rows = db.execute(
+        select(
+            InformationItem,
+            total.label("assertion_total"),
+            available.label("assertion_available"),
+            has_open.label("has_open_difference"),
+        )
+        .where(InformationItem.property_id == property_id)
+        .order_by(
+            InformationItem.category.asc(),
+            InformationItem.group_id.asc().nulls_last(),
+            InformationItem.item_code.asc().nulls_last(),
+            InformationItem.created_at.asc(),
+            InformationItem.id.asc(),
+        )
+    ).all()
+    return [
+        (item, int(total_count), int(available_count), bool(open_now))
+        for item, total_count, available_count, open_now in rows
+    ]
+
+
 def assertions_for(db: Session, item_id: uuid.UUID) -> list[SourceAssertion]:
     return list(
         db.scalars(

@@ -86,6 +86,18 @@ class ComparisonContext:
 
 
 def _plan_dto(db: Session, row: ComparisonPlan) -> ComparisonPlanDTO:
+    return _plan_dto_with(
+        row,
+        repo.list_dimensions(db, row.id),
+        repo.list_property_ids(db, row.id),
+    )
+
+
+def _plan_dto_with(
+    row: ComparisonPlan,
+    dimensions: list,
+    property_ids: list[uuid.UUID],
+) -> ComparisonPlanDTO:
     return ComparisonPlanDTO(
         id=row.id,
         plan_id=row.plan_id,
@@ -98,9 +110,9 @@ def _plan_dto(db: Session, row: ComparisonPlan) -> ComparisonPlanDTO:
                 source=dimension.source,
                 sort_order=dimension.sort_order,
             )
-            for dimension in repo.list_dimensions(db, row.id)
+            for dimension in dimensions
         ],
-        property_ids=repo.list_property_ids(db, row.id),
+        property_ids=property_ids,
     )
 
 
@@ -139,10 +151,12 @@ def _locked_comparison(
     try:
         row = repo.get_plan_for_update(db, comparison_id)
     except OperationalError as exc:
-        if _sqlstate(exc) == "40001":
-            # REPEATABLE READ cannot lock a row that a writer committed after
-            # this transaction's snapshot was taken while it waited for the
-            # advisory lock. Retrying starts a fresh snapshot.
+        if _sqlstate(exc) in {"40001", "55P03"}:
+            # 40001: REPEATABLE READ cannot lock a row that a writer committed
+            # after this transaction's snapshot was taken while it waited for
+            # the advisory lock. 55P03: the bounded row-lock wait timed out.
+            # Both are the documented 409 STATE_ILLEGAL path; never expose the
+            # database error text or SQLSTATE to the caller.
             raise AppError("STATE_ILLEGAL", _BUSY) from exc
         raise
     if row is None:
@@ -212,7 +226,18 @@ def list_plans(
     db: Session, user: CurrentUser, plan_id: uuid.UUID
 ) -> list[ComparisonPlanDTO]:
     PlanQuery.owned_summary(db, plan_id, user.id)
-    return [_plan_dto(db, row) for row in repo.list_plans(db, plan_id)]
+    rows = repo.list_plans(db, plan_id)
+    plan_ids = [row.id for row in rows]
+    dimensions = repo.dimensions_for_plans(db, plan_ids)
+    property_ids = repo.property_ids_for_plans(db, plan_ids)
+    return [
+        _plan_dto_with(
+            row,
+            dimensions.get(row.id, []),
+            property_ids.get(row.id, []),
+        )
+        for row in rows
+    ]
 
 
 def create_plan(
@@ -546,14 +571,30 @@ def list_results(
 ) -> ResultList:
     plan_row = _owned_comparison(db, user, comparison_id)
     requirements = RequirementQuery.for_plan(db, plan_row.plan_id, user.id)
+    results = repo.list_results(db, comparison_id)
+    snapshot_properties = {
+        result.id: stale.snapshot_property_ids(result.snapshot)
+        for result in results
+    }
+    union: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    for property_ids in snapshot_properties.values():
+        for property_id in property_ids:
+            if property_id not in seen:
+                seen.add(property_id)
+                union.append(property_id)
+    states = comparison_input_state(db, user, union)
+    states_by_property = {state.property_id: state for state in states}
     items = []
-    for result in repo.list_results(db, comparison_id):
+    for result in results:
+        property_ids = snapshot_properties[result.id]
         reasons = stale.stale_reasons(
             db,
             user,
             result,
             plan_row,
             requirements=requirements,
+            item_states=[states_by_property[property_id] for property_id in property_ids],
         )
         items.append(
             ResultSummaryDTO(

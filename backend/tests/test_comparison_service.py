@@ -3,7 +3,7 @@
 import uuid
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from app.modules.comparison import service
 from app.modules.comparison.schemas import (
@@ -301,6 +301,74 @@ def test_add_and_remove_property_rules(tmp_path):
         with pytest.raises(AppError) as gone:
             service.remove_property(db, owner, created.id, uuid.UUID(property_a))
         assert gone.value.code == "OVERREACH"
+
+
+def test_row_lock_timeout_maps_to_409(tmp_path):
+    user = support.new_user()
+    plan_id = _seed_plan(tmp_path, user, name_suffix="row-lock")
+    first = _add_property(tmp_path, user, plan_id, "锁房源甲")
+    second = _add_property(tmp_path, user, plan_id, "锁房源乙")
+    with support.db_session() as setup:
+        created = service.create_plan(
+            setup,
+            user,
+            uuid.UUID(plan_id),
+            ComparisonPlanCreate(
+                name="row-lock",
+                property_ids=[uuid.UUID(first), uuid.UUID(second)],
+            ),
+        )
+        setup.commit()
+        comparison_id = created.id
+
+    with support.db_session() as holder, support.db_session() as writer:
+        holder.execute(
+            text("SELECT id FROM comparison_plans WHERE id=:id FOR UPDATE"),
+            {"id": comparison_id},
+        )
+        with pytest.raises(AppError) as locked:
+            service.replace_dimensions(
+                writer,
+                user,
+                comparison_id,
+                [_dimension("楼层", None)],
+            )
+        assert locked.value.code == "STATE_ILLEGAL"
+        assert locked.value.http_status == 409
+        writer.rollback()
+        holder.rollback()
+
+
+def test_list_plans_batches_dimensions_and_properties(tmp_path):
+    """W3-C D-W3C-03: CMP-01 uses one child query per dataset, not per plan."""
+    user = support.new_user()
+    plan_id = _seed_plan(tmp_path, user)
+    with support.api_client(tmp_path, user) as client:
+        for index in range(3):
+            support.create_comparison(client, plan_id, name=f"批量方案-{index}")
+
+    with support.db_session() as db:
+        statements: list[str] = []
+
+        def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+
+        bind = db.get_bind()
+        event.listen(bind, "before_cursor_execute", record)
+        try:
+            plans = service.list_plans(db, user, uuid.UUID(plan_id))
+        finally:
+            event.remove(bind, "before_cursor_execute", record)
+
+    assert len(plans) == 3
+    assert all(len(plan.dimensions) == 2 for plan in plans)
+    selects = [
+        statement
+        for statement in statements
+        if statement.lstrip().upper().startswith("SELECT")
+    ]
+    # plan ownership, plans, dimensions batch, properties batch.
+    assert len(selects) <= 4
 
 
 def test_build_context_uses_public_queries(tmp_path):

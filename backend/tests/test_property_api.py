@@ -121,6 +121,64 @@ def test_overview_counts(tmp_path: Path):
         assert body["badges"]["recheck"] == 0
 
 
+def test_overview_difference_ignores_excluded_items_and_keeps_assertion_unit(
+    tmp_path: Path,
+):
+    """W3-C D-W3C-01: excluded open differences are hidden; source badge counts rows."""
+    user = support.new_user()
+    plan_id = _plan_id(tmp_path, user)
+    with support.api_client(tmp_path, user) as client:
+        pid = _post_property(client, plan_id, {"name": "m02m03-badge"}).json()["id"]
+    with support.db_session() as db:
+        excluded_id = db.execute(
+            text(
+                """
+                INSERT INTO information_items
+                  (property_id, name, category, nature, confirm_status, status_before_exclusion)
+                VALUES (:pid, 'excluded-with-difference', 'fact', 'assertion', 'excluded', 'confirmed')
+                RETURNING id
+                """
+            ),
+            {"pid": pid},
+        ).scalar_one()
+        pending_id = db.execute(
+            text(
+                """
+                INSERT INTO information_items
+                  (property_id, name, category, nature, confirm_status)
+                VALUES (:pid, 'pending-with-deleted-sources', 'fact', 'assertion', 'pending')
+                RETURNING id
+                """
+            ),
+            {"pid": pid},
+        ).scalar_one()
+        db.execute(
+            text("INSERT INTO difference_records (item_id) VALUES (:item_id)"),
+            {"item_id": excluded_id},
+        )
+        for excerpt in ("source-a", "source-b"):
+            db.execute(
+                text(
+                    """
+                    INSERT INTO source_assertions
+                      (item_id, source_type, excerpt, source_status, asserted_by)
+                    VALUES (:item_id, 'manual', :excerpt, 'deleted', :user_id)
+                    """
+                ),
+                {"item_id": pending_id, "excerpt": excerpt, "user_id": user.id},
+            )
+        db.commit()
+    with support.api_client(tmp_path, user) as client:
+        body = client.get(f"/api/v1/properties/{pid}/overview").json()
+    assert body["sections"] == {
+        "pending": 1, "confirmed": 0, "recheck": 0, "excluded": 1
+    }
+    # The excluded item's open row is dormant in M04 and must not count.
+    assert body["badges"]["difference"] == 0
+    # Deliberately assertion-row unit, not distinct item count.
+    assert body["badges"]["source_unavailable"] == 2
+
+
 def test_cross_user_property_access_is_404(tmp_path: Path):
     """TC3-SEC-04: 404 OVERREACH for someone else's property."""
     owner = support.new_user()

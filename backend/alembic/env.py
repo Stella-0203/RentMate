@@ -21,8 +21,12 @@ target_metadata = Base.metadata
 
 def _database_url() -> str:
     settings = get_settings()
-    url = settings.database_url_migrator or settings.database_url
-    return database_url_or_raise(url)
+    if not settings.database_url_migrator:
+        raise RuntimeError(
+            "DATABASE_URL_MIGRATOR is required for Alembic; "
+            "the application URL is not a migration connection"
+        )
+    return database_url_or_raise(settings.database_url_migrator)
 
 
 def run_migrations_offline() -> None:

@@ -133,6 +133,7 @@ def _create_task(
             user=user,
             property_id=property_id,
             material_id=material_id,
+            expected_supersedes_task_id=supersedes_task_id,
         )
 
     existing = repo.unfinished_task_for_material(db, material_id)
@@ -140,7 +141,7 @@ def _create_task(
         raise AppError("STATE_ILLEGAL", _STATE_ILLEGAL)
 
     now = datetime.now(timezone.utc)
-    archive_rows = _property_items(db, user, property_id)
+    archive_rows = _property_items(db, property_id)
     claims = ClaimQuery.list_available(db, user, property_id)
     items, unlinked_claims = _build_items(task_id, archive_rows, claims, now)
     task = VerificationTask(
@@ -873,7 +874,7 @@ def _validate_material(
             _INVALID,
             details=[{"field": "material_id", "issue": "not_contract"}],
         )
-    if not _material_linked_to_property(db, user, property_row.id, material.id):
+    if not _material_linked_to_property(db, property_row.id, material.id):
         raise AppError(
             "VALIDATION_FAILED",
             _INVALID,
@@ -883,45 +884,17 @@ def _validate_material(
 
 def _material_linked_to_property(
     db: Session,
-    user: CurrentUser,
     property_id: uuid.UUID,
     material_id: uuid.UUID,
 ) -> bool:
-    page = 1
-    size = 200
-    while True:
-        rows, total = archive_service.list_property_materials(
-            db, user, property_id, page=page, size=size
-        )
-        if any(row.id == material_id for row in rows):
-            return True
-        if page * size >= total:
-            return False
-        page += 1
+    return archive_service.has_active_property_link(db, material_id, property_id)
 
 
 def _property_items(
     db: Session,
-    user: CurrentUser,
     property_id: uuid.UUID,
 ) -> list[ItemDTO]:
-    rows: list[ItemDTO] = []
-    page = 1
-    size = 500
-    while True:
-        batch, total = archive_items.list_items(
-            db,
-            user,
-            property_id,
-            confirm_status=None,
-            category=None,
-            page=page,
-            size=size,
-        )
-        rows.extend(batch)
-        if page * size >= total:
-            return rows
-        page += 1
+    return archive_items.property_snapshot_items(db, property_id)
 
 
 def _build_items(
@@ -1036,6 +1009,7 @@ def _replayed_task(
     user: CurrentUser,
     property_id: uuid.UUID,
     material_id: uuid.UUID,
+    expected_supersedes_task_id: uuid.UUID | None,
 ) -> CreatedTask:
     if enqueued.task_type != _TASK_TYPE or enqueued.target_type != _TARGET_TYPE:
         raise AppError(
@@ -1049,6 +1023,7 @@ def _replayed_task(
         or task.property_id != property_id
         or task.contract_material_id != material_id
         or task.created_by != user.id
+        or task.supersedes_task_id != expected_supersedes_task_id
     ):
         raise AppError(
             "VALIDATION_FAILED",

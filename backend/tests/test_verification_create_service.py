@@ -7,12 +7,13 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import import_all_models
 from app.db.session import create_db_engine
 from app.modules.agent.models import AgentJob
+from app.modules.archive import items_service as archive_items
 from app.modules.archive.models import MaterialLink
 from app.modules.extraction.models import ExtractedClaim
 from app.modules.identity.schemas import CurrentUser
@@ -311,6 +312,39 @@ def test_create_task_snapshots_claims_job_and_link(env) -> None:
         )
     )
     assert link is not None
+
+
+def test_snapshot_items_is_single_statement_and_has_no_page_limit(env) -> None:
+    """W3-C D-W3C-02: >500 items are read by one statement, not paged offsets."""
+    session, user, ids = env
+    session.execute(
+        text(
+            "INSERT INTO information_items "
+            "(property_id, name, category, nature, confirm_status) "
+            "VALUES (:pid, :name, 'fact', 'assertion', 'pending')"
+        ),
+        [{"pid": ids["property"], "name": f"m08-bulk-{index}"} for index in range(501)],
+    )
+
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    bind = session.get_bind()
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        rows = archive_items.property_snapshot_items(session, ids["property"])
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+
+    assert len(rows) == 502
+    selects = [
+        statement
+        for statement in statements
+        if statement.lstrip().upper().startswith("SELECT")
+    ]
+    assert len(selects) == 1
 
 
 def test_idempotency_replay_returns_same_task_and_job(env) -> None:

@@ -110,7 +110,10 @@ def get_owned_claim(
 
 def claim_for_update(db: Session, claim_id: uuid.UUID) -> ExtractedClaim | None:
     return db.scalar(
-        select(ExtractedClaim).where(ExtractedClaim.id == claim_id).with_for_update()
+        select(ExtractedClaim)
+        .where(ExtractedClaim.id == claim_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
 

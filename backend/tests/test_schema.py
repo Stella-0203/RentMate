@@ -38,7 +38,7 @@ def test_foreign_key_delete_actions_match_the_design() -> None:
 def test_alembic_reads_the_current_head() -> None:
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["0015_comparison_idempotency"]
+    assert script.get_heads() == ["0017_extract_job_active"]
     revision = script.get_revision("0002_sprint2_core_tables")
     assert revision is not None
     assert revision.down_revision == "0001_sprint0_base"
@@ -78,6 +78,12 @@ def test_alembic_reads_the_current_head() -> None:
     idempotency = script.get_revision("0015_comparison_idempotency")
     assert idempotency is not None
     assert idempotency.down_revision == "0014_comparison"
+    grants = script.get_revision("0016_role_grants")
+    assert grants is not None
+    assert grants.down_revision == "0015_comparison_idempotency"
+    active_extract = script.get_revision("0017_extract_job_active")
+    assert active_extract is not None
+    assert active_extract.down_revision == "0016_role_grants"
 
 
 def test_issue_check_constraint_names_match_the_migration() -> None:

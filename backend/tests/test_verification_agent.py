@@ -170,6 +170,43 @@ def _claimed_job(session: Session, task_id: uuid.UUID, user_id: uuid.UUID) -> Cl
     )
 
 
+def test_unparsed_material_is_not_an_empty_agent_match_and_stays_manual(env) -> None:
+    factory, user, ids = env
+    with factory() as session:
+        task_id = _first_task(session, ids)
+        session.execute(
+            text(
+                "UPDATE materials SET parse_status='parse_failed', parsed_text=NULL, "
+                "content_text='合同原文（解析失败）' WHERE id=:mid"
+            ),
+            {"mid": ids["material"]},
+        )
+        session.commit()
+
+        source = M08ContractSource(factory)
+        assert source.load(user.id, task_id) is None
+
+        items = repo.items_for_task(session, task_id)
+        assert all(item.found is False and item.disposition == "pending" for item in items)
+        task = repo.task_by_id(session, task_id)
+        assert task is not None and task.completed_at is None and task.closed_at is None
+
+        # The manual fallback remains available: an item can be filled and
+        # disposed without pretending the Agent returned an empty match.
+        service.dispose_item(
+            session,
+            user,
+            items[0].id,
+            "manual",
+            "用户手填条款",
+            None,
+        )
+        session.commit()
+        view = service.get_item(session, user, items[0].id)
+        assert view.disposition == "modified"
+        assert view.manual_excerpt == "用户手填条款"
+
+
 def test_source_reads_m08_snapshot_and_m04_text(env) -> None:
     factory, user, ids = env
     with factory() as session:

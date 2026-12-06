@@ -116,6 +116,7 @@ class ImpactOut(BaseModel):
 
 class PasteIn(BaseModel):
     content_text: str = Field(min_length=1, max_length=20000)
+    original_filename: str | None = Field(default=None, max_length=200)
 
 
 def material_dto(material: Material, job: JobDTO | None) -> MaterialDTO:

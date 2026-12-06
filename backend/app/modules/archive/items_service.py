@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.archive.item_models import InformationHistory, InformationItem, SourceAssertion
+from app.modules.archive.models import Material
 from app.modules.agent.models import AgentJob
 from app.modules.agent.schemas import MaterialCandidate
 from app.modules.archive.item_repo import (
@@ -38,6 +39,7 @@ from app.modules.archive.item_repo import (
     property_plan,
 )
 from app.modules.archive.item_repo import list_items as list_item_rows
+from app.modules.archive.item_repo import snapshot_items as snapshot_item_rows
 from app.modules.archive.item_schemas import (
     ArchiveClaimInput,
     ArchiveClaimResult,
@@ -55,7 +57,7 @@ from app.modules.archive.item_schemas import (
     RecheckSource,
     ValueSnapshot,
 )
-from app.modules.archive.repo import get_material, list_active_links, plan_owner, property_record
+from app.modules.archive.repo import get_material, list_active_links, lock_material_key, plan_owner, property_record
 from app.modules.identity.schemas import CurrentUser
 from app.shared.errors import AppError
 
@@ -449,6 +451,20 @@ def list_items(
     return _many(db, rows), total
 
 
+def property_snapshot_items(db: Session, property_id: uuid.UUID) -> list[ItemDTO]:
+    """All items for a verification snapshot in one consistent SQL statement.
+
+    The caller has already validated property ownership. This is the M04
+    read-only boundary used by M08 create/recheck; it deliberately has no
+    pagination so a concurrent insert cannot shift an offset page.
+    """
+
+    return [
+        _dto(db, item, (total, available), has_open)
+        for item, total, available, has_open in snapshot_item_rows(db, property_id)
+    ]
+
+
 def material_candidate_items(db: Session, material_id: uuid.UUID) -> list[ItemDTO]:
     """MAT-08 rows: every information item this material produced, whatever its confirm status.
 
@@ -513,14 +529,21 @@ def comparison_input_state(
     a property with no non-excluded item reports count=0 and max=None.
     """
 
-    ordered: list[uuid.UUID] = []
-    for property_id in property_ids:
-        if property_id in ordered:
-            continue
-        _owned_property(db, user, property_id)
-        ordered.append(property_id)
+    ordered = list(dict.fromkeys(property_ids))
     if not ordered:
         return []
+    from app.modules.planning.models import RentalPlan
+    from app.modules.property.models import Property
+
+    owned = set(
+        db.scalars(
+            select(Property.id)
+            .join(RentalPlan, RentalPlan.id == Property.plan_id)
+            .where(Property.id.in_(ordered), RentalPlan.user_id == user.id)
+        )
+    )
+    if owned != set(ordered):
+        raise AppError("OVERREACH", _MISSING)
 
     rows = db.execute(
         select(
@@ -655,21 +678,32 @@ def persist_material_candidates(
             skipped += 1
             continue
         created += 1
+    _mark_successful_extract_if_latest(db, material, job_id)
     return MaterialPersistResult(created, skipped)
 
 
 def mark_extraction_failed(db: Session, material_id: uuid.UUID, job_id: uuid.UUID) -> None:
     """Mark one parsed material as extraction_failed. The caller owns the transaction.
 
-    Parsed text and the stored file stay in place. A material that is already
-    extraction_failed is left unchanged.
+    The material row is locked before the decision so this write serializes with
+    tombstone deletion and a concurrent success callback. A deleted material is
+    an idempotent no-op; a newer successful extract job is never overwritten by
+    an older terminal failure.
     """
 
-    material = get_material(db, material_id)
+    locked = lock_material_key(db, material_id)
+    if locked is None:
+        raise AppError("OVERREACH", _MISSING)
+    if locked["deleted_at"] is not None:
+        return
+    material = db.scalar(
+        select(Material)
+        .where(Material.id == material_id)
+        .execution_options(populate_existing=True)
+    )
     job = db.get(AgentJob, job_id)
     if (
         material is None
-        or material.deleted_at is not None
         or job is None
         or job.task_type != "extract_material"
         or job.target_type != "material"
@@ -677,6 +711,9 @@ def mark_extraction_failed(db: Session, material_id: uuid.UUID, job_id: uuid.UUI
         or plan_owner(db, material.plan_id) != job.user_id
     ):
         raise AppError("OVERREACH", _MISSING)
+    latest_success = _latest_successful_extract_job(db, material.id)
+    if latest_success is not None and _job_key(latest_success) > _job_key(job):
+        return
     if material.parse_status == "extraction_failed":
         return
     if material.parse_status != "parsed":
@@ -684,6 +721,60 @@ def mark_extraction_failed(db: Session, material_id: uuid.UUID, job_id: uuid.UUI
     material.parse_status = "extraction_failed"
     material.updated_at = _now()
     db.flush()
+
+
+def _mark_successful_extract_if_latest(
+    db: Session,
+    material: Material,
+    job_id: uuid.UUID,
+) -> None:
+    """Restore parsed status only for the latest successful extract job.
+
+    A successful extract keeps the material in ``parsed``; this matters after a
+    previous failed attempt (or a tombstone race) left it extraction_failed. An
+    older success callback must not overwrite a newer job's material state.
+    """
+
+    latest = _latest_extract_job(db, material.id)
+    if latest is None or latest.id != job_id:
+        return
+    if material.deleted_at is not None:
+        return
+    if material.parse_status == "extraction_failed":
+        material.parse_status = "parsed"
+        material.updated_at = _now()
+        db.flush()
+
+
+def _latest_extract_job(db: Session, material_id: uuid.UUID) -> AgentJob | None:
+    return db.scalar(
+        select(AgentJob)
+        .where(
+            AgentJob.task_type == "extract_material",
+            AgentJob.target_type == "material",
+            AgentJob.target_id == material_id,
+        )
+        .order_by(AgentJob.created_at.desc(), AgentJob.id.desc())
+        .limit(1)
+    )
+
+
+def _latest_successful_extract_job(db: Session, material_id: uuid.UUID) -> AgentJob | None:
+    return db.scalar(
+        select(AgentJob)
+        .where(
+            AgentJob.task_type == "extract_material",
+            AgentJob.target_type == "material",
+            AgentJob.target_id == material_id,
+            AgentJob.status == "succeeded",
+        )
+        .order_by(AgentJob.created_at.desc(), AgentJob.id.desc())
+        .limit(1)
+    )
+
+
+def _job_key(job: AgentJob) -> tuple[object, object]:
+    return (job.created_at, job.id)
 
 
 class MaterialDeletionImpact(NamedTuple):
@@ -1141,11 +1232,18 @@ def _owned_extract_material(
     material_id: uuid.UUID,
     property_id: uuid.UUID,
 ):
-    material = get_material(db, material_id)
-    if material is None or material.deleted_at is not None or plan_owner(db, material.plan_id) != user.id:
+    locked = lock_material_key(db, material_id)
+    if locked is None or locked["deleted_at"] is not None or plan_owner(db, locked["plan_id"]) != user.id:
+        raise AppError("OVERREACH", _MISSING)
+    material = db.scalar(
+        select(Material)
+        .where(Material.id == material_id)
+        .execution_options(populate_existing=True)
+    )
+    if material is None:
         raise AppError("OVERREACH", _MISSING)
     _owned_property(db, user, property_id)
-    if property_plan(db, property_id) != material.plan_id:
+    if property_plan(db, property_id) != locked["plan_id"]:
         raise AppError("OVERREACH", _MISSING)
     linked = any(
         link.target_type == "property" and link.target_id == property_id

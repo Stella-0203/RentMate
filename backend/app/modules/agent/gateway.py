@@ -5,7 +5,9 @@ claim jobs, write candidates, or read stored materials. Excerpt checks live in
 ``evidence`` and are not applied here.
 """
 
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -22,7 +24,9 @@ from app.modules.agent.llm import (
     AgentResult,
     ModelCallError,
     ModelCompletion,
+    ModelOutput,
 )
+from app.modules.agent.prompting import PROMPT_VERSION
 from app.modules.agent.schemas import Claims, ContractItems, MaterialCandidates
 
 _OUTPUT_MODELS: dict[str, type[BaseModel]] = {
@@ -37,6 +41,16 @@ _JSON_REPAIR_NOTE = (
 )
 
 
+@dataclass(frozen=True)
+class _Audit:
+    """One provider call's metadata, aggregated across a repair call."""
+
+    model: str | None
+    tokens_in: int | None
+    tokens_out: int | None
+    latency_ms: int
+
+
 class AgentGateway:
     """Check configuration, call the injected model once, and allow one schema repair."""
 
@@ -44,20 +58,34 @@ class AgentGateway:
         self._settings = settings
         self._model = model
 
-    def execute(self, context: AgentContext) -> AgentResult:
+    def execute(
+        self,
+        context: AgentContext,
+        *,
+        renew: Callable[[], bool] | None = None,
+    ) -> AgentResult:
         blocked = self._blocked(context)
         if blocked is not None:
             return blocked
         model = _OUTPUT_MODELS[context.task_type]
-        raw = self._complete(context, None)
+        audits: list[_Audit] = []
+        raw = self._complete(context, None, renew, audits)
         if isinstance(raw, AgentResult):
-            if raw.failure != FAILURE_SCHEMA:
+            # A truncated provider response is a schema failure for the public
+            # API, but it is non-retryable: the repair call would repeat the
+            # same output-cap failure. Only a retryable schema failure may be
+            # repaired once.
+            if raw.failure != FAILURE_SCHEMA or not raw.retryable:
                 return raw
-            raw = self._complete(context, _JSON_REPAIR_NOTE)
+            raw = self._complete(context, _JSON_REPAIR_NOTE, renew, audits)
             if isinstance(raw, AgentResult):
                 return raw
-            return self._validate(context, model, raw, repaired=True)
-        return self._validate(context, model, raw, repaired=False)
+            return self._validate(
+                context, model, raw, repaired=True, renew=renew, audits=audits
+            )
+        return self._validate(
+            context, model, raw, repaired=False, renew=renew, audits=audits
+        )
 
     def _validate(
         self,
@@ -66,20 +94,22 @@ class AgentGateway:
         raw: Mapping[str, Any],
         *,
         repaired: bool,
+        renew: Callable[[], bool] | None,
+        audits: list[_Audit],
     ) -> AgentResult:
         try:
             parsed = model.model_validate(raw)
         except ValidationError as exc:
             if repaired:
-                return _schema_failure()
-            raw = self._complete(context, _schema_note(exc))
+                return _schema_failure(audits)
+            raw = self._complete(context, _schema_note(exc), renew, audits)
             if isinstance(raw, AgentResult):
                 return raw
             try:
                 parsed = model.model_validate(raw)
             except ValidationError:
-                return _schema_failure()
-        return _accepted(parsed)
+                return _schema_failure(audits)
+        return _accepted(parsed, audits)
 
     def _blocked(self, context: AgentContext) -> AgentResult | None:
         if context.task_type not in _OUTPUT_MODELS:
@@ -89,37 +119,92 @@ class AgentGateway:
                 failure=FAILURE_UNSUPPORTED,
                 candidates=(),
                 output=None,
+                model=self._settings.llm_model,
+                prompt_version=PROMPT_VERSION,
             )
         if not self._settings.llm_enabled:
-            return _config_failure()
+            return _config_failure(self._settings.llm_model)
         if not self._settings.llm_api_key.strip() or not self._settings.llm_model.strip():
-            return _config_failure()
+            return _config_failure(self._settings.llm_model)
         return None
 
-    def _complete(self, context: AgentContext, repair_error: str | None) -> Mapping[str, Any] | AgentResult:
+    def _complete(
+        self,
+        context: AgentContext,
+        repair_error: str | None,
+        renew: Callable[[], bool] | None,
+        audits: list[_Audit],
+    ) -> Mapping[str, Any] | AgentResult:
+        if not _renew_ok(renew):
+            return _lease_failure(audits, self._settings.llm_model)
+        started = time.perf_counter()
         try:
-            return self._model.complete(
+            raw = self._model.complete(
                 context,
                 repair_error=repair_error,
                 timeout_seconds=CALL_TIMEOUT_SECONDS,
             )
         except ModelCallError as exc:
+            latency = (
+                exc.latency_ms
+                if exc.latency_ms is not None
+                else _elapsed_ms(started)
+            )
             code = exc.code if exc.code in RETRYABLE else FAILURE_SERVER
+            retryable = RETRYABLE[code]
+            if exc.truncated:
+                retryable = False
+            # Keep the provider usage/latency of a failed call. A failure
+            # before the provider answered has none of them and must stay
+            # unknown instead of being reported as zero.
+            if (
+                exc.latency_ms is not None
+                or exc.tokens_in is not None
+                or exc.tokens_out is not None
+            ):
+                audits.append(
+                    _Audit(
+                        model=self._settings.llm_model,
+                        tokens_in=exc.tokens_in,
+                        tokens_out=exc.tokens_out,
+                        latency_ms=latency,
+                    )
+                )
             return AgentResult(
                 ok=False,
-                retryable=RETRYABLE[code],
+                retryable=retryable,
                 failure=code,
                 candidates=(),
                 output=None,
+                truncated=exc.truncated,
+                empty_content=exc.empty_content,
+                finish_reason=exc.finish_reason,
+                **_metadata(audits, self._settings.llm_model),
             )
         except Exception:
+            latency = _elapsed_ms(started)
             return AgentResult(
                 ok=False,
                 retryable=RETRYABLE[FAILURE_SERVER],
                 failure=FAILURE_SERVER,
                 candidates=(),
                 output=None,
+                model=self._settings.llm_model,
+                prompt_version=PROMPT_VERSION,
+                latency_ms=latency,
             )
+        latency = _elapsed_ms(started)
+        audits.append(
+            _Audit(
+                model=getattr(raw, "model", None) or self._settings.llm_model,
+                tokens_in=getattr(raw, "tokens_in", None),
+                tokens_out=getattr(raw, "tokens_out", None),
+                latency_ms=latency,
+            )
+        )
+        if not _renew_ok(renew):
+            return _lease_failure(audits, self._settings.llm_model)
+        return raw
 
 
 class FakeMaterialModel:
@@ -148,7 +233,41 @@ class FakeMaterialModel:
         return step
 
 
-def _accepted(parsed: BaseModel) -> AgentResult:
+def _renew_ok(renew: Callable[[], bool] | None) -> bool:
+    if renew is None:
+        return True
+    try:
+        return bool(renew())
+    except Exception:
+        return False
+
+
+def _elapsed_ms(started: float) -> int:
+    return max(0, int((time.perf_counter() - started) * 1000))
+
+
+def _metadata(audits: Sequence[_Audit], model: str | None) -> dict[str, Any]:
+    if not audits:
+        return {
+            "model": model,
+            "prompt_version": PROMPT_VERSION,
+            "tokens_in": None,
+            "tokens_out": None,
+            "latency_ms": None,
+        }
+    tokens_in = [item.tokens_in for item in audits if item.tokens_in is not None]
+    tokens_out = [item.tokens_out for item in audits if item.tokens_out is not None]
+    return {
+        "model": audits[-1].model or model,
+        "prompt_version": PROMPT_VERSION,
+        "tokens_in": sum(tokens_in) if tokens_in else None,
+        "tokens_out": sum(tokens_out) if tokens_out else None,
+        "latency_ms": sum(item.latency_ms for item in audits),
+    }
+
+
+def _accepted(parsed: BaseModel, audits: Sequence[_Audit]) -> AgentResult:
+    metadata = _metadata(audits, None)
     if isinstance(parsed, MaterialCandidates):
         return AgentResult(
             ok=True,
@@ -156,6 +275,7 @@ def _accepted(parsed: BaseModel) -> AgentResult:
             failure=None,
             candidates=tuple(parsed.candidates),
             output=parsed,
+            **metadata,
         )
     if isinstance(parsed, (Claims, ContractItems)):
         return AgentResult(
@@ -164,27 +284,42 @@ def _accepted(parsed: BaseModel) -> AgentResult:
             failure=None,
             candidates=(),
             output=parsed,
+            **metadata,
         )
-    return _schema_failure()
+    return _schema_failure(audits)
 
 
-def _schema_failure() -> AgentResult:
+def _schema_failure(audits: Sequence[_Audit] = ()) -> AgentResult:
     return AgentResult(
         ok=False,
         retryable=RETRYABLE[FAILURE_SCHEMA],
         failure=FAILURE_SCHEMA,
         candidates=(),
         output=None,
+        **_metadata(audits, None),
     )
 
 
-def _config_failure() -> AgentResult:
+def _config_failure(model: str | None = None) -> AgentResult:
     return AgentResult(
         ok=False,
         retryable=RETRYABLE[FAILURE_CONFIG],
         failure=FAILURE_CONFIG,
         candidates=(),
         output=None,
+        model=model,
+        prompt_version=PROMPT_VERSION,
+    )
+
+
+def _lease_failure(audits: Sequence[_Audit], model: str | None) -> AgentResult:
+    return AgentResult(
+        ok=False,
+        retryable=True,
+        failure=FAILURE_SERVER,
+        candidates=(),
+        output=None,
+        **_metadata(audits, model),
     )
 
 

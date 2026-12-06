@@ -85,6 +85,10 @@ def list_admin_jobs(
     HTTP callers must validate parameters first (FastAPI Literal/Query does
     this and returns 422). This function raises ``ValueError`` only when a
     programming caller bypasses that validation.
+
+    The COUNT and page queries are intentionally independent reads. Under
+    concurrent Job writes, ``total`` may not equal ``len(items)``; this is the
+    accepted monitoring semantics (no extra isolation/locking).
     """
 
     _validate_filters(status, task_type, page, size)

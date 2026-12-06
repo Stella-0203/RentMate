@@ -24,6 +24,7 @@ from app.modules.agent.jobs import (
     register_handler,
     renew_lease,
 )
+from app.modules.agent.llm import FAILURE_CONFIG
 from app.modules.agent.schemas import Claims, MaterialCandidates
 from app.modules.identity.models import User
 from app.worker_main import run_agent_iteration, run_iteration
@@ -146,6 +147,74 @@ def test_cancel_does_not_consume_another_attempt(db: tuple[sessionmaker[Session]
         assert claim(session, "worker-b", ("extract_material",), _T0) is not None
     assert _read(factory, job_id)["status"] == "cancelled"
     assert _read(factory, queued)["status"] == "running"
+
+
+def test_commit_callback_writes_model_audit_fields(
+    db: tuple[sessionmaker[Session], str],
+) -> None:
+    factory, schema = db
+    claimed = _claimed(factory, "audit-success")
+
+    def handler(job: object, payload: object, source_text: str, renew: object) -> HandlerResult:
+        return HandlerResult(
+            action="success",
+            output=_material(),
+            model="provider-model",
+            prompt_version="agent4.2",
+            tokens_in=12,
+            tokens_out=34,
+            latency_ms=56,
+        )
+
+    status = execute_claimed(
+        factory,
+        claimed,
+        {},
+        handler,
+        _writer(schema, "audit"),
+        source_text=_SOURCE,
+        clock=lambda: _T0,
+    )
+    assert status.outcome == "succeeded"
+    row = _read_audit(factory, claimed.id)
+    assert row == ("provider-model", "agent4.2", 12, 34, 56)
+
+
+def test_nonretryable_failure_is_terminal_and_records_audit(
+    db: tuple[sessionmaker[Session], str],
+) -> None:
+    factory, schema = db
+    claimed = _claimed(factory, "audit-config")
+
+    def handler(job: object, payload: object, source_text: str, renew: object) -> HandlerResult:
+        return HandlerResult(
+            action="failure",
+            error_code=FAILURE_CONFIG,
+            last_error=FAILURE_CONFIG,
+            retryable=False,
+            model="provider-model",
+            prompt_version="agent4.2",
+            tokens_in=None,
+            tokens_out=None,
+            latency_ms=9,
+        )
+
+    status = execute_claimed(
+        factory,
+        claimed,
+        {},
+        handler,
+        _writer(schema, "should-not-write"),
+        source_text=_SOURCE,
+        clock=lambda: _T0,
+    )
+    assert status.outcome == "failed"
+    assert _notes(factory, schema, claimed.id) == []
+    row = _read(factory, claimed.id)
+    assert row["status"] == "failed"
+    assert row["attempt"] == 1
+    assert row["error_code"] == FAILURE_CONFIG
+    assert _read_audit(factory, claimed.id) == ("provider-model", "agent4.2", None, None, 9)
 
 
 def test_callback_and_complete_commit_together(db: tuple[sessionmaker[Session], str]) -> None:
@@ -297,7 +366,7 @@ def test_renewal_success_extends_the_lease_before_commit(db: tuple[sessionmaker[
     seen: dict[str, object] = {}
 
     def handler(job: object, payload: object, source_text: str, renew: object) -> HandlerResult:
-        assert renew(due) is True
+        assert renew() is True
         seen["lease"] = _read(factory, claimed.id)["lease_expires_at"]
         return _success(job, payload, source_text, renew)
 
@@ -321,7 +390,7 @@ def test_renewal_failure_skips_the_callback(db: tuple[sessionmaker[Session], str
     claimed = _claimed(factory, "renew-lost")
 
     def handler(job: object, payload: object, source_text: str, renew: object) -> HandlerResult:
-        assert renew(_at(claimed.lease_expires_at)) is False
+        assert renew() is False
         return _success(job, payload, source_text, renew)
 
     status = execute_claimed(
@@ -331,7 +400,7 @@ def test_renewal_failure_skips_the_callback(db: tuple[sessionmaker[Session], str
         handler,
         _writer(schema, "should-not"),
         source_text=_SOURCE,
-        clock=lambda: _T0,
+        clock=lambda: _at(claimed.lease_expires_at),
     )
     assert status.outcome == "rejected"
     assert _notes(factory, schema, claimed.id) == []
@@ -675,6 +744,22 @@ def _guard(factory: sessionmaker[Session]) -> None:
     finally:
         session.close()
     assert foreign == 0
+
+
+def _read_audit(factory: sessionmaker[Session], job_id: uuid.UUID) -> tuple:
+    session = factory()
+    try:
+        return tuple(
+            session.execute(
+                text(
+                    "SELECT model, prompt_version, tokens_in, tokens_out, latency_ms "
+                    "FROM agent_jobs WHERE id = :id"
+                ),
+                {"id": job_id},
+            ).one()
+        )
+    finally:
+        session.close()
 
 
 def _read(factory: sessionmaker[Session], job_id: uuid.UUID) -> dict[str, object]:

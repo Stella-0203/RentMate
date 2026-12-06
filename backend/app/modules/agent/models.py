@@ -52,6 +52,16 @@ class AgentJob(Base):
             postgresql_where=text("task_type = 'extract_contract_items'"),
         ),
         Index(
+            "ux_agent_jobs_extract_target_active",
+            "target_type",
+            "target_id",
+            unique=True,
+            postgresql_where=text(
+                "task_type = 'extract_material' "
+                "AND status IN ('queued','running')"
+            ),
+        ),
+        Index(
             "ix_agent_jobs_queued",
             "status",
             "next_attempt_at",

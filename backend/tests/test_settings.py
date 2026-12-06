@@ -46,3 +46,34 @@ def test_rejects_non_positive_session_ttl() -> None:
 def test_database_url_must_be_postgresql() -> None:
     with pytest.raises(ValueError):
         database_url_or_raise("sqlite:///tmp.db")
+
+
+def test_allowed_origins_are_normalized_and_deduplicated(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        database_url="postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate",
+        storage_dir=str(tmp_path / "uploads"),
+        allowed_origins=" HTTP://Example.TEST:80/ , https://example.test:443, http://example.test ",
+    )
+    assert settings.allowed_origin_list == ("http://example.test", "https://example.test")
+
+
+def test_empty_allowed_origins_parse_to_empty_tuple(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        database_url="postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate",
+        storage_dir=str(tmp_path / "uploads"),
+        allowed_origins="",
+    )
+    assert settings.allowed_origin_list == ()
+
+
+def test_invalid_allowed_origin_is_rejected(tmp_path: Path) -> None:
+    for value in ("*", "http://example.test/path", "ftp://example.test", "null"):
+        with pytest.raises(ValidationError):
+            Settings(
+                _env_file=None,
+                database_url="postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/rentmate",
+                storage_dir=str(tmp_path / "uploads"),
+                allowed_origins=value,
+            )
