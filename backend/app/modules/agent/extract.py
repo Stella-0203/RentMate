@@ -14,7 +14,11 @@ from app.modules.agent.prompting import compose_context_text
 from app.modules.agent.schemas import MaterialCandidates
 from app.modules.archive.context import build_context
 from app.modules.archive.item_schemas import EffectiveValueView, ExtractContext
-from app.modules.archive.items_service import mark_extraction_failed, persist_material_candidates
+from app.modules.archive.items_service import (
+    MaterialPersistResult,
+    mark_extraction_failed,
+    persist_material_candidates,
+)
 from app.modules.identity.models import User
 from app.modules.identity.schemas import CurrentUser
 from app.shared.errors import AppError
@@ -29,6 +33,11 @@ def _audit(result: object) -> dict[str, object]:
         "tokens_in": getattr(result, "tokens_in", None),
         "tokens_out": getattr(result, "tokens_out", None),
         "latency_ms": getattr(result, "latency_ms", None),
+        "finish_reason": getattr(result, "finish_reason", None),
+        "truncated": getattr(result, "truncated", False),
+        "empty_content": getattr(result, "empty_content", False),
+        "raw_candidate_count": getattr(result, "raw_candidate_count", None),
+        "schema_candidate_count": getattr(result, "schema_candidate_count", None),
     }
 
 
@@ -162,7 +171,9 @@ def _bool_text(value: bool | None) -> str:
     return "" if value is None else ("true" if value else "false")
 
 
-def persist_extracted_candidates(db: Session, job: ClaimedJob, output: object) -> None:
+def persist_extracted_candidates(
+    db: Session, job: ClaimedJob, output: object
+) -> MaterialPersistResult:
     """Write the filtered candidates. The caller owns the transaction."""
 
     if not isinstance(output, MaterialCandidates):
@@ -177,7 +188,7 @@ def persist_extracted_candidates(db: Session, job: ClaimedJob, output: object) -
     context = build_context(db, user, job.target_id, property_id=property_id)
     if not context.text_present or len(context.property_ids) != 1:
         raise AppError("OVERREACH", "资源不存在")
-    persist_material_candidates(
+    return persist_material_candidates(
         db,
         user,
         job.id,

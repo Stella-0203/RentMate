@@ -5,6 +5,7 @@ share one transaction. Renewal uses its own short transaction. This module
 does not write information items, assertions, or extracted claims.
 """
 
+import json
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -25,16 +26,20 @@ from app.modules.agent.jobs import (
     renew_lease,
     renewal_due,
 )
-from app.modules.agent.llm import ValidatedOutput
+from app.modules.agent.llm import FAILURE_SCHEMA, ValidatedOutput
 
 logger = logging.getLogger("rentmate.agent.execution")
 _HANDLER_ERROR = "handler_error"
 
 
 class ResultCallback(Protocol):
-    """Persist one already filtered result. The caller owns the transaction."""
+    """Persist one already filtered result. The caller owns the transaction.
 
-    def __call__(self, db: Session, job: ClaimedJob, output: ValidatedOutput) -> None: ...
+    A returned object may expose a ``created`` count or be an int; the
+    execution audit records that number without changing persistence semantics.
+    """
+
+    def __call__(self, db: Session, job: ClaimedJob, output: ValidatedOutput) -> object | None: ...
 
 
 class TerminalFailureCallback(Protocol):
@@ -80,6 +85,11 @@ class HandlerResult:
     tokens_in: int | None = None
     tokens_out: int | None = None
     latency_ms: int | None = None
+    finish_reason: str | None = None
+    truncated: bool = False
+    empty_content: bool = False
+    raw_candidate_count: int | None = None
+    schema_candidate_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -88,6 +98,7 @@ class ExecutionStatus:
 
     outcome: Literal["succeeded", "failed", "cancelled", "rejected"]
     dropped: int = 0
+    persisted_count: int | None = None
 
 
 class LeaseKeeper:
@@ -168,14 +179,19 @@ def execute_claimed(
             clock(),
             on_terminal_failure,
         )
-        return ExecutionStatus("failed" if accepted else "rejected")
+        outcome = "failed" if accepted else "rejected"
+        _log_audit(claimed, None, outcome, "handler")
+        return ExecutionStatus(outcome)
     at = clock()
     if keeper.lost:
         logger.error("worker renewal rejected job_id=%s", claimed.id)
+        _log_audit(claimed, result, "rejected", "fence")
         return ExecutionStatus("rejected")
     if result.action == "cancel":
         accepted = _cancel_job(factory, claimed, result.last_error or "target invalid", at)
-        return ExecutionStatus("cancelled" if accepted else "rejected")
+        outcome = "cancelled" if accepted else "rejected"
+        _log_audit(claimed, result, outcome, "cancelled")
+        return ExecutionStatus(outcome)
     if result.action == "failure" or result.output is None:
         accepted = _fail_job(
             factory,
@@ -187,10 +203,12 @@ def execute_claimed(
             retryable=result.retryable,
             audit=result,
         )
-        return ExecutionStatus("failed" if accepted else "rejected")
+        outcome = "failed" if accepted else "rejected"
+        _log_audit(claimed, result, outcome, _failure_stage(result))
+        return ExecutionStatus(outcome)
     source = source_text if result.evidence_text is None else result.evidence_text
     checked = filter_evidence(result.output, source)
-    outcome = _commit_callback(
+    outcome, persisted_count = _commit_callback(
         factory,
         claimed,
         callback,
@@ -199,7 +217,22 @@ def execute_claimed(
         on_terminal_failure,
         audit=result,
     )
-    return ExecutionStatus(outcome, checked.dropped)
+    stage = (
+        "completed"
+        if outcome == "succeeded"
+        else "persist"
+        if outcome == "failed"
+        else "fence"
+    )
+    _log_audit(
+        claimed,
+        result,
+        outcome,
+        stage,
+        checked=checked,
+        persisted_count=persisted_count,
+    )
+    return ExecutionStatus(outcome, checked.dropped, persisted_count)
 
 
 def _commit_callback(
@@ -211,7 +244,7 @@ def _commit_callback(
     on_terminal_failure: TerminalFailureCallback | None,
     *,
     audit: HandlerResult | None = None,
-) -> Literal["succeeded", "failed", "rejected"]:
+) -> tuple[Literal["succeeded", "failed", "rejected"], int | None]:
     """Lock, call back, and complete in one transaction.
 
     A fence rejection rolls back and does not call fail. A callback exception
@@ -223,15 +256,15 @@ def _commit_callback(
         if not lock_owned_job(session, claimed.id, claimed.worker_id, now):
             session.rollback()
             logger.error("worker callback fence rejected job_id=%s", claimed.id)
-            return "rejected"
-        callback(session, claimed, output)
+            return "rejected", None
+        persisted = callback(session, claimed, output)
         _record_audit(session, claimed.id, audit)
         if not complete(session, claimed.id, claimed.worker_id, now):
             session.rollback()
             logger.error("worker complete rejected job_id=%s", claimed.id)
-            return "rejected"
+            return "rejected", None
         session.commit()
-        return "succeeded"
+        return "succeeded", _persisted_count(persisted)
     except Exception as exc:
         session.rollback()
         logger.error("worker callback failed: %s", type(exc).__name__)
@@ -244,9 +277,97 @@ def _commit_callback(
             on_terminal_failure,
             audit=audit,
         )
-        return "failed" if accepted else "rejected"
+        return ("failed" if accepted else "rejected"), None
     finally:
         session.close()
+
+
+def _persisted_count(value: object | None) -> int | None:
+    """Read a persistence result without assuming one callback return type."""
+
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    created = getattr(value, "created", None)
+    return created if isinstance(created, int) and not isinstance(created, bool) else None
+
+
+def _failure_stage(result: HandlerResult) -> str:
+    if result.truncated or result.finish_reason == "length":
+        return "output_truncated"
+    if result.error_code == FAILURE_SCHEMA:
+        return "schema"
+    if result.error_code in {
+        "model_call_budget_exhausted",
+        "model_call_budget_unavailable",
+    }:
+        return "budget"
+    return "model"
+
+
+def _output_count(output: ValidatedOutput) -> int | None:
+    for name in ("candidates", "claims", "items"):
+        value = getattr(output, name, None)
+        if isinstance(value, (list, tuple)):
+            return len(value)
+    return None
+
+
+def _log_audit(
+    job: ClaimedJob,
+    result: HandlerResult | None,
+    outcome: str,
+    stage: str,
+    *,
+    checked: object | None = None,
+    persisted_count: int | None = None,
+) -> None:
+    """Emit one structured line with counts only; never material text or secrets."""
+
+    evidence_input = None
+    evidence_kept = None
+    evidence_dropped = None
+    drop_reasons: Mapping[str, int] = {}
+    if checked is not None:
+        evidence_kept = _output_count(getattr(checked, "output"))
+        evidence_dropped = getattr(checked, "dropped", None)
+        drop_reasons = getattr(checked, "drop_reasons", {}) or {}
+        if result is not None and result.schema_candidate_count is not None:
+            evidence_input = result.schema_candidate_count
+        elif evidence_kept is not None and evidence_dropped is not None:
+            evidence_input = evidence_kept + evidence_dropped
+    schema_count = result.schema_candidate_count if result is not None else None
+    payload = {
+        "event": "agent_audit",
+        "job_id": str(job.id),
+        "task_type": job.task_type,
+        "outcome": outcome,
+        "stage": stage,
+        "model": result.model if result is not None else None,
+        "prompt_version": result.prompt_version if result is not None else None,
+        "finish_reason": result.finish_reason if result is not None else None,
+        "truncated": result.truncated if result is not None else None,
+        "empty_content": result.empty_content if result is not None else None,
+        "tokens_in": result.tokens_in if result is not None else None,
+        "tokens_out": result.tokens_out if result is not None else None,
+        "latency_ms": result.latency_ms if result is not None else None,
+        "raw_candidate_count": result.raw_candidate_count if result is not None else None,
+        "schema_candidate_count": schema_count,
+        "empty_output": (schema_count == 0) if schema_count is not None else None,
+        "evidence_input_count": evidence_input,
+        "evidence_kept_count": evidence_kept,
+        "evidence_dropped": evidence_dropped,
+        "evidence_drop_reasons": dict(drop_reasons),
+        "persisted_count": persisted_count,
+        "error_code": (
+            "persistence_error"
+            if stage == "persist"
+            else result.error_code
+            if result is not None
+            and stage in {"model", "schema", "budget", "output_truncated", "handler"}
+            else None
+        ),
+    }
+    logger.info("agent_audit %s", json.dumps(payload, ensure_ascii=False, sort_keys=True))
 
 
 def _fail_job(

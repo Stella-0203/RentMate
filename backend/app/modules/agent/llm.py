@@ -70,11 +70,13 @@ class ModelOutput(dict):
         model: str | None,
         tokens_in: int | None,
         tokens_out: int | None,
+        finish_reason: str | None = None,
     ) -> None:
         super().__init__(payload)
         self.model = model
         self.tokens_in = tokens_in
         self.tokens_out = tokens_out
+        self.finish_reason = finish_reason
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,10 @@ class AgentResult:
     truncated: bool = False
     empty_content: bool = False
     finish_reason: str | None = None
+    # Counts observed at the JSON/schema boundary. They make it possible to
+    # distinguish a small model response from schema or evidence filtering.
+    raw_candidate_count: int | None = None
+    schema_candidate_count: int | None = None
 
 
 class ModelCallError(Exception):

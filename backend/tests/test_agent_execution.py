@@ -1,10 +1,13 @@
 """Lease fence, cancel, and the agent execution transaction. No business tables."""
 
+import json
+import logging
 import os
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
@@ -569,6 +572,63 @@ def test_cleanup_iteration_still_completes_without_renewal(db: tuple[sessionmake
     row = _read(factory, job_id)
     assert row["status"] == "succeeded"
     assert row["worker_id"] is None
+
+
+def test_execution_audit_records_evidence_and_persistence_counts(
+    db: tuple[sessionmaker[Session], str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    factory, _schema = db
+    claimed = _claimed(factory, "observability")
+    good = _material().candidates[0]
+    bad = good.model_copy(update={"excerpt": "业主同意免租三个月"})
+    output = MaterialCandidates(candidates=[good, bad])
+
+    def handler(job: object, payload: object, source_text: str, renew: object) -> HandlerResult:
+        return HandlerResult(
+            action="success",
+            output=output,
+            evidence_text=_SOURCE,
+            model="provider-model",
+            prompt_version="agent4.5",
+            tokens_in=3,
+            tokens_out=4,
+            latency_ms=5,
+            finish_reason="stop",
+            raw_candidate_count=2,
+            schema_candidate_count=2,
+        )
+
+    def callback(session: Session, job: object, filtered: object) -> object:
+        return SimpleNamespace(created=1)
+
+    with caplog.at_level(logging.INFO, logger="rentmate.agent.execution"):
+        status = execute_claimed(
+            factory,
+            claimed,
+            {},
+            handler,
+            callback,
+            source_text=_SOURCE,
+            clock=lambda: _T0,
+        )
+
+    assert status.outcome == "succeeded"
+    assert status.dropped == 1
+    assert status.persisted_count == 1
+    log_line = next(
+        item.getMessage()
+        for item in caplog.records
+        if item.getMessage().startswith("agent_audit ")
+    )
+    payload = json.loads(log_line[len("agent_audit ") :])
+    assert payload["raw_candidate_count"] == 2
+    assert payload["schema_candidate_count"] == 2
+    assert payload["evidence_input_count"] == 2
+    assert payload["evidence_kept_count"] == 1
+    assert payload["evidence_dropped"] == 1
+    assert payload["persisted_count"] == 1
+    assert payload["finish_reason"] == "stop"
 
 
 def _success(job: object, payload: object, source_text: str, renew: object) -> HandlerResult:

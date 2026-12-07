@@ -118,6 +118,7 @@ class DeepSeekCompletion:
             model=self._settings.llm_model,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
+            finish_reason=finish_reason,
         )
 
     def _create(

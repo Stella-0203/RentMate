@@ -8,7 +8,8 @@ module does not touch the database.
 """
 
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from app.modules.agent.schemas import (
     Claims,
@@ -28,6 +29,7 @@ class EvidenceResult:
 
     output: ValidatedOutput
     dropped: int
+    drop_reasons: Mapping[str, int] = field(default_factory=dict)
 
 
 def _without_whitespace(text: str) -> str:
@@ -59,13 +61,20 @@ def filter_evidence(output: ValidatedOutput, source: str) -> EvidenceResult:
 
     if isinstance(output, MaterialCandidates):
         kept = [item for item in output.candidates if excerpt_located(source, item.excerpt)]
+        dropped = len(output.candidates) - len(kept)
         return EvidenceResult(
             MaterialCandidates(candidates=kept),
-            len(output.candidates) - len(kept),
+            dropped,
+            {"excerpt_not_located": dropped} if dropped else {},
         )
     if isinstance(output, Claims):
         kept = [item for item in output.claims if excerpt_located(source, item.excerpt)]
-        return EvidenceResult(Claims(claims=kept), len(output.claims) - len(kept))
+        dropped = len(output.claims) - len(kept)
+        return EvidenceResult(
+            Claims(claims=kept),
+            dropped,
+            {"excerpt_not_located": dropped} if dropped else {},
+        )
     return _filter_contract(output, source)
 
 
@@ -83,4 +92,8 @@ def _filter_contract(output: ContractItems, source: str) -> EvidenceResult:
         kept.append(
             item.model_copy(update={"found": False, "excerpt": None, "locator": None, "value_hint": None})
         )
-    return EvidenceResult(ContractItems(items=kept), dropped)
+    return EvidenceResult(
+        ContractItems(items=kept),
+        dropped,
+        {"excerpt_not_located": dropped} if dropped else {},
+    )

@@ -54,6 +54,8 @@ class _Audit:
     tokens_in: int | None
     tokens_out: int | None
     latency_ms: int
+    finish_reason: str | None = None
+    truncated: bool = False
 
 
 class AgentGateway:
@@ -131,19 +133,21 @@ class AgentGateway:
         audits: list[_Audit],
         budget: CallBudget,
     ) -> AgentResult:
+        raw_count = _raw_candidate_count(context.task_type, raw)
         try:
             parsed = model.model_validate(raw)
         except ValidationError as exc:
             if repaired:
-                return _schema_failure(audits)
+                return _schema_failure(audits, raw_count)
             raw = self._complete(context, _schema_note(exc), renew, audits, budget)
             if isinstance(raw, AgentResult):
                 return raw
+            raw_count = _raw_candidate_count(context.task_type, raw)
             try:
                 parsed = model.model_validate(raw)
             except ValidationError:
-                return _schema_failure(audits)
-        return _accepted(parsed, audits)
+                return _schema_failure(audits, raw_count)
+        return _accepted(parsed, audits, raw_count)
 
     def _blocked(self, context: AgentContext) -> AgentResult | None:
         if context.task_type not in _OUTPUT_MODELS:
@@ -209,6 +213,8 @@ class AgentGateway:
                         tokens_in=exc.tokens_in,
                         tokens_out=exc.tokens_out,
                         latency_ms=latency,
+                        finish_reason=exc.finish_reason,
+                        truncated=exc.truncated,
                     )
                 )
             return AgentResult(
@@ -241,6 +247,7 @@ class AgentGateway:
                 tokens_in=getattr(raw, "tokens_in", None),
                 tokens_out=getattr(raw, "tokens_out", None),
                 latency_ms=latency,
+                finish_reason=getattr(raw, "finish_reason", None),
             )
         )
         if not _renew_ok(renew):
@@ -307,8 +314,15 @@ def _metadata(audits: Sequence[_Audit], model: str | None) -> dict[str, Any]:
     }
 
 
-def _accepted(parsed: BaseModel, audits: Sequence[_Audit]) -> AgentResult:
+def _accepted(
+    parsed: BaseModel,
+    audits: Sequence[_Audit],
+    raw_candidate_count: int | None = None,
+) -> AgentResult:
     metadata = _metadata(audits, None)
+    finish_reason = audits[-1].finish_reason if audits else None
+    truncated = any(item.truncated for item in audits)
+    schema_candidate_count = _schema_candidate_count(parsed)
     if isinstance(parsed, MaterialCandidates):
         return AgentResult(
             ok=True,
@@ -316,6 +330,10 @@ def _accepted(parsed: BaseModel, audits: Sequence[_Audit]) -> AgentResult:
             failure=None,
             candidates=tuple(parsed.candidates),
             output=parsed,
+            finish_reason=finish_reason,
+            truncated=truncated,
+            raw_candidate_count=raw_candidate_count,
+            schema_candidate_count=schema_candidate_count,
             **metadata,
         )
     if isinstance(parsed, (Claims, ContractItems)):
@@ -325,18 +343,29 @@ def _accepted(parsed: BaseModel, audits: Sequence[_Audit]) -> AgentResult:
             failure=None,
             candidates=(),
             output=parsed,
+            finish_reason=finish_reason,
+            truncated=truncated,
+            raw_candidate_count=raw_candidate_count,
+            schema_candidate_count=schema_candidate_count,
             **metadata,
         )
-    return _schema_failure(audits)
+    return _schema_failure(audits, raw_candidate_count)
 
 
-def _schema_failure(audits: Sequence[_Audit] = ()) -> AgentResult:
+def _schema_failure(
+    audits: Sequence[_Audit] = (),
+    raw_candidate_count: int | None = None,
+) -> AgentResult:
     return AgentResult(
         ok=False,
         retryable=RETRYABLE[FAILURE_SCHEMA],
         failure=FAILURE_SCHEMA,
         candidates=(),
         output=None,
+        finish_reason=audits[-1].finish_reason if audits else None,
+        truncated=any(item.truncated for item in audits),
+        raw_candidate_count=raw_candidate_count,
+        schema_candidate_count=None,
         **_metadata(audits, None),
     )
 
@@ -383,3 +412,28 @@ def _schema_note(exc: ValidationError) -> str:
         loc = ".".join(str(part) for part in item.get("loc", ()))
         parts.append(f"{loc}: {item.get('msg', 'invalid')}")
     return "; ".join(parts)
+
+
+_RAW_CANDIDATE_KEYS = {
+    "extract_material": "candidates",
+    "organize_observation": "claims",
+    "extract_commitments": "claims",
+    "extract_contract_items": "items",
+}
+
+
+def _raw_candidate_count(task_type: str, raw: Mapping[str, Any]) -> int | None:
+    """Count the JSON list before schema validation, without touching content."""
+
+    value = raw.get(_RAW_CANDIDATE_KEYS.get(task_type, ""))
+    return len(value) if isinstance(value, list) else None
+
+
+def _schema_candidate_count(parsed: BaseModel) -> int | None:
+    if isinstance(parsed, MaterialCandidates):
+        return len(parsed.candidates)
+    if isinstance(parsed, Claims):
+        return len(parsed.claims)
+    if isinstance(parsed, ContractItems):
+        return len(parsed.items)
+    return None
