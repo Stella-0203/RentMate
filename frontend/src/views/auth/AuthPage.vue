@@ -6,6 +6,7 @@
  *   - 只做页面交互与错误呈现：认证动作全部转调 Auth Store（ensureInitialized/login/register），
  *     不在页面内实现认证逻辑，不直接操作 sessionStorage，不维护第二套登录状态；
  *   - redirect 仅接受站内相对路径（以 "/" 开头、非 "//"、不含 "://"），拒绝外部 URL；
+ *   - 登录成功后：合法 redirect 优先；无 redirect 时管理员进入 /admin，其他用户保持 /plans；
  *   - 注册 422 的 details（[{field, issue}]）尽量映射为对应表单字段错误，
  *     无法映射的保留在错误提示区，不吞错误；
  *   - Mock 演示提示只描述开发演示环境的登录规则，不代表真实生产环境认证；
@@ -19,6 +20,7 @@ import { useAuthStore } from "../../stores/auth"
 import { ApiClientError } from "../../api/client"
 import { shouldUseRealApi } from "../../api/endpoint-mode"
 import { useMock } from "../../config"
+import { resolvePostAuthPath, sanitizeRedirectTarget } from "../../utils/post-auth"
 import PrivacyDialog from "../../components/PrivacyDialog.vue"
 
 const auth = useAuthStore()
@@ -48,21 +50,12 @@ const privacyVisible = ref(false)
  * redirect 解析：仅站内相对路径
  * ------------------------------------------------------------------------- */
 
-const redirectTarget = computed<string | null>(() => {
-  const raw = route.query.redirect
-  const candidate = Array.isArray(raw) ? raw[0] : raw
-  if (typeof candidate !== "string" || candidate === "") {
-    return null
-  }
-  // 拒绝外部地址：协议相对（//）与显式协议（://）一律不跳转
-  if (!candidate.startsWith("/") || candidate.startsWith("//") || candidate.includes("://")) {
-    return null
-  }
-  return candidate
-})
+const redirectTarget = computed<string | null>(() =>
+  sanitizeRedirectTarget(route.query.redirect),
+)
 
 async function goAfterAuth(): Promise<void> {
-  await router.replace(redirectTarget.value ?? "/plans")
+  await router.replace(resolvePostAuthPath(auth.user?.role, redirectTarget.value))
 }
 
 /* ---------------------------------------------------------------------------
