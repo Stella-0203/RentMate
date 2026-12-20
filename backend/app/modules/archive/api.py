@@ -49,6 +49,30 @@ from app.shared.errors import AppError
 router = APIRouter(tags=["materials"])
 _MISSING = "资源不存在"
 _PAGE_ERROR = [{"field": "page", "issue": "invalid"}]
+_UPLOAD_REQUEST_BODY = {
+    "required": True,
+    "content": {
+        "multipart/form-data": {
+            "schema": {
+                "type": "object",
+                "required": ["file"],
+                "properties": {
+                    "file": {"type": "string", "format": "binary"},
+                },
+            }
+        },
+        "application/json": {
+            "schema": {
+                "type": "object",
+                "required": ["content_text"],
+                "properties": {
+                    "content_text": {"type": "string", "maxLength": 20000},
+                    "original_filename": {"type": "string", "maxLength": 200},
+                },
+            }
+        },
+    },
+}
 
 
 async def upload_material(
@@ -279,6 +303,7 @@ router.add_api_route(
     methods=["POST"],
     response_model=UploadAccepted,
     status_code=202,
+    openapi_extra={"requestBody": _UPLOAD_REQUEST_BODY},
 )
 router.add_api_route("/materials/{mid}", get_material, methods=["GET"])
 router.add_api_route("/materials/{mid}/content", download_content, methods=["GET"])

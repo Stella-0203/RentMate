@@ -126,14 +126,14 @@ def _new_user(role: str = "admin") -> CurrentUser:
     )
 
 
-def _provision_user(user: CurrentUser) -> None:
+def _provision_user(user: CurrentUser, *, status: str = "active") -> None:
     engine = _engine()
     try:
         with engine.begin() as db:
             db.execute(
                 text(
                     "INSERT INTO users (id, email, password_hash, display_name, role, status) "
-                    "VALUES (:id, :email, :hash, :name, :role, 'active')"
+                    "VALUES (:id, :email, :hash, :name, :role, :status)"
                 ),
                 {
                     "id": user.id,
@@ -141,8 +141,22 @@ def _provision_user(user: CurrentUser) -> None:
                     "hash": hash_password(PASSWORD),
                     "name": user.display_name,
                     "role": user.role,
+                    "status": status,
                 },
             )
+    finally:
+        engine.dispose()
+
+
+def _user_role_status(email: str) -> tuple[str, str]:
+    engine = _engine()
+    try:
+        with engine.connect() as db:
+            row = db.execute(
+                text("SELECT role, status FROM users WHERE email=:email"),
+                {"email": email},
+            ).one()
+            return row.role, row.status
     finally:
         engine.dispose()
 
@@ -697,6 +711,40 @@ def test_admin_script_create_promote_and_refuse(capsys) -> None:
             assert role == "admin"
     finally:
         engine.dispose()
+
+
+def test_admin_script_existing_admin_and_disabled_status(capsys) -> None:
+    active_admin = _new_user("admin")
+    disabled_admin = _new_user("admin")
+    disabled_user = _new_user("user")
+    _provision_user(active_admin)
+    _provision_user(disabled_admin, status="disabled")
+    _provision_user(disabled_user, status="disabled")
+
+    assert create_admin_main(
+        ["--email", active_admin.email, "--display-name", active_admin.display_name]
+    ) == 0
+    out = capsys.readouterr()
+    assert "already_admin" in out.out
+    assert PASSWORD not in out.out and PASSWORD not in out.err
+    assert _user_role_status(active_admin.email) == ("admin", "active")
+
+    assert create_admin_main(
+        ["--email", disabled_admin.email, "--display-name", disabled_admin.display_name]
+    ) == 2
+    out = capsys.readouterr()
+    assert "already_admin" not in out.out
+    assert "refused: existing user is not active" in out.err
+    assert PASSWORD not in out.out and PASSWORD not in out.err
+    assert _user_role_status(disabled_admin.email) == ("admin", "disabled")
+
+    assert create_admin_main(
+        ["--email", disabled_user.email, "--display-name", disabled_user.display_name]
+    ) == 2
+    out = capsys.readouterr()
+    assert "already_admin" not in out.out
+    assert "refused: existing user is not active" in out.err
+    assert _user_role_status(disabled_user.email) == ("user", "disabled")
 
 
 def test_admin_contract_openapi_mock_consistency() -> None:

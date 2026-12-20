@@ -294,6 +294,7 @@ def test_missing_material_id_uses_the_job_target(db: sessionmaker[Session]) -> N
         ("deleted", None),
         ("pending", None),
         ("empty", None),
+        ("blank", None),
         ("unlinked", None),
         ("multi", None),
         ("mismatch", "mismatch"),
@@ -939,7 +940,12 @@ def _invalid(factory: sessionmaker[Session], setup: str, payload: str | None) ->
             return missing, job.id
     deleted = setup == "deleted"
     status = "pending" if setup == "pending" else "parsed"
-    text_value = None if setup in {"empty", "deleted"} else _TEXT
+    if setup in {"empty", "deleted"}:
+        text_value = None
+    elif setup == "blank":
+        text_value = " \r\n\t "
+    else:
+        text_value = _TEXT
     linked = setup not in {"unlinked", "deleted"}
     material_id, _prop_id, job_id = _world(
         factory,

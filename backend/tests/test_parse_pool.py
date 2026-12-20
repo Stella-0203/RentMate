@@ -26,6 +26,13 @@ def test_parse_document_reports_failures_without_raising() -> None:
     assert parse_document("unknown", b"x").error == "parse_failed"
 
 
+def test_parse_document_rejects_blank_text_but_keeps_content() -> None:
+    for payload in (b"", b"   ", b"\n", b"\r\n", b" \n\t\r\n "):
+        assert parse_document("text", payload) == ParseOutcome(False, None, "parse_failed")
+    assert parse_document("text", b"normal text") == ParseOutcome(True, "normal text", None)
+    assert parse_document("text", b"  padded\n") == ParseOutcome(True, "  padded\n", None)
+
+
 def test_pool_caps_concurrency_and_bounds_queue() -> None:
     async def scenario() -> None:
         pool = ParsePool(max_concurrency=2, queue_timeout_seconds=1.0, parse_timeout_seconds=3.0)

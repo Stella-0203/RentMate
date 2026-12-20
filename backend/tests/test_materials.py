@@ -166,6 +166,106 @@ def test_text_upload_enqueues_extract_and_failed_parse_keeps_the_file(
         assert _jobs(session, failed.id, "extract_material") == []
 
 
+def test_blank_text_file_upload_is_parse_failed_without_extract_job(
+    tmp_path: Path,
+) -> None:
+    with _api(tmp_path) as client:
+        owner = _register(client)
+        _plan_id, property_id = _seed_app(client.app, owner)
+        headers = _csrf(client, owner)
+
+        empty = client.post(
+            f"/api/v1/properties/{property_id}/materials",
+            files={"file": ("empty.txt", b"", "text/plain")},
+            headers=headers,
+        )
+        assert empty.status_code == 415
+        assert empty.json()["code"] == "UNSUPPORTED_FORMAT"
+
+        for filename, payload in (
+            ("spaces.txt", b"   "),
+            ("newline.txt", b"\n"),
+            ("mixed.txt", b" \r\n\t \n"),
+        ):
+            response = client.post(
+                f"/api/v1/properties/{property_id}/materials",
+                files={"file": (filename, payload, "text/plain")},
+                headers=headers,
+            )
+            assert response.status_code == 202, response.text
+            body = response.json()
+            assert body["material"]["parse_status"] == "parse_failed"
+            assert body["material"]["parse_error"]
+            assert body["job"] is None
+            material_id = uuid.UUID(body["material"]["id"])
+            content = client.get(f"/api/v1/materials/{material_id}/content", headers=headers)
+            assert content.status_code == 200
+            assert content.content == payload
+            with _open(client.app) as session:
+                stored = get_material(session, material_id)
+                assert stored is not None
+                assert stored.parse_status == "parse_failed"
+                assert stored.parsed_text is None
+                assert _jobs(session, material_id, "extract_material") == []
+
+
+def test_text_file_upload_parses_normal_and_padded_text(tmp_path: Path) -> None:
+    with _api(tmp_path) as client:
+        owner = _register(client)
+        _plan_id, property_id = _seed_app(client.app, owner)
+        headers = _csrf(client, owner)
+
+        for filename, payload, expected_text in (
+            ("normal.txt", b"normal text", "normal text"),
+            ("padded.txt", b"  padded text\n", "  padded text\n"),
+        ):
+            response = client.post(
+                f"/api/v1/properties/{property_id}/materials",
+                files={"file": (filename, payload, "text/plain")},
+                headers=headers,
+            )
+            assert response.status_code == 202, response.text
+            body = response.json()
+            assert body["material"]["parse_status"] == "parsed"
+            assert body["material"]["parse_error"] is None
+            assert body["job"] is not None
+            assert body["job"]["task_type"] == "extract_material"
+            material_id = uuid.UUID(body["material"]["id"])
+            with _open(client.app) as session:
+                stored = get_material(session, material_id)
+                assert stored is not None
+                assert stored.parsed_text == expected_text
+                assert len(_jobs(session, material_id, "extract_material")) == 1
+
+
+def test_blank_text_file_service_path_keeps_file_without_job(
+    db: sessionmaker[Session], tmp_path: Path
+) -> None:
+    user_id, _plan_id, property_id = _seed(db)
+    user = _current(user_id)
+    storage = LocalStorage(tmp_path)
+    settings = _settings(tmp_path)
+    payload = b" \r\n\t "
+    with _tx(db) as session:
+        material, job = _upload(
+            session,
+            storage,
+            settings,
+            user,
+            property_id,
+            "blank.txt",
+            "text/plain",
+            payload,
+            lambda _key: None,
+        )
+        assert material.parse_status == "parse_failed"
+        assert material.parse_error
+        assert material.parsed_text is None
+        assert job is None
+        assert storage.read_bytes(material.storage_key or "") == payload
+        assert _jobs(session, material.id, "extract_material") == []
+
+
 def test_delete_rolls_back_without_removing_the_file(db: sessionmaker[Session], tmp_path: Path) -> None:
     user_id, _plan_id, property_id = _seed(db)
     user = _current(user_id)

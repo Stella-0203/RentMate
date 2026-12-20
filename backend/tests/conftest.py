@@ -72,10 +72,6 @@ def verify_test_database(url: str) -> str:
     return actual
 
 
-def pytest_configure(config: pytest.Config) -> None:
-    verify_test_database(os.environ["DATABASE_URL"])
-
-
 _REVISION_ORDER = (
     "0001_sprint0_base",
     "0002_sprint2_core_tables",
@@ -244,6 +240,14 @@ def _skip_message(current: str | None, required: str) -> str:
 def pytest_runtest_setup(item: pytest.Item) -> None:
     if not _needs_database(item):
         return
+    # Verify the test database only when a database-backed test is actually
+    # selected. Pure unit tests must run without PostgreSQL, while database
+    # tests remain fail-closed: an unreachable or wrong target is a failure,
+    # never a skip.
+    try:
+        verify_test_database(os.environ["DATABASE_URL"])
+    except pytest.UsageError as exc:
+        pytest.fail(str(exc), pytrace=False)
     required = _required_revision(item)
     current = _database_revision()
     if not _revision_is_sufficient(current, required):

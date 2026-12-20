@@ -90,12 +90,12 @@ def main(argv: list[str] | None = None) -> int:
         with factory() as db:
             existing = find_user_by_email(db, email)
             if existing is not None:
-                if existing.role == "admin":
-                    print("already_admin")
-                    return 0
                 if existing.status != "active":
                     print("refused: existing user is not active", file=sys.stderr)
                     return 2
+                if existing.role == "admin":
+                    print("already_admin")
+                    return 0
                 if not args.promote_existing:
                     print(
                         "refused: existing user; pass --promote-existing to promote",

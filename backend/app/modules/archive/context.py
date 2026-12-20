@@ -76,7 +76,7 @@ def _body(material: Material) -> tuple[str | None, bool, bool, int, int]:
     if material.parse_status not in _PARSED:
         return None, False, False, 0, 0
     raw = material.parsed_text
-    if not raw:
+    if not raw or not raw.strip():
         return None, False, False, 0, 0
     total = len(raw)
     if total <= TEXT_LIMIT:

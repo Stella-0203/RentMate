@@ -39,9 +39,12 @@ def parse_document(material_type: str, data: bytes) -> ParseOutcome:
 
     if material_type == "text":
         try:
-            return ParseOutcome(True, data.decode("utf-8"), None)
+            text = data.decode("utf-8")
         except UnicodeDecodeError:
             return ParseOutcome(False, None, "parse_failed")
+        if not text.strip():
+            return ParseOutcome(False, None, "parse_failed")
+        return ParseOutcome(True, text, None)
     if material_type == "pdf":
         return _run_sync(_parse_pdf, data)
     if material_type == "word":
