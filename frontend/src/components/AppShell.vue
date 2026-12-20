@@ -8,6 +8,7 @@
  *   - 用户信息一律来自 Auth Store（requiresAuth 守卫保证到达本组件时已登录），不硬编码；
  *   - 账号菜单 click 触发（触屏可用）：隐私说明复用共享 PrivacyDialog，
  *     退出登录转调 Auth Store 的 logout——失败时 Store 保留登录态，本组件只提示、不清用户、不跳转；
+ *     管理员额外显示“后台管理”入口，普通用户不可见；
  *   - 计划切换器、全局任务提示、业务上下文 Store 均不在本组件实现（B3 决策，
  *     后续页面经 context/actions 插槽自行扩展页头内容）。
  */
@@ -26,6 +27,9 @@ const props = defineProps<{
 
 const router = useRouter()
 const auth = useAuthStore()
+
+/** 只有管理员可见后台入口；普通用户保持原菜单。 */
+const isAdmin = computed(() => auth.user?.role === "admin")
 
 /** 隐私说明弹窗开关（弹窗实例归本组件持有，AuthPage 与本组件不同页面互不冲突） */
 const privacyVisible = ref(false)
@@ -72,6 +76,8 @@ async function handleLogout(): Promise<void> {
 function handleCommand(command: string | number | object): void {
   if (command === "privacy") {
     privacyVisible.value = true
+  } else if (command === "admin") {
+    void router.push("/admin")
   } else if (command === "logout") {
     void handleLogout()
   }
@@ -116,7 +122,15 @@ function handleCommand(command: string | number | object): void {
                 <div class="account-info-name">{{ displayName }}</div>
                 <div class="account-info-email" :title="auth.user?.email ?? ''">{{ auth.user?.email ?? "" }}</div>
               </el-dropdown-item>
-              <el-dropdown-item divided command="privacy">隐私说明</el-dropdown-item>
+              <el-dropdown-item :divided="!isAdmin" command="privacy">隐私说明</el-dropdown-item>
+              <el-dropdown-item
+                v-if="isAdmin"
+                divided
+                command="admin"
+                data-testid="admin-entry"
+              >
+                后台管理
+              </el-dropdown-item>
               <el-dropdown-item command="logout" :disabled="loggingOut">退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
