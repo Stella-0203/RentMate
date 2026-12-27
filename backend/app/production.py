@@ -23,27 +23,31 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 
 from app.application import create_app
-from app.core.settings import Settings
+from app.core.settings import Settings, load_settings_from_file
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
 
 
 def load_production_settings(env_file: str | Path | None = None) -> Settings:
-    """Load production settings from explicit env/file sources only."""
+    """Load production settings from explicit env/file sources only.
 
-    env_source: str | None = None
-    if env_file is not None:
-        path = Path(env_file)
-        if not path.is_file():
-            raise FileNotFoundError(f"production env file not found: {path}")
-        env_source = str(path)
+    When ``env_file`` is supplied it is authoritative: process environment
+    variables (for example inherited DATABASE_URL / LLM_ENABLED) are ignored.
+    """
+
     try:
-        settings = Settings(
-            _env_file=env_source,
-            _env_file_encoding="utf-8",
-            app_env="production",
-        )
+        if env_file is not None:
+            path = Path(env_file)
+            if not path.is_file():
+                raise FileNotFoundError(f"production env file not found: {path}")
+            settings = load_settings_from_file(path, app_env="production")
+        else:
+            settings = Settings(
+                _env_file=None,
+                _env_file_encoding="utf-8",
+                app_env="production",
+            )
     except ValidationError as exc:
         fields = sorted(
             {

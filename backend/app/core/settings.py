@@ -109,6 +109,45 @@ class Settings(BaseSettings):
         return tuple(part for part in self.allowed_origins.split(",") if part)
 
 
+class _ExplicitFileSettings(Settings):
+    """Settings loaded from an explicit env file, ignoring process env overrides.
+
+    Personal/production launchers pass a dedicated config file. Dropping the
+    process environment source prevents inherited DATABASE_URL / LLM_ENABLED
+    values from silently mixing environments.
+    """
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: object,
+        env_settings: object,
+        dotenv_settings: object,
+        file_secret_settings: object,
+    ) -> tuple[object, ...]:
+        return (init_settings, dotenv_settings, file_secret_settings)
+
+
+def load_settings_from_file(
+    env_file: str | Path,
+    *,
+    app_env: str | None = None,
+) -> Settings:
+    """Load settings only from ``env_file`` (plus explicit init overrides)."""
+
+    path = Path(env_file)
+    if not path.is_file():
+        raise FileNotFoundError(f"settings env file not found: {path}")
+    kwargs: dict[str, object] = {
+        "_env_file": str(path),
+        "_env_file_encoding": "utf-8",
+    }
+    if app_env is not None:
+        kwargs["app_env"] = app_env
+    return _ExplicitFileSettings(**kwargs)
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings()

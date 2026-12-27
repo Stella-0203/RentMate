@@ -274,6 +274,16 @@ cd ..\backend
 - 开发模式仍使用 `uvicorn app.main:app --host 127.0.0.1 --port 8000` + `npm run dev`（Vite 5173）；测试模式 `create_app(settings)` 默认 `APP_ENV=local` 为纯 API，不受生产静态校验影响。
 - 生产构建通过 Vite 插件把开发 Mock 适配器替换为 fail-closed 的正式适配器；`VITE_USE_MOCK=true` 时 `npm run build` 直接失败。开发/Vitest 继续使用原有 Mock 与混合模式能力。
 
+## Windows 个人运行环境（P2 最小可用闭环）
+
+P2 提供面向普通用户的 Windows 脚本入口与独立个人运行环境（预构建前端，用户只需预装 Python 3.12 与 Docker Desktop，不需要 Node.js/npm）：
+
+- 首次安装：运行候选运行目录（本机 P2-R 候选为 `data\candidate\RentMate-1.0.0-p2r`；旧 P2 候选保留）下的 `Install.bat`；自动在 `%LOCALAPPDATA%\RentMate\` 建立配置/上传/日志目录与独立 Python 虚拟环境，创建独立 PostgreSQL 16 Docker 实例（默认 `127.0.0.1:55432`、数据库 `rentmate_personal`、项目 `rentmate-personal`、数据卷 `rentmate-personal-pgdata`），初始化最小权限角色并执行 Alembic 0001–0017。
+- 日常启动：`Start.bat`（启动个人数据库与 P1.2 生产入口，健康检查通过后打印/打开访问地址；首选 8000，占用时自动选择空闲备用端口，不终止未知进程）；停止：`Stop.bat`（仅停止受管实例与个人数据库，保留数据卷和上传文件）；诊断：`Check.bat`。
+- 配置与隔离：个人配置位于 `%LOCALAPPDATA%\RentMate\config\personal.env`，模板见 `ops\personal\personal.env.example`；启动器移除继承的 `DATABASE_URL*`/`STORAGE_DIR`/`LLM_*` 等变量，生产入口与 Alembic 只读显式个人配置，不读取仓库根 `.env`；`LLM_ENABLED=true` 被拒绝，不创建默认管理员、不启动 Worker。
+- 候选运行目录生成：开发/构建机可执行 `python scripts/personal/build_candidate.py --output <空目录> --dist <frontend/dist>`（需先在构建机完成 `npm ci && npm run build`；普通用户运行不需要 Node.js）。
+- 详细安装、目录结构、故障处理与隔离验收参数见 `docs/P2_个人运行环境说明.md` 与 `_review/Release/22_RentMate_P2独立环境与Windows自动化安装验收报告.md`、`_review/Release/23_RentMate_P2运行安全与幂等性修复验收报告.md`。
+
 ## 测试
 
 ### 后端测试（必须从 `backend/` 目录执行）

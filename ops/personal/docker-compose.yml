@@ -1,0 +1,32 @@
+name: ${RENTMATE_COMPOSE_PROJECT}
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: ${RENTMATE_DB_CONTAINER}
+    restart: "no"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${RENTMATE_DB_ADMIN_PASSWORD}
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:${RENTMATE_DB_PORT}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    labels:
+      rentmate.managed: "true"
+      rentmate.owner: ${RENTMATE_OWNER_LABEL}
+      rentmate.profile: ${RENTMATE_PROFILE}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  pgdata:
+    name: ${RENTMATE_DB_VOLUME}
+    labels:
+      rentmate.managed: "true"
+      rentmate.owner: ${RENTMATE_OWNER_LABEL}
+      rentmate.profile: ${RENTMATE_PROFILE}

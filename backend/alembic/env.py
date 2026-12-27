@@ -1,11 +1,18 @@
-"""Alembic environment. The database URL comes from application settings."""
+"""Alembic environment. The database URL comes from application settings.
 
+Personal/production migrations set ``RENTMATE_ALEMBIC_ENV_FILE`` to an explicit
+config file; that file is authoritative and the repository ``.env`` is not read.
+Development invocations without the variable keep the existing get_settings()
+behavior.
+"""
+
+import os
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from app.core.settings import get_settings
+from app.core.settings import Settings, get_settings, load_settings_from_file
 from app.db.base import Base
 from app.db.models import import_all_models
 from app.db.session import database_url_or_raise
@@ -18,9 +25,18 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+_ALEMBIC_ENV_FILE = "RENTMATE_ALEMBIC_ENV_FILE"
+
+
+def _load_settings() -> Settings:
+    explicit = os.environ.get(_ALEMBIC_ENV_FILE)
+    if explicit:
+        return load_settings_from_file(explicit)
+    return get_settings()
+
 
 def _database_url() -> str:
-    settings = get_settings()
+    settings = _load_settings()
     if not settings.database_url_migrator:
         raise RuntimeError(
             "DATABASE_URL_MIGRATOR is required for Alembic; "
