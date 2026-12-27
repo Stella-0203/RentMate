@@ -8,11 +8,10 @@
  *   - 演示数据重置（A03/A04）已从最新后端契约移除；仅在 Mock 开发环境保留为演示工具，
  *     真实 API 模式不显示该页签、不调用不存在的接口。
  */
-import { computed, onMounted, ref } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { useRouter } from "vue-router"
 import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
-import { fetchAllPages } from "../../utils/paging"
 import { describeApiError } from "../../utils/errors"
 import { useMock } from "../../config"
 import { useAuthStore } from "../../stores/auth"
@@ -21,7 +20,7 @@ import ErrorState from "../../components/ErrorState.vue"
 import StatusBadge from "../../components/StatusBadge.vue"
 import DemoResetDialog from "./DemoResetDialog.vue"
 import { JOB_STATUS_TEXT, JOB_TASK_TYPE_TEXT } from "../../types/enums"
-import type { AdminJobSummary, AdminOverview, JobStatus } from "../../types/api"
+import type { AdminJobPage, AdminJobSummary, AdminOverview, JobStatus } from "../../types/api"
 
 type AdminTab = "overview" | "demo" | "jobs"
 
@@ -47,12 +46,30 @@ const overview = ref<AdminOverview | null>(null)
 const overviewLoading = ref(false)
 const overviewError = ref<string | null>(null)
 
+const JOBS_PAGE_SIZE = 20
+const JOB_STATUS_FILTERS: readonly JobStatus[] = [
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "needs_manual",
+  "cancelled",
+]
+
 const jobs = ref<AdminJobSummary[]>([])
 const jobsLoading = ref(false)
 const jobsError = ref<string | null>(null)
 const jobsLoaded = ref(false)
+const jobsPage = ref(1)
+const jobsPageSize = ref(JOBS_PAGE_SIZE)
+const jobsTotal = ref(0)
+const jobsStatusFilter = ref<"" | JobStatus>("")
 const loggingOut = ref(false)
 const demoResetOpen = ref(false)
+let jobsSeq = 0
+
+const jobsTotalPages = computed(() => Math.max(1, Math.ceil(jobsTotal.value / jobsPageSize.value)))
+const jobsFilterActive = computed(() => jobsStatusFilter.value !== "")
 
 const displayName = computed(() => {
   const name = auth.user?.display_name.trim() ?? ""
@@ -111,27 +128,84 @@ async function loadOverview(): Promise<void> {
   }
 }
 
-async function loadJobs(): Promise<void> {
+async function loadJobs(targetPage = jobsPage.value): Promise<void> {
+  jobsSeq += 1
+  const seq = jobsSeq
   jobsLoading.value = true
   jobsError.value = null
   try {
-    const items = await fetchAllPages<AdminJobSummary>("/admin/jobs", () => true)
-    if (items === null) {
+    const query: Record<string, string> = {
+      page: String(targetPage),
+      size: String(JOBS_PAGE_SIZE),
+    }
+    if (jobsStatusFilter.value !== "") {
+      query.status = jobsStatusFilter.value
+    }
+    const response = await apiRequest<AdminJobPage>({ path: "/admin/jobs", query })
+    if (seq !== jobsSeq) {
       return
     }
-    jobs.value = items
+    const body = response.body
+    if (body === null) {
+      jobsError.value = "任务列表响应为空，请重试"
+      return
+    }
+    const pageSize = body.size > 0 ? body.size : JOBS_PAGE_SIZE
+    const maxPage = Math.max(1, Math.ceil(body.total / pageSize))
+    // 刷新后页码可能失效（记录减少/筛选收窄）：自动回到最后一个有效页
+    if (body.total > 0 && body.items.length === 0 && targetPage > maxPage) {
+      jobsPageSize.value = pageSize
+      jobsTotal.value = body.total
+      jobsPage.value = maxPage
+      await loadJobs(maxPage)
+      return
+    }
+    jobs.value = body.items
+    jobsPageSize.value = pageSize
+    jobsTotal.value = body.total
+    jobsPage.value = body.total === 0 ? 1 : body.page
     jobsLoaded.value = true
   } catch (err) {
+    if (seq !== jobsSeq) {
+      return
+    }
     jobsError.value = describeApiError(err)
   } finally {
-    jobsLoading.value = false
+    if (seq === jobsSeq) {
+      jobsLoading.value = false
+    }
   }
+}
+
+function refreshJobs(): void {
+  if (jobsLoading.value) {
+    return
+  }
+  void loadJobs(jobsPage.value)
+}
+
+function goJobsPage(next: number): void {
+  if (jobsLoading.value) {
+    return
+  }
+  const target = Math.min(Math.max(1, next), jobsTotalPages.value)
+  if (target === jobsPage.value) {
+    return
+  }
+  void loadJobs(target)
+}
+
+function onJobsFilterChange(): void {
+  jobsPage.value = 1
+  jobs.value = []
+  jobsError.value = null
+  void loadJobs(1)
 }
 
 function selectTab(tab: AdminTab): void {
   activeTab.value = tab
   if (tab === "jobs" && !jobsLoaded.value && !jobsLoading.value) {
-    void loadJobs()
+    void loadJobs(1)
   }
 }
 
@@ -139,7 +213,7 @@ function selectTab(tab: AdminTab): void {
 function onDemoReset(): void {
   void loadOverview()
   if (jobsLoaded.value) {
-    void loadJobs()
+    void loadJobs(jobsPage.value)
   }
 }
 
@@ -160,6 +234,10 @@ async function handleLogout(): Promise<void> {
 
 onMounted(() => {
   void loadOverview()
+})
+
+onBeforeUnmount(() => {
+  jobsSeq += 1
 })
 </script>
 
@@ -267,23 +345,45 @@ onMounted(() => {
             <h2 class="section-title">Agent 任务</h2>
             <p class="section-desc">只看任务元数据、错误与需人工处理的记录；不在这里重试用户确认。</p>
           </div>
-          <el-button size="small" :loading="jobsLoading" @click="loadJobs">刷新</el-button>
+          <div class="jobs-controls">
+            <el-select
+              v-model="jobsStatusFilter"
+              size="small"
+              class="jobs-status-filter"
+              aria-label="按任务状态筛选"
+              data-testid="admin-jobs-status-filter"
+              @change="onJobsFilterChange"
+            >
+              <el-option label="全部状态" value="" />
+              <el-option
+                v-for="status in JOB_STATUS_FILTERS"
+                :key="status"
+                :label="JOB_STATUS_TEXT[status]"
+                :value="status"
+              />
+            </el-select>
+            <el-button size="small" :loading="jobsLoading" @click="refreshJobs">刷新</el-button>
+          </div>
         </header>
 
-        <p v-if="jobsLoading" class="state-loading">正在加载任务…</p>
+        <p v-if="jobsLoading && jobs.length === 0" class="state-loading">正在加载任务…</p>
         <ErrorState
           v-else-if="jobsError !== null"
           :message="jobsError"
           hint="任务列表加载失败，请重试。"
-          @retry="loadJobs"
+          @retry="refreshJobs"
         />
         <EmptyState
           v-else-if="jobs.length === 0"
-          title="暂无任务"
-          description="当前没有可展示的 Agent 任务元数据。"
+          :title="jobsFilterActive ? '暂无符合条件的任务' : '暂无任务'"
+          :description="
+            jobsFilterActive
+              ? '当前筛选条件下没有可展示的任务元数据，可切换其他状态。'
+              : '当前没有可展示的 Agent 任务元数据。'
+          "
           compact
         />
-        <ul v-else class="job-list">
+        <ul v-else class="job-list" :class="{ 'job-list-loading': jobsLoading }">
           <li v-for="job in jobs" :key="job.id" class="job-item">
             <div class="job-head">
               <span class="job-type">{{ JOB_TASK_TYPE_TEXT[job.task_type] }}</span>
@@ -303,6 +403,30 @@ onMounted(() => {
             <p class="job-meta">错误摘要：{{ resultSummaryText(job) }}</p>
           </li>
         </ul>
+
+        <div
+          v-if="jobsLoaded && jobsError === null"
+          class="jobs-pagination"
+          data-testid="admin-jobs-pagination"
+        >
+          <el-button
+            size="small"
+            :disabled="jobsLoading || jobsPage <= 1"
+            @click="goJobsPage(jobsPage - 1)"
+          >
+            上一页
+          </el-button>
+          <span class="jobs-page-info" data-testid="admin-jobs-page-info">
+            第 {{ jobsPage }} / {{ jobsTotalPages }} 页 · 共 {{ jobsTotal }} 条
+          </span>
+          <el-button
+            size="small"
+            :disabled="jobsLoading || jobsPage >= jobsTotalPages"
+            @click="goJobsPage(jobsPage + 1)"
+          >
+            下一页
+          </el-button>
+        </div>
 
         <p class="section-note">任务失败不表示档案已被改写；本页不提供重试或打开用户材料的入口。</p>
       </section>
@@ -493,6 +617,31 @@ onMounted(() => {
   line-height: 1.8;
 }
 
+.jobs-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.jobs-status-filter {
+  width: 132px;
+}
+
+.jobs-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+
+.jobs-page-info {
+  font-size: 12px;
+  color: var(--rm-text-secondary);
+}
+
 .job-list {
   list-style: none;
   margin: 0;
@@ -500,6 +649,10 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.job-list-loading {
+  opacity: 0.65;
 }
 
 .job-item {

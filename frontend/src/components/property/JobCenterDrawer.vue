@@ -19,6 +19,7 @@ import { apiRequest } from "../../api/client"
 import { fetchAllPages } from "../../utils/paging"
 import { describeApiError, isNotFoundError } from "../../utils/errors"
 import { formatMaterialSize } from "../../utils/materials"
+import { createBackoffPoller } from "../../utils/backoffPoller"
 import { JOB_STATUS_TEXT, JOB_TASK_TYPE_TEXT } from "../../types/enums"
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
@@ -60,7 +61,7 @@ const selectedTargetId = ref("")
 const jobs = ref<Job[]>([])
 const jobsLoading = ref(false)
 const jobsError = ref<string | null>(null)
-const polling = ref(false)
+const pollPaused = ref(false)
 
 const detailJob = ref<Job | null>(null)
 const detailLoading = ref(false)
@@ -68,10 +69,6 @@ const detailError = ref<string | null>(null)
 
 let targetsSeq = 0
 let jobsSeq = 0
-let pollToken = 0
-let pollTimer: ReturnType<typeof setTimeout> | null = null
-
-const POLL_INTERVAL_MS = 3000
 
 const selectedTarget = computed(
   () => targets.value.find((target) => target.id === selectedTargetId.value) ?? null,
@@ -80,6 +77,23 @@ const selectedTarget = computed(
 const hasActiveJobs = computed(() =>
   jobs.value.some((job) => job.status === "queued" || job.status === "running"),
 )
+
+const JOB_POLL_INITIAL_MS = 3000
+const JOB_POLL_MAX_MS = 15000
+const JOB_POLL_MAX_ATTEMPTS = 10
+const JOB_POLL_MAX_DURATION_MS = 120000
+
+const jobPoller = createBackoffPoller({
+  initialDelayMs: JOB_POLL_INITIAL_MS,
+  maxDelayMs: JOB_POLL_MAX_MS,
+  maxAttempts: JOB_POLL_MAX_ATTEMPTS,
+  maxDurationMs: JOB_POLL_MAX_DURATION_MS,
+  isActive: () => props.open && hasActiveJobs.value,
+  tick: () => loadJobs(true),
+  onPause: () => {
+    pollPaused.value = true
+  },
+})
 
 function formatDateTime(iso: string | null | undefined): string {
   if (iso === undefined || iso === null || iso === "") {
@@ -124,28 +138,22 @@ function targetTypeLabel(value: string): string {
 }
 
 function stopPolling(): void {
-  pollToken += 1
-  polling.value = false
-  if (pollTimer !== null) {
-    clearTimeout(pollTimer)
-    pollTimer = null
+  pollPaused.value = false
+  jobPoller.setActive(false)
+}
+
+function syncPolling(): void {
+  if (props.open && hasActiveJobs.value) {
+    jobPoller.setActive(true)
+  } else {
+    jobPoller.setActive(false)
+    pollPaused.value = false
   }
 }
 
-function schedulePoll(): void {
-  if (!props.open || pollTimer !== null || !hasActiveJobs.value) {
-    return
-  }
-  const token = pollToken
-  polling.value = true
-  pollTimer = setTimeout(async () => {
-    pollTimer = null
-    if (token !== pollToken || !props.open) {
-      return
-    }
-    await loadJobs(true)
-    schedulePoll()
-  }, POLL_INTERVAL_MS)
+function refreshJobs(): void {
+  stopPolling()
+  void loadJobs()
 }
 
 async function loadTargets(): Promise<void> {
@@ -222,16 +230,17 @@ async function loadTargets(): Promise<void> {
 }
 
 async function loadJobs(silent = false): Promise<void> {
-  stopPolling()
   jobsSeq += 1
   const seq = jobsSeq
-  jobs.value = []
   jobsError.value = null
   if (selectedTargetId.value === "") {
+    jobs.value = []
     jobsLoading.value = false
+    syncPolling()
     return
   }
   if (!silent) {
+    jobs.value = []
     jobsLoading.value = true
   }
   try {
@@ -250,7 +259,6 @@ async function loadJobs(silent = false): Promise<void> {
       return
     }
     jobs.value = response.body.items
-    schedulePoll()
   } catch (err) {
     if (seq === jobsSeq) {
       jobsError.value = describeApiError(err)
@@ -258,6 +266,7 @@ async function loadJobs(silent = false): Promise<void> {
   } finally {
     if (seq === jobsSeq) {
       jobsLoading.value = false
+      syncPolling()
     }
   }
 }
@@ -344,16 +353,19 @@ watch(selectedTargetId, (id, previous) => {
   if (id === previous) {
     return
   }
+  stopPolling()
   if (id === "") {
-    stopPolling()
     jobs.value = []
+    jobsLoading.value = false
+    jobsError.value = null
     return
   }
   void loadJobs()
 })
 
 onBeforeUnmount(() => {
-  stopPolling()
+  jobPoller.stop()
+  pollPaused.value = false
   targetsSeq += 1
   jobsSeq += 1
 })
@@ -434,24 +446,36 @@ onBeforeUnmount(() => {
             </p>
           </div>
           <div class="jobs-actions">
-            <span v-if="polling" class="polling-hint">轮询中</span>
+            <span
+              v-if="pollPaused && hasActiveJobs"
+              class="polling-hint"
+              data-testid="job-poll-paused"
+            >
+              自动刷新已暂停
+            </span>
+            <span
+              v-else-if="props.open && hasActiveJobs"
+              class="polling-hint"
+            >
+              自动刷新中
+            </span>
             <el-button
               size="small"
               :loading="jobsLoading"
               :disabled="selectedTargetId === ''"
-              @click="loadJobs()"
+              @click="refreshJobs"
             >
               刷新
             </el-button>
           </div>
         </header>
 
-        <p v-if="jobsLoading" class="state-loading">正在加载任务…</p>
+        <p v-if="jobsLoading && jobs.length === 0" class="state-loading">正在加载任务…</p>
         <ErrorState
           v-else-if="jobsError !== null"
           :message="jobsError"
           hint="任务列表加载失败，请重试。"
-          @retry="loadJobs()"
+          @retry="refreshJobs"
         />
         <EmptyState
           v-else-if="jobs.length === 0"

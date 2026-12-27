@@ -12,7 +12,12 @@ import MaterialStatusBadge from "./MaterialStatusBadge.vue"
 import MaterialContentPanel from "./MaterialContentPanel.vue"
 import MaterialClaimsPanel from "./MaterialClaimsPanel.vue"
 import { formatMaterialSize, materialFormatLabel, materialStatusText } from "../../utils/materials"
-import { JOB_STATUS_TEXT, JOB_TASK_TYPE_TEXT, MATERIAL_ORIGIN_TEXT } from "../../types/enums"
+import {
+  materialRecognition,
+  safeParseFailureText,
+  type MaterialRecognitionView,
+} from "../../utils/materialRecognition"
+import { MATERIAL_ORIGIN_TEXT } from "../../types/enums"
 import type { Material } from "../../types/api"
 
 const props = defineProps<{
@@ -27,11 +32,20 @@ function formatDateTime(iso: string): string {
   return iso.replace("T", " ").slice(0, 16)
 }
 
-const job = computed(() => props.material?.latest_job ?? null)
-
 const statusText = computed(() =>
   props.material === null ? "" : materialStatusText(props.material),
 )
+
+const recognition = computed<MaterialRecognitionView | null>(() =>
+  props.material === null ? null : materialRecognition(props.material),
+)
+
+const parseFailureText = computed(() => {
+  if (props.material === null || props.material.parse_status !== "parse_failed") {
+    return null
+  }
+  return safeParseFailureText(props.material.parse_error)
+})
 </script>
 
 <template>
@@ -79,23 +93,23 @@ const statusText = computed(() =>
             <dd>{{ formatDateTime(props.material.created_at) }}</dd>
           </div>
           <div class="meta-item">
-            <dt>处理状态</dt>
-            <dd>{{ statusText }}</dd>
+            <dt>文件解析状态</dt>
+            <dd data-testid="detail-parse-status">{{ statusText }}</dd>
           </div>
           <div class="meta-item">
-            <dt>最近处理</dt>
-            <dd v-if="job !== null">
-              {{ JOB_TASK_TYPE_TEXT[job.task_type] }} · {{ JOB_STATUS_TEXT[job.status] }} ·
-              第 {{ job.attempt }} / {{ job.max_attempts }} 次
-            </dd>
-            <dd v-else>尚未开始提取</dd>
+            <dt>智能识别</dt>
+            <dd data-testid="detail-recognition-status">{{ recognition?.label ?? "—" }}</dd>
           </div>
         </dl>
-        <p v-if="job !== null && job.error_message" class="job-error">
-          处理失败原因：{{ job.error_message }}
+        <p
+          v-if="recognition?.hint"
+          class="recognition-hint"
+          data-testid="detail-recognition-hint"
+        >
+          {{ recognition.hint }}
         </p>
-        <p v-if="props.material.parse_error" class="job-error">
-          文件解析失败原因：{{ props.material.parse_error }}
+        <p v-if="parseFailureText !== null" class="job-error" data-testid="detail-parse-failure">
+          {{ parseFailureText }}
         </p>
       </section>
 
@@ -189,6 +203,13 @@ const statusText = computed(() =>
   font-size: 12px;
   color: var(--rm-text-strong);
   overflow-wrap: anywhere;
+}
+
+.recognition-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--rm-text-secondary);
+  line-height: 1.6;
 }
 
 .job-error {

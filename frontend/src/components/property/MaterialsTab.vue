@@ -18,9 +18,18 @@ import { fetchAllPages } from "../../utils/paging"
 import { describeApiError, isConflictError, isNotFoundError } from "../../utils/errors"
 import { confirmAction } from "../../utils/confirm"
 import { canOfferReextract, formatMaterialSize, isImageMaterial, materialFormatLabel } from "../../utils/materials"
+import {
+  cardRecognition,
+  materialUploadFeedback,
+  safeParseFailureText,
+  shouldPollMaterialList,
+  type MaterialRecognitionView,
+} from "../../utils/materialRecognition"
+import { createBackoffPoller } from "../../utils/backoffPoller"
 import { JOB_STATUS_TEXT } from "../../types/enums"
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
+import StatusBadge from "../StatusBadge.vue"
 import MaterialDeleteDialog from "./MaterialDeleteDialog.vue"
 import MaterialDetailDrawer from "./MaterialDetailDrawer.vue"
 import MaterialLinkDialog from "./MaterialLinkDialog.vue"
@@ -44,6 +53,7 @@ const loading = ref(false)
 const refreshing = ref(false)
 const error = ref<string | null>(null)
 const extractStates = reactive<Record<string, ExtractState>>({})
+const pollPaused = ref(false)
 
 const detailId = ref<string | null>(null)
 const linkId = ref<string | null>(null)
@@ -65,16 +75,24 @@ const deleteMaterial = computed(() => findMaterial(deleteId.value))
 const activeMaterials = computed(() => materials.value.filter((material) => !material.is_deleted))
 const deletedMaterials = computed(() => materials.value.filter((material) => material.is_deleted))
 
+/** 列表级批量刷新信号：只复用材料列表接口（含 latest_job），不按材料逐条请求任务 */
+const hasActiveRecognitionJobs = computed(() => shouldPollMaterialList(materials.value))
+
 function formatDateTime(iso: string): string {
   return iso.replace("T", " ").slice(0, 16)
 }
 
-async function loadMaterials(silent = false): Promise<void> {
+function viewFor(material: Material): MaterialRecognitionView | null {
+  return cardRecognition(material)
+}
+
+async function loadMaterials(silent = false, fromPoll = false): Promise<void> {
   if (props.pid === "") {
     error.value = "缺少房源标识，无法加载材料"
     materials.value = []
     loading.value = false
     refreshing.value = false
+    syncMaterialPolling()
     return
   }
   requestSeq += 1
@@ -99,7 +117,9 @@ async function loadMaterials(silent = false): Promise<void> {
       return
     }
     if (silent) {
-      ElMessage.error(describeApiError(err))
+      if (!fromPoll) {
+        ElMessage.error(describeApiError(err))
+      }
     } else {
       materials.value = []
       error.value = describeApiError(err)
@@ -108,8 +128,54 @@ async function loadMaterials(silent = false): Promise<void> {
     if (seq === requestSeq) {
       loading.value = false
       refreshing.value = false
+      syncMaterialPolling()
     }
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * 材料列表级轮询
+ *
+ * 仅当列表中存在真实 queued/running 的 extract_material 任务时，按退避节奏
+ * 重新读取当前材料列表（一次批量请求，复用每条记录的 latest_job）。
+ * 任务结束即停止；长时间排队达到上限后暂停，由用户手动刷新恢复；
+ * 组件卸载/切换房源后不再产生请求。
+ * ------------------------------------------------------------------------- */
+
+const MATERIAL_POLL_INITIAL_MS = 2000
+const MATERIAL_POLL_MAX_MS = 15000
+const MATERIAL_POLL_MAX_ATTEMPTS = 10
+const MATERIAL_POLL_MAX_DURATION_MS = 120000
+
+const materialPoller = createBackoffPoller({
+  initialDelayMs: MATERIAL_POLL_INITIAL_MS,
+  maxDelayMs: MATERIAL_POLL_MAX_MS,
+  maxAttempts: MATERIAL_POLL_MAX_ATTEMPTS,
+  maxDurationMs: MATERIAL_POLL_MAX_DURATION_MS,
+  isActive: () => hasActiveRecognitionJobs.value,
+  tick: () => loadMaterials(true, true),
+  onPause: () => {
+    pollPaused.value = true
+  },
+})
+
+function syncMaterialPolling(): void {
+  if (hasActiveRecognitionJobs.value) {
+    materialPoller.setActive(true)
+  } else {
+    materialPoller.setActive(false)
+    pollPaused.value = false
+  }
+}
+
+function resetMaterialPolling(): void {
+  pollPaused.value = false
+  materialPoller.setActive(false)
+}
+
+function refreshMaterials(): void {
+  resetMaterialPolling()
+  void loadMaterials(true)
 }
 
 /* ---------------------------------------------------------------------------
@@ -126,6 +192,31 @@ const EXTRACT_POLL_MAX_MS = 8000
 const EXTRACT_POLL_DEADLINE_MS = 30000
 
 const extractTokens = new Map<string, number>()
+const extractTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function scheduleExtractPoll(materialId: string, run: () => void, delay: number): void {
+  clearExtractTimer(materialId)
+  const timer = setTimeout(() => {
+    extractTimers.delete(materialId)
+    run()
+  }, delay)
+  extractTimers.set(materialId, timer)
+}
+
+function clearExtractTimer(materialId: string): void {
+  const timer = extractTimers.get(materialId)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    extractTimers.delete(materialId)
+  }
+}
+
+function clearAllExtractTimers(): void {
+  for (const timer of extractTimers.values()) {
+    clearTimeout(timer)
+  }
+  extractTimers.clear()
+}
 
 function ensureExtractState(materialId: string): ExtractState {
   let state = extractStates[materialId]
@@ -211,13 +302,14 @@ async function pollExtractJob(
     if (job === null) {
       // 任务刚受理、材料 latest_job 尚未挂上：按排队继续等待，不伪造结果
       state.status = "queued"
-      state.message = "任务已受理，正在等待后端状态…"
+      state.message = "任务已受理，正在等待状态更新…"
       if (Date.now() - startedAt >= EXTRACT_POLL_DEADLINE_MS) {
-        state.message = "任务仍在处理中，可稍后刷新材料查看结果。"
+        state.message = "任务仍在排队或处理中，可稍后刷新材料查看结果。"
         state.active = false
         return
       }
-      setTimeout(
+      scheduleExtractPoll(
+        materialId,
         () => void pollExtractJob(materialId, jobId, token, startedAt, Math.min(EXTRACT_POLL_MAX_MS, Math.round(delay * 1.5))),
         delay,
       )
@@ -225,28 +317,33 @@ async function pollExtractJob(
     }
     state.status = job.status
     if (job.status === "queued" || job.status === "running") {
-      state.message = "正在处理…"
+      state.message = job.status === "queued" ? "等待智能识别…" : "正在识别…"
       if (Date.now() - startedAt >= EXTRACT_POLL_DEADLINE_MS) {
-        state.message = "任务仍在处理中，可稍后刷新材料查看结果。"
+        state.message = "任务仍在排队或处理中，可稍后刷新材料查看结果。"
         state.active = false
         return
       }
-      setTimeout(
+      scheduleExtractPoll(
+        materialId,
         () => void pollExtractJob(materialId, jobId, token, startedAt, Math.min(EXTRACT_POLL_MAX_MS, Math.round(delay * 1.5))),
         delay,
       )
       return
     }
     if (job.status === "succeeded") {
-      state.message = "识别任务已完成，材料状态已刷新。"
+      state.message = "智能识别已完成，材料状态已刷新。"
       state.active = false
       await loadMaterials(true)
       return
     }
     state.active = false
-    state.error =
-      job.error_message?.trim() ||
-      `提取任务${JOB_STATUS_TEXT[job.status]}，可稍后重试。`
+    if (job.status === "cancelled") {
+      state.error = "智能识别任务已取消，可稍后重试。"
+    } else if (job.status === "failed" || job.status === "needs_manual") {
+      state.error = "智能识别未完成，可稍后重试或直接手动维护房源信息。"
+    } else {
+      state.error = `智能识别${JOB_STATUS_TEXT[job.status]}，可稍后重试。`
+    }
     await loadMaterials(true)
   } catch (err) {
     if ((extractTokens.get(materialId) ?? 0) === token) {
@@ -274,6 +371,7 @@ async function reextract(material: Material): Promise<void> {
   const state = ensureExtractState(material.id)
   const token = (extractTokens.get(material.id) ?? 0) + 1
   extractTokens.set(material.id, token)
+  clearExtractTimer(material.id)
   state.active = true
   state.jobId = null
   state.status = null
@@ -298,9 +396,10 @@ async function reextract(material: Material): Promise<void> {
     state.jobId = response.body.job_id
     state.status = "queued"
     state.message = response.body.replayed
-      ? "已有提取任务在处理中，继续跟踪状态…"
+      ? "已有识别任务在处理中，继续跟踪状态…"
       : "识别任务已受理，正在跟踪状态…"
-    setTimeout(
+    scheduleExtractPoll(
+      material.id,
       () => void pollExtractJob(material.id, response.body?.job_id ?? "", token, Date.now(), EXTRACT_POLL_INITIAL_MS),
       EXTRACT_POLL_INITIAL_MS,
     )
@@ -315,12 +414,15 @@ async function reextract(material: Material): Promise<void> {
 }
 
 function onUploaded(material: Material): void {
+  const feedback = materialUploadFeedback(material)
   if (isImageMaterial(material)) {
-    ElMessage.success("图片已保存（不解析）；材料列表已更新")
+    ElMessage.success(feedback)
+  } else if (material.parse_status === "parse_failed") {
+    ElMessage.warning(feedback)
   } else {
-    ElMessage.success("材料已上传，处理任务已受理；解析状态以列表为准")
+    ElMessage.success(feedback)
   }
-  void loadMaterials(true)
+  refreshMaterials()
 }
 
 function onDeleted(materialId: string): void {
@@ -330,7 +432,7 @@ function onDeleted(materialId: string): void {
   if (linkId.value === materialId) {
     linkId.value = null
   }
-  void loadMaterials(true)
+  refreshMaterials()
 }
 
 function openDetail(material: Material): void {
@@ -361,6 +463,7 @@ watch(
   () => props.pid,
   () => {
     requestSeq += 1
+    resetMaterialPolling()
     materials.value = []
     loading.value = false
     refreshing.value = false
@@ -369,6 +472,7 @@ watch(
       delete extractStates[key]
     }
     extractTokens.clear()
+    clearAllExtractTimers()
     detailId.value = null
     linkId.value = null
     deleteId.value = null
@@ -379,6 +483,8 @@ watch(
 
 onBeforeUnmount(() => {
   requestSeq += 1
+  materialPoller.stop()
+  clearAllExtractTimers()
   for (const materialId of Array.from(extractTokens.keys())) {
     extractTokens.set(materialId, (extractTokens.get(materialId) ?? 0) + 1)
   }
@@ -391,7 +497,16 @@ onBeforeUnmount(() => {
 
     <header class="list-head">
       <h4 class="list-title">文件列表</h4>
-      <el-button size="small" :loading="refreshing" @click="loadMaterials(true)">刷新</el-button>
+      <div class="list-head-right">
+        <span
+          v-if="pollPaused && hasActiveRecognitionJobs"
+          class="poll-paused-hint"
+          data-testid="material-poll-paused"
+        >
+          自动刷新已暂停
+        </span>
+        <el-button size="small" :loading="refreshing" @click="refreshMaterials">刷新</el-button>
+      </div>
     </header>
 
     <p v-if="loading" class="materials-loading">正在加载材料…</p>
@@ -431,13 +546,38 @@ onBeforeUnmount(() => {
             <MaterialStatusBadge :material="material" />
           </header>
 
+          <p
+            v-if="material.parse_status === 'parse_failed'"
+            class="material-parse-error"
+            data-testid="material-parse-failure"
+          >
+            {{ safeParseFailureText(material.parse_error) }}
+          </p>
+
+          <template v-if="viewFor(material) !== null">
+            <div class="material-recognition">
+              <StatusBadge
+                :text="viewFor(material)?.label ?? ''"
+                :tone="viewFor(material)?.tone ?? 'neutral'"
+                data-testid="material-recognition-status"
+              />
+            </div>
+            <p
+              v-if="viewFor(material)?.hint"
+              class="material-recognition-hint"
+              :class="{ 'material-recognition-hint-queued': viewFor(material)?.kind === 'queued' }"
+              data-testid="material-recognition-hint"
+            >
+              {{ viewFor(material)?.hint }}
+            </p>
+          </template>
+
           <p v-if="extractStateText(material) !== ''" class="material-job">
             重新识别：{{ extractStateText(material) }}
           </p>
           <p v-if="extractStates[material.id]?.error" class="material-parse-error">
             {{ extractStates[material.id]?.error }}
           </p>
-          <p v-if="material.parse_error" class="material-parse-error">{{ material.parse_error }}</p>
 
           <div class="material-actions">
             <el-button size="small" text type="primary" @click="openDetail(material)">查看详情</el-button>
@@ -501,7 +641,7 @@ onBeforeUnmount(() => {
       :material="linkMaterial"
       :pid="pid"
       @close="closeLink"
-      @changed="loadMaterials(true)"
+      @changed="refreshMaterials"
     />
 
     <MaterialDeleteDialog
@@ -534,6 +674,17 @@ onBeforeUnmount(() => {
   color: var(--rm-text-strong);
   font-size: 14px;
   font-weight: 700;
+}
+
+.list-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.poll-paused-hint {
+  color: var(--rm-text-muted);
+  font-size: 11.5px;
 }
 
 .materials-loading {
@@ -629,6 +780,25 @@ onBeforeUnmount(() => {
   font-size: 11px;
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.material-recognition {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.material-recognition-hint {
+  margin: 0;
+  color: var(--rm-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.material-recognition-hint-queued {
+  max-width: 760px;
 }
 
 .material-job {

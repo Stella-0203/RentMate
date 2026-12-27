@@ -28,6 +28,15 @@ import {
   VERIFICATION_TASK_STATUS_TEXT,
 } from "../../utils/verifications"
 import {
+  deriveRetrievalKind,
+  retrievalStatusLabel,
+  verificationItemPreview,
+  verificationItemSourceText,
+  verificationRetrievalBadge,
+  verificationTaskNotice,
+  type RetrievalKind,
+} from "../../utils/verificationRetrieval"
+import {
   JOB_STATUS_TEXT,
   VERIFICATION_ITEM_CODE_TEXT,
   VERIFICATION_TEXT_MATCH_TEXT,
@@ -104,6 +113,18 @@ const contractJobs = computed(() =>
  */
 const contractJob = computed<Job | null>(() =>
   contractJobs.value.length === 1 ? (contractJobs.value[0] ?? null) : null,
+)
+
+/**
+ * 自动检索状态只由关联的合同检索 Job 证明；加载中、无 Job、多条 Job 或
+ * 读取失败均为“状态未知”，不能据此声称已经检索过合同。
+ */
+const retrievalKind = computed<RetrievalKind>(() =>
+  deriveRetrievalKind(contractJobs.value, taskJobsLoading.value, taskJobsError.value),
+)
+
+const taskNotice = computed<string | null>(() =>
+  task.value === null ? null : verificationTaskNotice(task.value.status, retrievalKind.value),
 )
 
 const canRecheck = computed(
@@ -247,9 +268,9 @@ async function selectTask(id: string): Promise<void> {
     }
     task.value = response.body
     void loadMaterial(response.body.material_id)
-    if (response.body.status === "processing") {
-      void loadTaskJobs(response.body.id)
-    }
+    // 任何任务状态下都读取关联检索 Job，区分人工处置与自动检索是否完成；
+    // 重核入口仍严格由 canRecheck（仅 processing + failed/cancelled）控制。
+    void loadTaskJobs(response.body.id)
   } catch (err) {
     if (seq !== taskSeq) {
       return
@@ -302,8 +323,8 @@ async function loadTasks(silent = false): Promise<void> {
         : tasks.value[0].id)
     if (target !== selectedId.value || task.value === null) {
       await selectTask(target)
-    } else if (task.value.status === "processing") {
-      // 刷新列表时同步刷新关联 Job 状态，避免按钮停留在旧判断。
+    } else {
+      // 刷新列表时同步刷新关联 Job 状态，避免按钮/自动检索提示停留在旧判断。
       void loadTaskJobs(target)
     }
   } catch (err) {
@@ -319,10 +340,18 @@ async function loadTasks(silent = false): Promise<void> {
 }
 
 function itemPreview(item: VerificationItem): string {
-  if (!item.found) {
-    return item.display_hint?.trim() || "未检索到相关条款（可手动补充）"
+  return verificationItemPreview(item, retrievalKind.value)
+}
+
+function autoBadge(item: VerificationItem): { text: string; tone: "neutral" | "brand" | "info" | "success" | "warning" | "danger" } {
+  return verificationRetrievalBadge(retrievalKind.value, item)
+}
+
+function itemSourceText(item: VerificationItem): string | null {
+  if (retrievalKind.value !== "succeeded") {
+    return null
   }
-  return item.excerpt?.trim() || item.display_hint?.trim() || "已找到相关条款"
+  return verificationItemSourceText(item)
 }
 
 function itemEvidenceCount(item: VerificationItem): number {
@@ -525,6 +554,16 @@ onBeforeUnmount(() => {
                 <p class="detail-meta">
                   任务 {{ shortId(task.id) }} · 共 {{ taskItemCount }} 项
                 </p>
+                <p class="detail-meta" data-testid="verification-retrieval-state">
+                  自动检索：{{ retrievalStatusLabel(retrievalKind) }}
+                </p>
+                <p
+                  v-if="taskNotice !== null"
+                  class="detail-note task-notice"
+                  data-testid="verification-task-notice"
+                >
+                  {{ taskNotice }}
+                </p>
                 <div v-if="task.status === 'processing'" class="detail-actions">
                   <el-button v-if="canRecheck" size="small" :loading="rechecking" @click="recheckTask">
                     重新核对
@@ -587,8 +626,9 @@ onBeforeUnmount(() => {
                       :tone="verificationDispositionTone(item.disposition)"
                     />
                     <StatusBadge
-                      :text="item.found ? '已找到相关条款' : '未检索到相关条款'"
-                      :tone="item.found ? 'success' : 'warning'"
+                      :text="autoBadge(item).text"
+                      :tone="autoBadge(item).tone"
+                      data-testid="verification-auto-badge"
                     />
                     <StatusBadge
                       v-if="item.text_match"
@@ -596,12 +636,15 @@ onBeforeUnmount(() => {
                       :tone="verificationTextMatchTone(item.text_match)"
                     />
                   </span>
-                  <span class="item-preview">{{ itemPreview(item) }}</span>
+                  <span class="item-preview" data-testid="verification-item-preview">
+                    {{ itemPreview(item) }}
+                  </span>
                   <span class="item-meta">
                     <template v-if="item.archive_link_status === 'linked'">已关联档案 · </template>
                     <template v-else>未关联档案 · </template>
                     <template v-if="item.archive_value">档案值：{{ item.archive_value }} · </template>
                     证据 {{ itemEvidenceCount(item) }} 条
+                    <template v-if="itemSourceText(item) !== null"> · {{ itemSourceText(item) }}</template>
                   </span>
                 </button>
                 <button type="button" class="item-action" @click="itemId = item.id">查看详情</button>
@@ -636,6 +679,7 @@ onBeforeUnmount(() => {
       :item-id="itemId"
       :pid="pid"
       :task-status="task?.status"
+      :retrieval-kind="retrievalKind"
       @close="itemId = null"
       @updated="onItemUpdated"
     />
@@ -793,6 +837,10 @@ onBeforeUnmount(() => {
   margin: 4px 0 0;
   font-size: 12px;
   color: var(--rm-text-muted);
+}
+
+.task-notice {
+  line-height: 1.6;
 }
 
 .unlinked-claims {

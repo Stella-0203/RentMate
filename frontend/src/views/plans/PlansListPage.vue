@@ -45,6 +45,8 @@ const loadError = ref<string | null>(null)
 /** 分区：仅对当前页 items 按 is_demo 分类 */
 const ownPlans = computed(() => plans.value.filter((plan) => !plan.is_demo))
 const demoPlans = computed(() => plans.value.filter((plan) => plan.is_demo))
+/** 仅当当前页存在真实演示计划时渲染演示分区；生产环境普通用户无演示数据时不显示空分区 */
+const showDemoSection = computed(() => demoPlans.value.length > 0)
 const showOverallEmpty = computed(
   () => !loading.value && loadError.value === null && total.value === 0,
 )
@@ -233,7 +235,7 @@ async function handleCreate(): Promise<void> {
       </div>
 
       <template v-else>
-        <section class="plan-section">
+        <section class="plan-section" data-testid="own-plans-section">
           <h2>自有计划</h2>
           <div v-if="ownPlans.length === 0" class="section-empty">当前页暂无自有计划</div>
           <div v-else class="plan-grid">
@@ -254,11 +256,10 @@ async function handleCreate(): Promise<void> {
           </div>
         </section>
 
-        <section class="plan-section">
+        <section v-if="showDemoSection" class="plan-section" data-testid="demo-plans-section">
           <h2>演示计划</h2>
           <p class="section-hint">这些是系统内置的示例数据，可以点开查看完整流程。</p>
-          <div v-if="demoPlans.length === 0" class="section-empty">当前页暂无演示计划</div>
-          <div v-else class="plan-grid">
+          <div class="plan-grid">
             <el-card
               v-for="plan in demoPlans"
               :key="plan.id"

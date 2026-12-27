@@ -19,6 +19,13 @@ import { confirmAction } from "../../utils/confirm"
 import { fetchAllPages } from "../../utils/paging"
 import { verificationDispositionLabel, verificationDispositionTone, verificationTextMatchTone } from "../../utils/verifications"
 import {
+  verificationExcerptEmptyText,
+  verificationItemDisplayHint,
+  verificationItemSourceText,
+  verificationRetrievalResultText,
+  type RetrievalKind,
+} from "../../utils/verificationRetrieval"
+import {
   ITEM_CONFIRM_STATUS_TEXT,
   VERIFICATION_EVIDENCE_ROLE_TEXT,
   VERIFICATION_ITEM_CODE_TEXT,
@@ -29,11 +36,16 @@ import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
 import type { Item, VerificationItem, VerificationTaskStatus } from "../../types/api"
 
-const props = defineProps<{
-  itemId: string | null
-  pid: string
-  taskStatus?: VerificationTaskStatus
-}>()
+const props = withDefaults(
+  defineProps<{
+    itemId: string | null
+    pid: string
+    taskStatus?: VerificationTaskStatus
+    /** 关联自动检索 Job 的真实状态；未知时保持中性提示 */
+    retrievalKind?: RetrievalKind
+  }>(),
+  { retrievalKind: "unknown" },
+)
 const emit = defineEmits<{
   (event: "close"): void
   (event: "updated", item: VerificationItem): void
@@ -63,6 +75,22 @@ let archiveSeq = 0
 
 const canEdit = computed(
   () => props.taskStatus === "processing" && item.value?.disposition === "pending",
+)
+
+const retrievalResult = computed(() =>
+  item.value === null ? "" : verificationRetrievalResultText(props.retrievalKind, item.value),
+)
+
+const displayHintText = computed(() =>
+  item.value === null ? null : verificationItemDisplayHint(item.value, props.retrievalKind),
+)
+
+const excerptEmptyText = computed(() => verificationExcerptEmptyText(props.retrievalKind))
+
+const excerptSourceText = computed(() =>
+  item.value === null || props.retrievalKind !== "succeeded"
+    ? null
+    : verificationItemSourceText(item.value),
 )
 
 function formatLocator(locator: VerificationItem["locator"]): string {
@@ -330,7 +358,7 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
           <dl class="meta-list">
             <div class="meta-row">
               <dt>检索结果</dt>
-              <dd>{{ item.found ? "已检索到相关条款" : "未检索到相关条款" }}</dd>
+              <dd data-testid="verification-item-retrieval-result">{{ retrievalResult }}</dd>
             </div>
             <div class="meta-row">
               <dt>字面判断</dt>
@@ -348,13 +376,21 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
               <dd>{{ formatLocator(item.locator) }}</dd>
             </div>
           </dl>
-          <p v-if="item.display_hint" class="hint-text">{{ item.display_hint }}</p>
+          <p v-if="displayHintText !== null" class="hint-text">{{ displayHintText }}</p>
         </section>
 
         <section class="drawer-section" aria-label="合同摘录">
           <h4 class="section-title">合同里的相关原文</h4>
           <p v-if="item.excerpt" class="excerpt">{{ item.excerpt }}</p>
-          <EmptyState v-else title="没有摘录" description="未检索到相关条款时不提供摘录。" compact />
+          <EmptyState
+            v-else
+            title="没有摘录"
+            :description="excerptEmptyText"
+            compact
+          />
+          <p v-if="excerptSourceText !== null" class="excerpt-source" data-testid="verification-excerpt-source">
+            {{ excerptSourceText }}
+          </p>
           <p v-if="item.manual_excerpt" class="manual-excerpt">
             手填摘录：{{ item.manual_excerpt }}
           </p>
@@ -682,6 +718,13 @@ watch(() => props.itemId, () => void loadItem(), { immediate: true })
   line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.excerpt-source {
+  margin: 0;
+  font-size: 12px;
+  color: var(--rm-text-secondary);
+  line-height: 1.6;
 }
 
 .manual-excerpt {
