@@ -21,9 +21,11 @@ from app.modules.agent.budget import (
 from app.modules.agent.llm import (
     CALL_TIMEOUT_SECONDS,
     FAILURE_CONFIG,
+    FAILURE_INPUT_TOO_LARGE,
     FAILURE_SCHEMA,
     FAILURE_SERVER,
     FAILURE_UNSUPPORTED,
+    MAX_CONTEXT_CHARS,
     RETRYABLE,
     AgentContext,
     AgentResult,
@@ -33,6 +35,11 @@ from app.modules.agent.llm import (
 )
 from app.modules.agent.prompting import PROMPT_VERSION
 from app.modules.agent.schemas import Claims, ContractItems, MaterialCandidates
+from app.shared.ai_store import (
+    DEFAULT_BASE_URL,
+    is_synthetic_test_key,
+    validate_base_url,
+)
 
 _OUTPUT_MODELS: dict[str, type[BaseModel]] = {
     "extract_material": MaterialCandidates,
@@ -67,10 +74,14 @@ class AgentGateway:
         model: ModelCompletion,
         *,
         budget_factory: Callable[[Any], CallBudget] | None = None,
+        allow_mock_base_url: bool = False,
+        request_guard: Callable[[AgentContext, Any], str | None] | None = None,
     ) -> None:
         self._settings = settings
         self._model = model
         self._budget_factory = budget_factory
+        self._allow_mock_base_url = allow_mock_base_url
+        self._request_guard = request_guard
 
     def execute(
         self,
@@ -85,7 +96,7 @@ class AgentGateway:
         budget = self._budget_for(job)
         model = _OUTPUT_MODELS[context.task_type]
         audits: list[_Audit] = []
-        raw = self._complete(context, None, renew, audits, budget)
+        raw = self._complete(context, None, renew, audits, budget, job=job)
         if isinstance(raw, AgentResult):
             # A truncated provider response is a schema failure for the public
             # API, but it is non-retryable: the repair call would repeat the
@@ -93,7 +104,9 @@ class AgentGateway:
             # repaired once, and the repair itself must pass the same budget.
             if raw.failure != FAILURE_SCHEMA or not raw.retryable:
                 return raw
-            raw = self._complete(context, _JSON_REPAIR_NOTE, renew, audits, budget)
+            raw = self._complete(
+                context, _JSON_REPAIR_NOTE, renew, audits, budget, job=job
+            )
             if isinstance(raw, AgentResult):
                 return raw
             return self._validate(
@@ -104,6 +117,7 @@ class AgentGateway:
                 renew=renew,
                 audits=audits,
                 budget=budget,
+                job=job,
             )
         return self._validate(
             context,
@@ -113,6 +127,7 @@ class AgentGateway:
             renew=renew,
             audits=audits,
             budget=budget,
+            job=job,
         )
 
     def _budget_for(self, job: Any | None) -> CallBudget:
@@ -132,6 +147,7 @@ class AgentGateway:
         renew: Callable[[], bool] | None,
         audits: list[_Audit],
         budget: CallBudget,
+        job: Any | None = None,
     ) -> AgentResult:
         raw_count = _raw_candidate_count(context.task_type, raw)
         try:
@@ -139,7 +155,9 @@ class AgentGateway:
         except ValidationError as exc:
             if repaired:
                 return _schema_failure(audits, raw_count)
-            raw = self._complete(context, _schema_note(exc), renew, audits, budget)
+            raw = self._complete(
+                context, _schema_note(exc), renew, audits, budget, job=job
+            )
             if isinstance(raw, AgentResult):
                 return raw
             raw_count = _raw_candidate_count(context.task_type, raw)
@@ -164,6 +182,23 @@ class AgentGateway:
             return _config_failure(self._settings.llm_model)
         if not self._settings.llm_api_key.strip() or not self._settings.llm_model.strip():
             return _config_failure(self._settings.llm_model)
+        base_url = self._settings.llm_base_url.strip() or DEFAULT_BASE_URL
+        if not validate_base_url(base_url, allow_mock=self._allow_mock_base_url):
+            return _config_failure(self._settings.llm_model)
+        if self._allow_mock_base_url and not is_synthetic_test_key(
+            self._settings.llm_api_key.strip()
+        ):
+            return _config_failure(self._settings.llm_model)
+        if len(context.text) > MAX_CONTEXT_CHARS:
+            return AgentResult(
+                ok=False,
+                retryable=False,
+                failure=FAILURE_INPUT_TOO_LARGE,
+                candidates=(),
+                output=None,
+                model=self._settings.llm_model,
+                prompt_version=PROMPT_VERSION,
+            )
         return None
 
     def _complete(
@@ -173,9 +208,27 @@ class AgentGateway:
         renew: Callable[[], bool] | None,
         audits: list[_Audit],
         budget: CallBudget,
+        *,
+        job: Any | None = None,
     ) -> Mapping[str, Any] | AgentResult:
         if not _renew_ok(renew):
             return _lease_failure(audits, self._settings.llm_model)
+        if self._request_guard is not None:
+            try:
+                blocked = self._request_guard(context, job)
+            except Exception:
+                blocked = "authorization_invalid"
+            if blocked:
+                # Final pre-request check must not spend budget or call the
+                # provider. The handler persists this non-retryable failure.
+                return AgentResult(
+                    ok=False,
+                    retryable=False,
+                    failure=blocked,
+                    candidates=(),
+                    output=None,
+                    **_metadata(audits, self._settings.llm_model),
+                )
         try:
             budget.reserve()
         except ModelCallBudgetError as exc:

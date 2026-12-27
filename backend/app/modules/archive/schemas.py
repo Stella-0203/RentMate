@@ -27,6 +27,8 @@ class JobDTO(BaseModel):
     queued_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    authorized: bool = False
+    authorization_generation: str | None = None
 
     @field_serializer("queued_at", "started_at", "finished_at")
     def _time(self, value: datetime | None) -> str | None:
@@ -155,6 +157,11 @@ def job_dto(row: dict[str, Any], *, replayed: bool) -> JobDTO:
         queued_at=row.get("created_at"),
         started_at=row.get("started_at"),
         finished_at=row.get("finished_at"),
+        authorized=(
+            row.get("authorized_at") is not None
+            and row.get("authorized_by") == row.get("user_id")
+        ),
+        authorization_generation=row.get("authorization_generation"),
     )
 
 

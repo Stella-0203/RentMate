@@ -10,6 +10,8 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+import httpx
+
 from app.core.settings import Settings
 from app.modules.agent.llm import (
     AgentContext,
@@ -23,8 +25,13 @@ from app.modules.agent.llm import (
     ModelCallError,
     ModelOutput,
 )
+from app.shared.ai_store import (
+    DEFAULT_BASE_URL,
+    is_synthetic_test_key,
+    validate_base_url,
+)
 
-_DEFAULT_BASE_URL = "https://api.deepseek.com"
+_DEFAULT_BASE_URL = DEFAULT_BASE_URL
 # These values are part of the formal request, not an E2E-only wrapper. The
 # B3.9 validation showed that DeepSeek Thinking Mode must be off and that a
 # medium material needs a 4096-token output cap to avoid truncation.
@@ -43,9 +50,16 @@ _REPAIR_PREFIX = (
 class DeepSeekCompletion:
     """One synchronous DeepSeek Chat Completions call per invocation."""
 
-    def __init__(self, settings: Settings, client: Any | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        client: Any | None = None,
+        *,
+        allow_mock_base_url: bool = False,
+    ) -> None:
         self._settings = settings
         self._client = client
+        self._allow_mock_base_url = allow_mock_base_url
 
     def complete(
         self,
@@ -54,6 +68,9 @@ class DeepSeekCompletion:
         repair_error: str | None,
         timeout_seconds: float,
     ) -> Mapping[str, Any]:
+        endpoint_error = self._endpoint_error()
+        if endpoint_error is not None:
+            raise ModelCallError(endpoint_error)
         client = self._client
         if client is None:
             client = self._build_client()
@@ -154,18 +171,43 @@ class DeepSeekCompletion:
         except Exception as exc:
             raise ModelCallError(_classify_error(exc)) from exc
 
+    def _endpoint_error(self) -> str | None:
+        base_url = self._base_url()
+        if not validate_base_url(
+            base_url, allow_mock=self._allow_mock_base_url
+        ):
+            return FAILURE_CONFIG
+        if self._allow_mock_base_url and not is_synthetic_test_key(
+            self._settings.llm_api_key.strip()
+        ):
+            return FAILURE_CONFIG
+        return None
+
     def _build_client(self) -> Any:
         try:
             from openai import OpenAI
         except ImportError as exc:
             raise ModelCallError(FAILURE_CONFIG) from exc
+        http_client: httpx.Client | None = None
         try:
+            # Never forward credentials/body through an HTTP redirect to an
+            # unapproved host. A 3xx response is classified as config failure.
+            http_client = httpx.Client(
+                follow_redirects=False,
+                trust_env=not self._allow_mock_base_url,
+            )
             return OpenAI(
                 api_key=self._settings.llm_api_key,
                 base_url=self._base_url(),
                 max_retries=0,
+                http_client=http_client,
             )
         except Exception as exc:
+            if http_client is not None:
+                try:
+                    http_client.close()
+                except Exception:
+                    pass
             raise ModelCallError(FAILURE_CONFIG) from exc
 
     def _base_url(self) -> str:
@@ -236,6 +278,8 @@ def _classify_error(exc: Exception) -> str:
         return FAILURE_UNAUTHORIZED
     if status == 403 or "permission" in name or "forbidden" in name:
         return FAILURE_FORBIDDEN
+    if status in (301, 302, 303, 307, 308):
+        return FAILURE_CONFIG
     if status in (400, 404, 422):
         return FAILURE_CONFIG
     if isinstance(status, int) and 500 <= status < 600:

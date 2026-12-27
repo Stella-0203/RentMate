@@ -29,6 +29,7 @@ import {
 } from "../../utils/verifications"
 import {
   deriveRetrievalKind,
+  retrievalIsAuthorizationActionable,
   retrievalStatusLabel,
   verificationItemPreview,
   verificationItemSourceText,
@@ -36,6 +37,8 @@ import {
   verificationTaskNotice,
   type RetrievalKind,
 } from "../../utils/verificationRetrieval"
+import { aiStateGuidance } from "../../utils/aiStatus"
+import { aiRuntimeState, refreshAiStatus } from "../../stores/ai"
 import {
   JOB_STATUS_TEXT,
   VERIFICATION_ITEM_CODE_TEXT,
@@ -48,8 +51,10 @@ import MaterialDetailDrawer from "./MaterialDetailDrawer.vue"
 import MaterialStatusBadge from "./MaterialStatusBadge.vue"
 import VerificationCreateDialog from "./VerificationCreateDialog.vue"
 import VerificationItemDrawer from "./VerificationItemDrawer.vue"
+import AiAuthorizeDialog from "../AiAuthorizeDialog.vue"
 import type {
   Job,
+  JobAuthorizationResult,
   Material,
   UnlinkedClaim,
   VerificationCreateResult,
@@ -82,6 +87,12 @@ const itemId = ref<string | null>(null)
 const createOpen = ref(false)
 const createdJobId = ref<string | null>(null)
 const rechecking = ref(false)
+const authorizeOpen = ref(false)
+const authorizing = ref(false)
+const authorizeError = ref<string | null>(null)
+const aiStatus = computed(() => aiRuntimeState.status)
+let jobPollTimer: ReturnType<typeof setTimeout> | null = null
+let jobPollToken = 0
 
 /**
  * E5：重新核对是否开放由关联 Job 状态决定，而不是 task.status。
@@ -120,8 +131,52 @@ const contractJob = computed<Job | null>(() =>
  * 读取失败均为“状态未知”，不能据此声称已经检索过合同。
  */
 const retrievalKind = computed<RetrievalKind>(() =>
-  deriveRetrievalKind(contractJobs.value, taskJobsLoading.value, taskJobsError.value),
+  deriveRetrievalKind(
+    contractJobs.value,
+    taskJobsLoading.value,
+    taskJobsError.value,
+    aiStatus.value,
+  ),
 )
+
+const canAuthorizeRetrieval = computed(
+  () =>
+    task.value !== null &&
+    task.value.status === "processing" &&
+    !taskJobsLoading.value &&
+    taskJobsError.value === null &&
+    contractJobs.value.length === 1 &&
+    contractJob.value !== null &&
+    retrievalIsAuthorizationActionable(retrievalKind.value),
+)
+
+const authorizeLabel = computed(() =>
+  retrievalKind.value === "stale" ? "重新授权自动检索" : "授权自动检索",
+)
+
+const retrievalGuidance = computed<string | null>(() => {
+  if (task.value === null || task.value.status !== "processing") {
+    return null
+  }
+  if (taskJobsLoading.value || taskJobsError.value !== null) {
+    return null
+  }
+  switch (retrievalKind.value) {
+    case "unauthorized":
+      return "自动检索只会生成核对参考，不会自动修改档案；调用外部模型前需要你明确授权并同意费用与隐私说明。"
+    case "stale":
+      return "智能识别配置或密钥已变更，旧授权不会自动执行；请重新授权本次任务。"
+    case "ai_unconfigured":
+    case "ai_unbound":
+    case "ai_disabled":
+    case "ai_unavailable":
+    case "ai_error":
+    case "ai_ineligible":
+      return aiStateGuidance(aiStatus.value)
+    default:
+      return null
+  }
+})
 
 const taskNotice = computed<string | null>(() =>
   task.value === null ? null : verificationTaskNotice(task.value.status, retrievalKind.value),
@@ -240,11 +295,67 @@ async function loadTaskJobs(verificationId: string): Promise<void> {
   } finally {
     if (seq === taskJobsSeq) {
       taskJobsLoading.value = false
+      scheduleJobPolling()
     }
   }
 }
 
-async function selectTask(id: string): Promise<void> {
+function stopJobPolling(): void {
+  jobPollToken += 1
+  if (jobPollTimer !== null) {
+    clearTimeout(jobPollTimer)
+    jobPollTimer = null
+  }
+}
+
+function scheduleJobPolling(): void {
+  if (jobPollTimer !== null) {
+    return
+  }
+  const id = selectedId.value
+  if (id === null || task.value?.status !== "processing") {
+    return
+  }
+  if (
+    taskJobsLoading.value ||
+    taskJobsError.value !== null ||
+    contractJobs.value.length !== 1 ||
+    (retrievalKind.value !== "queued" && retrievalKind.value !== "running")
+  ) {
+    return
+  }
+  const token = jobPollToken
+  jobPollTimer = setTimeout(() => {
+    jobPollTimer = null
+    if (token !== jobPollToken || selectedId.value !== id) {
+      return
+    }
+    void pollSelectedJob(id)
+  }, 2500)
+}
+
+async function pollSelectedJob(verificationId: string): Promise<void> {
+  if (selectedId.value !== verificationId) {
+    return
+  }
+  await loadTaskJobs(verificationId)
+  if (selectedId.value !== verificationId) {
+    return
+  }
+  if (
+    retrievalKind.value === "succeeded" ||
+    retrievalKind.value === "failed" ||
+    retrievalKind.value === "cancelled" ||
+    retrievalKind.value === "needs_manual"
+  ) {
+    await selectTask(verificationId, { keepCreated: true })
+  } else {
+    scheduleJobPolling()
+  }
+}
+
+async function selectTask(id: string, options?: { keepCreated?: boolean }): Promise<void> {
+  stopJobPolling()
   selectedId.value = id
   syncQuery(id)
   taskSeq += 1
@@ -257,6 +368,11 @@ async function selectTask(id: string): Promise<void> {
   taskJobs.value = []
   taskJobsError.value = null
   taskJobsLoading.value = false
+  authorizeOpen.value = false
+  authorizeError.value = null
+  if (options?.keepCreated !== true) {
+    createdJobId.value = null
+  }
   try {
     const response = await apiRequest<VerificationTask>({ path: `/verifications/${id}` })
     if (seq !== taskSeq) {
@@ -365,6 +481,46 @@ async function onVerificationCreated(verificationId: string, jobId: string): Pro
   await selectTask(verificationId)
 }
 
+function openAuthorizeRetrieval(): void {
+  if (!canAuthorizeRetrieval.value || contractJob.value === null) {
+    return
+  }
+  authorizeError.value = null
+  authorizeOpen.value = true
+  void refreshAiStatus()
+}
+
+function closeAuthorizeRetrieval(): void {
+  if (authorizing.value) {
+    return
+  }
+  authorizeOpen.value = false
+  authorizeError.value = null
+}
+
+async function confirmAuthorizeRetrieval(): Promise<void> {
+  const job = contractJob.value
+  if (authorizing.value || job === null || task.value === null) {
+    return
+  }
+  const verificationId = task.value.id
+  authorizing.value = true
+  authorizeError.value = null
+  try {
+    await apiRequest<JobAuthorizationResult>({
+      method: "POST",
+      path: `/jobs/${job.id}/authorize`,
+    })
+    authorizeOpen.value = false
+    await loadTaskJobs(verificationId)
+  } catch (err) {
+    authorizeError.value = describeApiError(err)
+    await loadTaskJobs(verificationId)
+  } finally {
+    authorizing.value = false
+  }
+}
+
 async function recheckTask(): Promise<void> {
   const current = task.value
   if (current === null || rechecking.value || !canRecheck.value) {
@@ -447,6 +603,9 @@ watch(
     taskJobs.value = []
     taskJobsError.value = null
     taskJobsLoading.value = false
+    authorizeOpen.value = false
+    authorizeError.value = null
+    stopJobPolling()
     void loadTasks()
   },
   { immediate: true },
@@ -470,6 +629,7 @@ onBeforeUnmount(() => {
   taskSeq += 1
   materialSeq += 1
   taskJobsSeq += 1
+  stopJobPolling()
 })
 </script>
 
@@ -564,11 +724,34 @@ onBeforeUnmount(() => {
                 >
                   {{ taskNotice }}
                 </p>
+                <p
+                  v-if="retrievalGuidance !== null"
+                  class="detail-note"
+                  data-testid="verification-ai-guidance"
+                >
+                  {{ retrievalGuidance }}
+                </p>
                 <div v-if="task.status === 'processing'" class="detail-actions">
+                  <el-button
+                    v-if="canAuthorizeRetrieval"
+                    size="small"
+                    type="primary"
+                    class="rm-brand-btn"
+                    :loading="authorizing || taskJobsLoading"
+                    data-testid="verification-retrieval-authorize"
+                    @click="openAuthorizeRetrieval"
+                  >
+                    {{ authorizeLabel }}
+                  </el-button>
                   <el-button v-if="canRecheck" size="small" :loading="rechecking" @click="recheckTask">
                     重新核对
                   </el-button>
-                  <p v-else class="detail-note">{{ recheckHint }}</p>
+                  <p
+                    v-if="!canAuthorizeRetrieval && !canRecheck"
+                    class="detail-note"
+                  >
+                    {{ recheckHint }}
+                  </p>
                 </div>
                 <p v-if="task.closed_reason === 'user_recheck'" class="detail-note">
                   该任务已被用户重新核对替代；新任务已另行创建。
@@ -667,7 +850,9 @@ onBeforeUnmount(() => {
 
             <p class="section-note">
               处置只记录你的判断，不修改档案，也不构成合同效力或签约安全结论。{{
-                createdJobId !== null ? " 本次核对任务已受理，可在“任务”入口查看详情。" : ""
+                createdJobId !== null
+                  ? " 本次核对任务已创建；自动检索需在任务中确认授权后才会调用外部模型。"
+                  : ""
               }}
             </p>
           </template>
@@ -689,6 +874,17 @@ onBeforeUnmount(() => {
       :pid="pid"
       @close="createOpen = false"
       @created="onVerificationCreated"
+    />
+    <AiAuthorizeDialog
+      :open="authorizeOpen"
+      context="verification"
+      :ai-status="aiStatus"
+      :job="contractJob"
+      :submitting="authorizing"
+      :error="authorizeError"
+      :status-loading="aiRuntimeState.loading"
+      @cancel="closeAuthorizeRetrieval"
+      @confirm="confirmAuthorizeRetrieval"
     />
   </div>
 </template>

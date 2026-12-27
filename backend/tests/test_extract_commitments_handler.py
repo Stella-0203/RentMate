@@ -25,6 +25,7 @@ from app.modules.agent.gateway import AgentGateway, FakeMaterialModel
 from app.modules.agent.jobs import ClaimedJob, enqueue, register_handler
 from app.modules.agent.llm import FAILURE_SERVER, AgentContext, ModelCallError
 from app.modules.identity.models import User
+from _ai_auth_support import active_scope, active_scope_or_none, authorize_job
 from app.worker_main import (
     register_extract_commitments_handler,
     run_claim_iteration,
@@ -67,6 +68,10 @@ CREATE TABLE agent_jobs (
     error_code varchar(32),
     payload jsonb NOT NULL,
     result_json jsonb,
+    authorized_at timestamptz,
+    authorized_by uuid,
+    authorization_fingerprint varchar(64),
+    authorization_generation varchar(64),
     enqueue_key varchar(200) NOT NULL,
     prompt_version varchar(32),
     model varchar(80),
@@ -131,12 +136,15 @@ def test_claim_iteration_runs_commitments_and_clears_viewing_source(
 
     register_extract_commitments_handler(_source(version_id), _gateway(model))
     now = datetime.now(timezone.utc)
+    owner_id, generation = active_scope(db, ("extract_commitments",))
     status = run_claim_iteration(
         db,
         "worker-claim",
         now,
         callback=callback,
         clock=lambda: now,
+        authorized_user_id=owner_id,
+        authorization_generation=generation,
     )
     assert status is not None and status.outcome == "succeeded"
     assert seen == {"target_id": version_id, "sources": [None]}
@@ -462,7 +470,15 @@ def _run(
 ):
     register_extract_commitments_handler(source, _gateway(model))
     now = moment or datetime.now(timezone.utc)
-    return run_commitments_iteration(factory, _WORKER, now, clock=lambda: now)
+    scope = active_scope_or_none(factory, ("extract_commitments",))
+    return run_commitments_iteration(
+        factory,
+        _WORKER,
+        now,
+        clock=lambda: now,
+        authorized_user_id=scope[0] if scope else None,
+        authorization_generation=scope[1] if scope else None,
+    )
 
 
 def _gateway(model: object) -> AgentGateway:
@@ -575,6 +591,8 @@ def _enqueue(
             enqueue_key=key,
             payload={} if payload is None else payload,
         )
+        if task_type != "cleanup_material_file":
+            authorize_job(session, result.id, user_id)
     return result.id
 
 

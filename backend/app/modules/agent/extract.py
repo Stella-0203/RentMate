@@ -64,7 +64,7 @@ def make_extract_material_handler(
             return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
         if len(context.property_ids) != 1:
             return HandlerResult(action="cancel", last_error=_TARGET_INVALID)
-        prompted = compose_context_text("extract_material", _caller_text(context))
+        prompted = compose_context_text("extract_material", caller_text(context))
         result = gateway.execute(
             AgentContext(task_type="extract_material", text=prompted),
             renew=_renew,
@@ -104,7 +104,7 @@ def _failure_detail(result: object, code: str) -> str:
     return code
 
 
-def _caller_text(context: ExtractContext) -> str:
+def caller_text(context: ExtractContext) -> str:
     """Assemble the caller-supplied slots after the prompt.
 
     The material body is repeated here only as model input. The handler passes

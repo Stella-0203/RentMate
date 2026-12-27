@@ -36,7 +36,11 @@ function makeItem(overrides: Partial<VerificationItem> = {}): VerificationItem {
   }
 }
 
-async function mountDrawer(item: VerificationItem, retrievalKind: RetrievalKind) {
+async function mountDrawer(
+  item: VerificationItem,
+  retrievalKind: RetrievalKind,
+  taskStatus: "processing" | "completed" | "closed" = "processing",
+) {
   apiRequestMock.mockImplementation(async (request: { path: string }) => {
     if (request.path === `/verification-items/${item.id}`) {
       return { status: 200, body: item }
@@ -47,7 +51,7 @@ async function mountDrawer(item: VerificationItem, retrievalKind: RetrievalKind)
     throw new Error(`unexpected request ${request.path}`)
   })
   const wrapper = mount(VerificationItemDrawer, {
-    props: { itemId: item.id, pid: "p1", taskStatus: "processing", retrievalKind },
+    props: { itemId: item.id, pid: "p1", taskStatus, retrievalKind },
     global: {
       stubs: {
         "el-drawer": ElDrawerStub,
@@ -68,14 +72,30 @@ describe("VerificationItemDrawer 自动检索状态一致性", () => {
     vi.clearAllMocks()
   })
 
-  it("queued 时详情抽屉显示等待自动检索，不显示未检索到相关条款", async () => {
+  it("queued 时详情抽屉显示已授权等待自动检索，不显示未检索到相关条款", async () => {
     const wrapper = await mountDrawer(makeItem(), "queued")
     expect(wrapper.find('[data-testid="verification-item-retrieval-result"]').text()).toBe(
-      "等待自动检索",
+      "已授权，等待自动检索",
     )
-    expect(wrapper.text()).toContain("等待自动检索完成后再查看合同摘录；你也可以手动填写。")
+    expect(wrapper.text()).toContain("自动检索已授权，等待自动检索完成后再查看合同摘录；你也可以手动填写。")
     expect(wrapper.text()).not.toContain("未检索到相关条款")
     expect(wrapper.text()).not.toContain("未检索到相关条款时不提供摘录。")
+  })
+
+  it("未授权 queued 时详情抽屉显示等待授权自动检索", async () => {
+    const wrapper = await mountDrawer(makeItem(), "unauthorized")
+    expect(wrapper.find('[data-testid="verification-item-retrieval-result"]').text()).toBe(
+      "等待授权自动检索",
+    )
+    expect(wrapper.text()).toContain("自动检索尚未授权")
+    expect(wrapper.text()).not.toContain("未检索到相关条款")
+  })
+
+  it("已完成任务只读抽屉空摘录不再提示手动填写", async () => {
+    const wrapper = await mountDrawer(makeItem(), "queued", "completed")
+    expect(wrapper.text()).toContain("等待自动检索完成后再查看")
+    expect(wrapper.text()).not.toContain("手动填写")
+    expect(wrapper.text()).not.toContain("你也可以手动填写")
   })
 
   it("succeeded + found=false 时详情抽屉与列表一致显示未检索到相关条款", async () => {

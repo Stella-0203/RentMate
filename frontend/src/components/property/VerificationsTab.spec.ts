@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { defineComponent, h } from "vue"
 import { createMemoryHistory, createRouter } from "vue-router"
 import VerificationsTab from "./VerificationsTab.vue"
+import { resetAiStatus } from "../../stores/ai"
 import type {
+  AiStatus,
   Job,
   Material,
   VerificationItem,
@@ -80,7 +82,7 @@ function makeMaterial(): Material {
   }
 }
 
-function makeJob(status: Job["status"]): Job {
+function makeJob(status: Job["status"], overrides: Partial<Job> = {}): Job {
   return {
     id: "job-contract",
     task_type: "extract_contract_items",
@@ -90,10 +92,51 @@ function makeJob(status: Job["status"]): Job {
     target_type: "verification_task",
     target_id: "v1",
     replayed: false,
+    ...(status === "queued"
+      ? { authorized: true, authorization_generation: "mock-config-generation-1" }
+      : {}),
+    ...overrides,
   }
 }
 
-async function mountTab(status: VerificationTask["status"], items: VerificationItem[], jobs: Job[]) {
+function makeReadyAiStatus(overrides: Partial<AiStatus> = {}): AiStatus {
+  return {
+    configured: true,
+    enabled: true,
+    provider: "deepseek",
+    model: "deepseek-flash",
+    key_configured: true,
+    installation_id: "inst",
+    bound: true,
+    bound_to_current_user: true,
+    bound_user: { display_name: "u", email: "u@example.com" },
+    state: "ready",
+    config_generation: "mock-config-generation-1",
+    max_calls_per_job: 1,
+    timeout_seconds: 120,
+    max_context_chars: 64000,
+    worker: {
+      running: true,
+      status: "running",
+      heartbeat_at: null,
+      mode: "cleanup+ai",
+      ai_state: "ready",
+    },
+    ...overrides,
+  }
+}
+
+interface MountOptions {
+  aiStatus?: AiStatus | null
+  onAuthorize?: (job: Job) => void
+}
+
+async function mountTab(
+  status: VerificationTask["status"],
+  items: VerificationItem[],
+  jobs: Job[],
+  options: MountOptions = {},
+) {
   const summary: VerificationTaskSummary = {
     id: "v1",
     material_id: "m1",
@@ -111,7 +154,8 @@ async function mountTab(status: VerificationTask["status"], items: VerificationI
     items,
     unlinked_claims: [],
   }
-  apiRequestMock.mockImplementation(async (request: { path: string }) => {
+  const aiStatus = options.aiStatus === undefined ? makeReadyAiStatus() : options.aiStatus
+  apiRequestMock.mockImplementation(async (request: { path: string; method?: string }) => {
     if (request.path === "/properties/p1/verifications") {
       return { status: 200, body: { items: [summary] } }
     }
@@ -124,7 +168,30 @@ async function mountTab(status: VerificationTask["status"], items: VerificationI
     if (request.path === "/jobs") {
       return { status: 200, body: { items: jobs } }
     }
-    throw new Error(`unexpected request ${request.path}`)
+    if (request.path === "/ai/status") {
+      if (aiStatus === null) {
+        throw new Error("status unavailable")
+      }
+      return { status: 200, body: aiStatus }
+    }
+    if (request.path === "/jobs/job-contract/authorize" && (request.method ?? "GET") === "POST") {
+      const target = jobs.find((job) => job.id === "job-contract")
+      if (target === undefined) {
+        throw new Error("missing job")
+      }
+      options.onAuthorize?.(target)
+      return {
+        status: 200,
+        body: {
+          job_id: "job-contract",
+          task_type: "extract_contract_items",
+          authorized: true,
+          replayed: false,
+          authorized_at: "2026-12-28T00:00:00+08:00",
+        },
+      }
+    }
+    throw new Error(`unexpected request ${request.method ?? "GET"} ${request.path}`)
   })
 
   const router = createRouter({
@@ -158,6 +225,7 @@ async function mountTab(status: VerificationTask["status"], items: VerificationI
 
 describe("VerificationsTab 合同核对自动检索表达", () => {
   afterEach(() => {
+    resetAiStatus()
     vi.clearAllMocks()
   })
 
@@ -183,7 +251,7 @@ describe("VerificationsTab 合同核对自动检索表达", () => {
 
     const text = wrapper.text()
     expect(text).toContain("已完成")
-    expect(text).toContain("自动检索：等待自动检索")
+    expect(text).toContain("自动检索：已授权，等待自动检索")
     expect(text).toContain("该任务已完成人工核对；自动检索仍在等待中，你的处置结果不受影响。")
     expect(text).not.toContain("未检索到相关条款")
     expect(text).not.toContain("重新核对")
@@ -191,11 +259,11 @@ describe("VerificationsTab 合同核对自动检索表达", () => {
     const rows = wrapper.findAll(".item-row")
     expect(rows).toHaveLength(2)
     expect(rows[0]!.text()).toContain("已修改")
-    expect(rows[0]!.text()).toContain("等待自动检索")
+    expect(rows[0]!.text()).toContain("已授权，等待自动检索")
     expect(rows[0]!.text()).toContain("手填摘录：月租金 4500 元")
     expect(rows[0]!.text()).not.toContain("未检索到相关条款")
     expect(rows[1]!.text()).toContain("已确认")
-    expect(rows[1]!.text()).toContain("等待自动检索")
+    expect(rows[1]!.text()).toContain("已授权，等待自动检索")
     expect(rows[1]!.text()).not.toContain("未检索到相关条款")
   })
 
@@ -244,5 +312,73 @@ describe("VerificationsTab 合同核对自动检索表达", () => {
     expect(text).toContain("已修改")
     expect(text).toContain("手填摘录：手填内容")
     expect(text).not.toContain("未检索到相关条款")
+  })
+
+
+  it("未授权 queued：取消授权弹窗不产生任何授权/执行请求；确认后才授权并刷新状态", async () => {
+    const items = [makeItem()]
+    const jobs: Job[] = [makeJob("queued", { authorized: false })]
+    const wrapper = await mountTab("processing", items, jobs, {
+      aiStatus: makeReadyAiStatus(),
+      onAuthorize: (job) => {
+        job.status = "succeeded"
+        job.authorized = true
+      },
+    })
+    expect(wrapper.text()).toContain("自动检索：等待授权自动检索")
+    const action = wrapper.find('[data-testid="verification-retrieval-authorize"]')
+    expect(action.exists()).toBe(true)
+    expect(action.text()).toContain("授权自动检索")
+
+    await action.trigger("click")
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ai-authorize-dialog"]').exists()).toBe(true)
+    const consent = wrapper.find('[data-testid="ai-authorize-consent"]')
+    expect((consent.element as HTMLInputElement).checked).toBe(false)
+    const confirm = wrapper.find('[data-testid="ai-authorize-confirm"]')
+    expect((confirm.element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.find('[data-testid="ai-authorize-cancel"]').trigger("click")
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ai-authorize-dialog"]').exists()).toBe(false)
+    const authorizeCallsBefore = apiRequestMock.mock.calls.filter(
+      (call) =>
+        (call[0] as { path: string; method?: string }).path === "/jobs/job-contract/authorize" &&
+        (call[0] as { method?: string }).method === "POST",
+    )
+    expect(authorizeCallsBefore).toHaveLength(0)
+    expect(jobs[0]?.status).toBe("queued")
+
+    await action.trigger("click")
+    await flushPromises()
+    await wrapper.find('[data-testid="ai-authorize-consent"]').setValue(true)
+    await wrapper.find('[data-testid="ai-authorize-confirm"]').trigger("click")
+    await flushPromises()
+    const authorizeCallsAfter = apiRequestMock.mock.calls.filter(
+      (call) =>
+        (call[0] as { path: string; method?: string }).path === "/jobs/job-contract/authorize" &&
+        (call[0] as { method?: string }).method === "POST",
+    )
+    expect(authorizeCallsAfter).toHaveLength(1)
+    expect(wrapper.find('[data-testid="ai-authorize-dialog"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain("自动检索：自动检索已完成")
+    wrapper.unmount()
+  })
+
+  it("未配置时授权弹窗给出 ConfigureAI.bat 指引且确认按钮不可用", async () => {
+    const wrapper = await mountTab(
+      "processing",
+      [makeItem()],
+      [makeJob("queued", { authorized: false })],
+      { aiStatus: makeReadyAiStatus({ state: "unconfigured", configured: false }) },
+    )
+    await wrapper.find('[data-testid="verification-retrieval-authorize"]').trigger("click")
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ai-authorize-guidance"]').text()).toContain("ConfigureAI.bat")
+    const consent = wrapper.find('[data-testid="ai-authorize-consent"]').element as HTMLInputElement
+    expect(consent.disabled).toBe(true)
+    const confirm = wrapper.find('[data-testid="ai-authorize-confirm"]').element as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    wrapper.unmount()
   })
 })

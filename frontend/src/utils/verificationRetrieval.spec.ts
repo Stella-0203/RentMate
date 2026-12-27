@@ -10,9 +10,9 @@ import {
   verificationTaskNotice,
 } from "./verificationRetrieval"
 import { verificationDispositionLabel } from "./verifications"
-import type { Job, VerificationItem } from "../types/api"
+import type { AiStatus, Job, VerificationItem } from "../types/api"
 
-function makeJob(status: Job["status"]): Job {
+function makeJob(status: Job["status"], overrides: Partial<Job> = {}): Job {
   return {
     id: "job-1",
     task_type: "extract_contract_items",
@@ -22,6 +22,34 @@ function makeJob(status: Job["status"]): Job {
     target_type: "verification_task",
     target_id: "v1",
     replayed: false,
+    ...overrides,
+  }
+}
+
+function makeAiStatus(overrides: Partial<AiStatus> = {}): AiStatus {
+  return {
+    configured: true,
+    enabled: true,
+    provider: "deepseek",
+    model: "deepseek-flash",
+    key_configured: true,
+    installation_id: "inst",
+    bound: true,
+    bound_to_current_user: true,
+    bound_user: { display_name: "u", email: "u@example.com" },
+    state: "ready",
+    config_generation: "gen-1",
+    max_calls_per_job: 1,
+    timeout_seconds: 120,
+    max_context_chars: 64000,
+    worker: {
+      running: true,
+      status: "running",
+      heartbeat_at: null,
+      mode: "cleanup+ai",
+      ai_state: "ready",
+    },
+    ...overrides,
   }
 }
 
@@ -48,7 +76,8 @@ describe("verificationRetrieval", () => {
     expect(deriveRetrievalKind([], true, null)).toBe("loading")
     expect(deriveRetrievalKind([makeJob("queued")], false, "err")).toBe("unknown")
     expect(deriveRetrievalKind([makeJob("queued"), makeJob("queued")], false, null)).toBe("unknown")
-    expect(deriveRetrievalKind([makeJob("queued")], false, null)).toBe("queued")
+    expect(deriveRetrievalKind([makeJob("queued", { authorized: true })], false, null)).toBe("queued")
+    expect(deriveRetrievalKind([makeJob("queued", { authorized: false })], false, null)).toBe("unauthorized")
     expect(deriveRetrievalKind([makeJob("running")], false, null)).toBe("running")
     expect(deriveRetrievalKind([makeJob("succeeded")], false, null)).toBe("succeeded")
     expect(deriveRetrievalKind([makeJob("failed")], false, null)).toBe("failed")
@@ -56,16 +85,69 @@ describe("verificationRetrieval", () => {
     expect(deriveRetrievalKind([makeJob("needs_manual")], false, null)).toBe("needs_manual")
   })
 
-  it("合同 queued 且 found=false：显示等待自动检索，不宣称未检索到相关条款", () => {
+  it("合同已授权 queued 且 found=false：显示已授权等待自动检索，不宣称未检索到相关条款", () => {
     const item = makeItem({ found: false, display_hint: "未检索到相关条款" })
     const badge = verificationRetrievalBadge("queued", item)
-    expect(badge.text).toBe("等待自动检索")
-    expect(verificationRetrievalResultText("queued", item)).toBe("等待自动检索")
+    expect(badge.text).toBe("已授权，等待自动检索")
+    expect(verificationRetrievalResultText("queued", item)).toBe("已授权，等待自动检索")
     const preview = verificationItemPreview(item, "queued")
     expect(preview).not.toContain("未检索到相关条款")
     expect(preview).toContain("排队")
     expect(verificationItemDisplayHint(item, "queued")).toBeNull()
     expect(verificationExcerptEmptyText("queued")).toContain("等待自动检索")
+  })
+
+  it("未授权 queued：显示等待授权，与已授权等待和已完成区分", () => {
+    const item = makeItem({ found: false, display_hint: "未检索到相关条款" })
+    expect(verificationRetrievalBadge("unauthorized", item).text).toBe("等待授权自动检索")
+    expect(verificationRetrievalResultText("unauthorized", item)).toBe("等待授权自动检索")
+    expect(verificationItemPreview(item, "unauthorized")).toContain("尚未获得授权")
+    expect(verificationItemPreview(item, "unauthorized")).not.toContain("未检索到相关条款")
+    expect(verificationExcerptEmptyText("unauthorized")).toContain("授权")
+    const notice = verificationTaskNotice("completed", "unauthorized")
+    expect(notice).toContain("已完成人工核对")
+    expect(notice).toContain("尚未授权")
+    expect(notice).toContain("处置结果不受影响")
+  })
+
+  it("配置变化/未配置/未绑定/关闭/服务不可用/管理员分别派生准确状态", () => {
+    const stale = makeJob("queued", {
+      authorized: true,
+      authorization_generation: "gen-old",
+    })
+    expect(deriveRetrievalKind([stale], false, null, makeAiStatus({ config_generation: "gen-new" }))).toBe("stale")
+    expect(
+      deriveRetrievalKind([makeJob("queued", { authorized: true, authorization_generation: "gen-1" })], false, null, makeAiStatus({ config_generation: "gen-1" })),
+    ).toBe("queued")
+    for (const [state, expected] of [
+      ["unconfigured", "ai_unconfigured"],
+      ["unauthorized", "ai_unbound"],
+      ["disabled", "ai_disabled"],
+      ["worker_unavailable", "ai_unavailable"],
+      ["config_error", "ai_error"],
+      ["ineligible", "ai_ineligible"],
+    ] as const) {
+      expect(
+        deriveRetrievalKind(
+          [makeJob("queued", { authorized: true, authorization_generation: "gen-1" })],
+          false,
+          null,
+          makeAiStatus({ config_generation: "gen-1", state }),
+        ),
+      ).toBe(expected)
+    }
+    expect(verificationRetrievalBadge("stale", makeItem()).text).toBe("授权已失效，需重新授权")
+    expect(verificationRetrievalBadge("ai_disabled", makeItem()).text).toBe("智能识别已关闭")
+    expect(verificationRetrievalBadge("ai_unavailable", makeItem()).text).toBe("识别服务不可用")
+    expect(verificationRetrievalBadge("ai_ineligible", makeItem()).text).toBe("管理员账号不可授权")
+    expect(verificationExcerptEmptyText("ai_unbound", true)).not.toContain("手动填写")
+  })
+
+  it("只读空摘录不会提示“你也可以手动填写”", () => {
+    expect(verificationExcerptEmptyText("queued", false)).toContain("你也可以手动填写")
+    expect(verificationExcerptEmptyText("queued", true)).not.toContain("手动填写")
+    expect(verificationExcerptEmptyText("failed", true)).not.toContain("手动填写")
+    expect(verificationExcerptEmptyText("unauthorized", true)).not.toContain("手动填写")
   })
 
   it("合同成功且 found=false：才展示未检索到相关条款", () => {
@@ -112,7 +194,7 @@ describe("verificationRetrieval", () => {
     })
     expect(verificationDispositionLabel(item.disposition)).toBe("已修改")
     expect(verificationItemPreview(item, "queued")).toContain("手填摘录：押金为一个月租金")
-    expect(verificationRetrievalBadge("queued", item).text).toBe("等待自动检索")
+    expect(verificationRetrievalBadge("queued", item).text).toBe("已授权，等待自动检索")
     const notice = verificationTaskNotice("completed", "queued")
     expect(notice).toContain("已完成人工核对")
     expect(notice).toContain("处置结果不受影响")

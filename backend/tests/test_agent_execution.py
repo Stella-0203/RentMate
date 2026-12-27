@@ -32,6 +32,7 @@ from app.modules.agent.schemas import Claims, MaterialCandidates
 from app.modules.identity.models import User
 from app.worker_main import run_agent_iteration, run_iteration
 from test_cleanup_handler import FakeStorage
+from _ai_auth_support import TEST_GENERATION, active_scope, authorize_job
 
 _T0 = datetime(2026, 6, 1, 8, 0, tzinfo=timezone.utc)
 _SOURCE = "现场记录：月租金4500元，可谈到4200。"
@@ -97,7 +98,7 @@ def test_expired_lease_cannot_complete_fail_or_renew(db: tuple[sessionmaker[Sess
     job_id = _add(factory, user_id, "expired")
     _guard(factory)
     with _tx(factory) as session:
-        claimed = claim(session, "worker-a", ("extract_material",), _T0)
+        claimed = claim(session, "worker-a", ("extract_material",), _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert claimed is not None
     expired = _at(claimed.lease_expires_at)
     before = _read(factory, job_id)
@@ -115,7 +116,7 @@ def test_live_lease_can_complete(db: tuple[sessionmaker[Session], str]) -> None:
     job_id = _add(factory, user_id, "live")
     _guard(factory)
     with _tx(factory) as session:
-        claimed = claim(session, "worker-a", ("extract_material",), _T0)
+        claimed = claim(session, "worker-a", ("extract_material",), _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert claimed is not None
     with _tx(factory) as session:
         assert complete(session, job_id, "worker-a", _T0 + LEASE - timedelta(seconds=1)) is True
@@ -131,7 +132,7 @@ def test_cancel_does_not_consume_another_attempt(db: tuple[sessionmaker[Session]
     queued = _add(factory, user_id, "still-queued")
     _guard(factory)
     with _tx(factory) as session:
-        claimed = claim(session, "worker-a", ("extract_material",), _T0)
+        claimed = claim(session, "worker-a", ("extract_material",), _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert claimed is not None and claimed.attempt == 1
     with _tx(factory) as session:
         assert cancel(session, job_id, "worker-b", _T0, "other worker") is False
@@ -147,7 +148,7 @@ def test_cancel_does_not_consume_another_attempt(db: tuple[sessionmaker[Session]
     assert _read(factory, queued)["attempt"] == 0
     with _tx(factory) as session:
         assert cancel(session, job_id, "worker-a", _T0, "again") is False
-        assert claim(session, "worker-b", ("extract_material",), _T0) is not None
+        assert claim(session, "worker-b", ("extract_material",), _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION) is not None
     assert _read(factory, job_id)["status"] == "cancelled"
     assert _read(factory, queued)["status"] == "running"
 
@@ -466,6 +467,7 @@ def test_run_agent_iteration_claims_then_completes(db: tuple[sessionmaker[Sessio
             enqueue_key="iteration",
             payload={"material_id": "m-1"},
         )
+        authorize_job(session, result.id, user_id)
     _guard(factory)
     register_handler("extract_material", _success)
     status = run_agent_iteration(
@@ -475,6 +477,8 @@ def test_run_agent_iteration_claims_then_completes(db: tuple[sessionmaker[Sessio
         source_text=_SOURCE,
         callback=_writer(schema, "iteration"),
         clock=lambda: _T0,
+        authorized_user_id=user_id,
+        authorization_generation=TEST_GENERATION,
     )
     assert status is not None
     assert status.outcome == "succeeded"
@@ -489,6 +493,8 @@ def test_default_clock_rejects_success_after_the_lease_expires(
 ) -> None:
     factory, schema = db
     job_id = _enqueue_for_iteration(factory, "default-success")
+    user_id, generation = active_scope(factory, ("extract_material",))
+    assert generation == TEST_GENERATION
     register_handler("extract_material", _expire_then(factory, _success_result))
     status = run_agent_iteration(
         factory,
@@ -496,6 +502,8 @@ def test_default_clock_rejects_success_after_the_lease_expires(
         _T0,
         source_text=_SOURCE,
         callback=_writer(schema, "late-success"),
+        authorized_user_id=user_id,
+        authorization_generation=TEST_GENERATION,
     )
     assert status is not None
     assert status.outcome == "rejected"
@@ -513,6 +521,8 @@ def test_default_clock_rejects_failure_after_the_lease_expires(
 ) -> None:
     factory, schema = db
     job_id = _enqueue_for_iteration(factory, "default-failure")
+    user_id, generation = active_scope(factory, ("extract_material",))
+    assert generation == TEST_GENERATION
     register_handler(
         "extract_material",
         _expire_then(factory, lambda: HandlerResult(action="failure", error_code="schema", last_error="invalid")),
@@ -523,6 +533,8 @@ def test_default_clock_rejects_failure_after_the_lease_expires(
         _T0,
         source_text=_SOURCE,
         callback=_writer(schema, "late-failure"),
+        authorized_user_id=user_id,
+        authorization_generation=TEST_GENERATION,
     )
     assert status is not None
     assert status.outcome == "rejected"
@@ -539,6 +551,8 @@ def test_default_clock_rejects_cancel_after_the_lease_expires(
 ) -> None:
     factory, schema = db
     job_id = _enqueue_for_iteration(factory, "default-cancel")
+    user_id, generation = active_scope(factory, ("extract_material",))
+    assert generation == TEST_GENERATION
     register_handler(
         "extract_material",
         _expire_then(factory, lambda: HandlerResult(action="cancel", last_error="record missing")),
@@ -549,6 +563,8 @@ def test_default_clock_rejects_cancel_after_the_lease_expires(
         _T0,
         source_text=_SOURCE,
         callback=_writer(schema, "late-cancel"),
+        authorized_user_id=user_id,
+        authorization_generation=TEST_GENERATION,
     )
     assert status is not None
     assert status.outcome == "rejected"
@@ -732,7 +748,7 @@ def _claimed(factory: sessionmaker[Session], key: str):
     _add(factory, user_id, key)
     _guard(factory)
     with _tx(factory) as session:
-        claimed = claim(session, "worker-a", ("extract_material",), _T0)
+        claimed = claim(session, "worker-a", ("extract_material",), _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert claimed is not None
     return claimed
 
@@ -783,6 +799,8 @@ def _add(
             enqueue_key=key,
             payload={},
         )
+        if task_type != "cleanup_material_file":
+            authorize_job(session, result.id, user_id)
     return result.id
 
 

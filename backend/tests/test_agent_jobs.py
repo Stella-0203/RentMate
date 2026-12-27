@@ -32,7 +32,8 @@ from app.modules.agent.jobs import (
 )
 from app.modules.agent.cleanup import make_cleanup_handler
 from app.modules.identity.models import User
-from app.worker_main import describe_worker, run_iteration
+from app.worker_main import describe_worker, run_agent_iteration, run_iteration
+from _ai_auth_support import TEST_GENERATION, active_scope, authorize_job
 from test_cleanup_handler import FakeStorage
 
 _T0 = datetime(2026, 6, 1, 8, 0, tzinfo=timezone.utc)
@@ -226,7 +227,7 @@ def test_two_workers_claim_each_job_once(db: sessionmaker[Session]) -> None:
         for _ in range(len(created) + 2):
             session = db()
             try:
-                job = claim(session, worker_id, _TYPES, _T0)
+                job = claim(session, worker_id, _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
                 session.commit()
             except BaseException as exc:
                 session.rollback()
@@ -260,7 +261,7 @@ def test_one_job_is_not_claimed_twice(db: sessionmaker[Session]) -> None:
         session = db()
         try:
             start.wait(5)
-            job = claim(session, worker_id, _TYPES, _T0)
+            job = claim(session, worker_id, _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
             session.commit()
             if job is not None:
                 winners.append(worker_id)
@@ -282,7 +283,7 @@ def test_one_job_is_not_claimed_twice(db: sessionmaker[Session]) -> None:
     assert row["attempt"] == 1
     assert row["worker_id"] == winners[0]
     with _tx(db) as session:
-        assert claim(session, "worker-3", _TYPES, _T0) is None
+        assert claim(session, "worker-3", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION) is None
 
 
 def test_unregistered_task_type_is_not_claimed(db: sessionmaker[Session]) -> None:
@@ -291,7 +292,7 @@ def test_unregistered_task_type_is_not_claimed(db: sessionmaker[Session]) -> Non
     _guard(db)
     with _tx(db) as session:
         assert claim(session, "worker-a", (), _T0) is None
-        assert claim(session, "worker-a", _TYPES, _T0) is None
+        assert claim(session, "worker-a", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION) is None
     row = _read(db, job_id)
     assert row["status"] == "queued"
     assert row["worker_id"] is None
@@ -303,7 +304,7 @@ def test_claim_sets_a_five_minute_lease(db: sessionmaker[Session]) -> None:
     job_id = _add(db, user_id, "lease")
     _guard(db)
     with _tx(db) as session:
-        claimed = claim(session, "worker-a", _TYPES, _T0)
+        claimed = claim(session, "worker-a", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
         assert claimed is not None
         assert claimed.attempt == 1
         assert claimed.worker_id == "worker-a"
@@ -320,7 +321,7 @@ def test_lease_renews_after_two_minutes_and_then_every_minute(db: sessionmaker[S
     job_id = _add(db, user_id, "renew")
     _guard(db)
     with _tx(db) as session:
-        claimed = claim(session, "worker-a", _TYPES, _T0)
+        claimed = claim(session, "worker-a", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert claimed is not None
     with _tx(db) as session:
         early = _T0 + timedelta(minutes=2) - timedelta(seconds=1)
@@ -359,7 +360,7 @@ def test_expired_lease_is_requeued_and_claimed_again(db: sessionmaker[Session]) 
     job_id = _add(db, user_id, "expire")
     _guard(db)
     with _tx(db) as session:
-        first = claim(session, "worker-a", _TYPES, _T0)
+        first = claim(session, "worker-a", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert first is not None and first.attempt == 1
     later = _T0 + _LEASE + timedelta(seconds=1)
     with _tx(db) as session:
@@ -372,7 +373,7 @@ def test_expired_lease_is_requeued_and_claimed_again(db: sessionmaker[Session]) 
     assert row["lease_expires_at"] is None
     _guard(db)
     with _tx(db) as session:
-        second = claim(session, "worker-b", _TYPES, later)
+        second = claim(session, "worker-b", _TYPES, later, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert second is not None
     assert second.id == job_id
     assert second.attempt == 2
@@ -387,7 +388,7 @@ def test_exhausted_attempts_fail_on_reap(db: sessionmaker[Session]) -> None:
     now = _T0
     for expected in (1, 2, 3):
         with _tx(db) as session:
-            claimed = claim(session, "worker-a", _TYPES, now)
+            claimed = claim(session, "worker-a", _TYPES, now, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
         assert claimed is not None and claimed.attempt == expected
         now = _at(claimed.lease_expires_at) + timedelta(seconds=1)
         with _tx(db) as session:
@@ -400,14 +401,14 @@ def test_exhausted_attempts_fail_on_reap(db: sessionmaker[Session]) -> None:
     assert row["finished_at"] is not None
     assert row["worker_id"] is None
     with _tx(db) as session:
-        assert claim(session, "worker-b", _TYPES, now + timedelta(hours=1)) is None
+        assert claim(session, "worker-b", _TYPES, now + timedelta(hours=1), authorized_user_id=user_id, authorization_generation=TEST_GENERATION) is None
 
 
 def test_claim_and_complete_clear_previous_retry_error_fields(db: sessionmaker[Session]) -> None:
     user_id = _user(db)
     job_id = _add(db, user_id, "retry-clean")
     with _tx(db) as session:
-        claimed = claim(session, "worker-a", _TYPES, _T0)
+        claimed = claim(session, "worker-a", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
         assert claimed is not None
         assert fail(session, job_id, "worker-a", "timeout", "attempt one", _T0) is True
     retry_at = _T0 + timedelta(seconds=30)
@@ -419,7 +420,7 @@ def test_claim_and_complete_clear_previous_retry_error_fields(db: sessionmaker[S
     assert row["next_attempt_at"] is not None
 
     with _tx(db) as session:
-        retried = claim(session, "worker-b", _TYPES, retry_at)
+        retried = claim(session, "worker-b", _TYPES, retry_at, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
         assert retried is not None
     row = _read(db, job_id)
     assert row is not None
@@ -445,7 +446,7 @@ def test_retry_backoff_is_thirty_then_sixty_then_failed(db: sessionmaker[Session
     job_id = _add(db, user_id, "backoff")
     _guard(db)
     with _tx(db) as session:
-        claim(session, "worker-a", _TYPES, _T0)
+        claim(session, "worker-a", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     with _tx(db) as session:
         assert fail(session, job_id, "worker-a", "UPSTREAM", "first", _T0) is True
     row = _read(db, job_id)
@@ -455,10 +456,10 @@ def test_retry_backoff_is_thirty_then_sixty_then_failed(db: sessionmaker[Session
     assert row["error_code"] == "UPSTREAM"
     assert row["last_error"] == "first"
     with _tx(db) as session:
-        assert claim(session, "worker-a", _TYPES, _T0 + timedelta(seconds=29)) is None
+        assert claim(session, "worker-a", _TYPES, _T0 + timedelta(seconds=29), authorized_user_id=user_id, authorization_generation=TEST_GENERATION) is None
     second_at = _T0 + timedelta(seconds=30)
     with _tx(db) as session:
-        claimed = claim(session, "worker-a", _TYPES, second_at)
+        claimed = claim(session, "worker-a", _TYPES, second_at, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert claimed is not None and claimed.attempt == 2
     with _tx(db) as session:
         assert fail(session, job_id, "worker-a", "UPSTREAM", "second", second_at) is True
@@ -466,10 +467,10 @@ def test_retry_backoff_is_thirty_then_sixty_then_failed(db: sessionmaker[Session
     assert row["status"] == "queued"
     assert _at(row["next_attempt_at"]) == second_at + timedelta(seconds=60)
     with _tx(db) as session:
-        assert claim(session, "worker-a", _TYPES, second_at + timedelta(seconds=59)) is None
+        assert claim(session, "worker-a", _TYPES, second_at + timedelta(seconds=59), authorized_user_id=user_id, authorization_generation=TEST_GENERATION) is None
     third_at = second_at + timedelta(seconds=60)
     with _tx(db) as session:
-        claimed = claim(session, "worker-a", _TYPES, third_at)
+        claimed = claim(session, "worker-a", _TYPES, third_at, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert claimed is not None and claimed.attempt == 3
     with _tx(db) as session:
         assert fail(session, job_id, "worker-a", "UPSTREAM", "third", third_at) is True
@@ -481,7 +482,7 @@ def test_retry_backoff_is_thirty_then_sixty_then_failed(db: sessionmaker[Session
     assert _at(row["finished_at"]) == third_at
     assert row["next_attempt_at"] is None
     with _tx(db) as session:
-        assert claim(session, "worker-b", _TYPES, third_at + timedelta(days=1)) is None
+        assert claim(session, "worker-b", _TYPES, third_at + timedelta(days=1), authorized_user_id=user_id, authorization_generation=TEST_GENERATION) is None
 
 
 def test_cleanup_failures_back_off_then_need_manual(db: sessionmaker[Session]) -> None:
@@ -566,13 +567,13 @@ def test_old_worker_cannot_renew_complete_or_fail(db: sessionmaker[Session]) -> 
     job_id = _add(db, user_id, "fence")
     _guard(db)
     with _tx(db) as session:
-        first = claim(session, "worker-a", _TYPES, _T0)
+        first = claim(session, "worker-a", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert first is not None
     later = _T0 + _LEASE + timedelta(seconds=1)
     with _tx(db) as session:
         reap_expired(session, later)
     with _tx(db) as session:
-        second = claim(session, "worker-b", _TYPES, later)
+        second = claim(session, "worker-b", _TYPES, later, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     assert second is not None
     due = later + timedelta(minutes=2)
     with _tx(db) as session:
@@ -593,7 +594,7 @@ def test_complete_commits_with_the_caller_write(db: sessionmaker[Session]) -> No
     job_id = _add(db, user_id, "done")
     _guard(db)
     with _tx(db) as session:
-        claim(session, "worker-a", _TYPES, _T0)
+        claim(session, "worker-a", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     with _tx(db) as session:
         other = enqueue(
             session,
@@ -618,7 +619,7 @@ def test_complete_rollback_leaves_the_job_running(db: sessionmaker[Session]) -> 
     job_id = _add(db, user_id, "rollback")
     _guard(db)
     with _tx(db) as session:
-        claim(session, "worker-a", _TYPES, _T0)
+        claim(session, "worker-a", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     session = db()
     try:
         other = enqueue(
@@ -653,7 +654,7 @@ def test_illegal_transition_does_not_change_the_job(db: sessionmaker[Session]) -
     assert _snapshot(db, job_id) == _snapshot_of(before)
     _guard(db)
     with _tx(db) as session:
-        claim(session, "worker-a", _TYPES, _T0)
+        claim(session, "worker-a", _TYPES, _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
     with _tx(db) as session:
         assert complete(session, job_id, "worker-a", _T0) is True
     finished_at = _read(db, job_id)["finished_at"]
@@ -687,6 +688,10 @@ def test_idle_worker_does_not_claim(db: sessionmaker[Session]) -> None:
 
 
 def _boom(_payload: object) -> None:
+    raise OSError("disk")
+
+
+def _boom_agent(*_args: object, **_kwargs: object) -> None:
     raise OSError("disk")
 
 
@@ -793,11 +798,21 @@ def test_worker_third_extract_failure_stays_failed(db: sessionmaker[Session]) ->
     user_id = _user(db)
     job_id = _add(db, user_id, "extract-third")
     _guard(db)
-    register_handler("extract_material", _boom)
+    register_handler("extract_material", _boom_agent)
     now = _T0
     row: dict[str, object] | None = None
     for _ in range(3):
-        run_iteration(db, "worker-a", now)
+        run_agent_iteration(
+            db,
+            "worker-a",
+            now,
+            source_text="",
+            callback=lambda *_args: None,
+            task_types=("extract_material",),
+            clock=lambda: now,
+            authorized_user_id=user_id,
+            authorization_generation=TEST_GENERATION,
+        )
         row = _read(db, job_id)
         assert row is not None
         if row["status"] == "queued":
@@ -912,6 +927,10 @@ def test_claimed_job_structure_has_no_payload() -> None:
         "lease_expires_at",
         "started_at",
         "enqueue_key",
+        "authorized_at",
+        "authorized_by",
+        "authorization_fingerprint",
+        "authorization_generation",
     ]
 
 
@@ -948,9 +967,10 @@ def test_load_job_payload_reads_the_enqueued_body_before_commit(
             enqueue_key="payload-body",
             payload=body,
         )
+        authorize_job(session, result.id, user_id)
     session = db()
     try:
-        claimed = claim(session, "worker-a", ("extract_material",), _T0)
+        claimed = claim(session, "worker-a", ("extract_material",), _T0, authorized_user_id=user_id, authorization_generation=TEST_GENERATION)
         assert claimed is not None
         assert load_job_payload(session, claimed.id) == body
         session.rollback()
@@ -1010,6 +1030,8 @@ def _add(
             enqueue_key=key,
             payload={},
         )
+        if task_type != "cleanup_material_file":
+            authorize_job(session, result.id, user_id)
     return result.id
 
 

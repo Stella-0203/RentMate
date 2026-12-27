@@ -4,6 +4,8 @@ import os
 
 import pytest
 
+from sqlalchemy.engine import make_url
+
 from tests.conftest import TEST_DATABASE_NAME, verify_test_database
 
 
@@ -13,7 +15,11 @@ def test_default_test_database_is_accepted() -> None:
 
 
 def test_explicit_correct_test_database_is_accepted() -> None:
-    url = f"postgresql+psycopg://rentmate:change-me@127.0.0.1:5432/{TEST_DATABASE_NAME}"
+    url = (
+        make_url(os.environ["DATABASE_URL"])
+        .set(database=TEST_DATABASE_NAME)
+        .render_as_string(hide_password=False)
+    )
     assert verify_test_database(url) == TEST_DATABASE_NAME
 
 

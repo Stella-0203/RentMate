@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { defineComponent, h } from "vue"
 import { ElMessage } from "element-plus"
 import MaterialsTab from "./MaterialsTab.vue"
-import type { Job, Material } from "../../types/api"
+import { resetAiStatus } from "../../stores/ai"
+import type { AiStatus, Job, Material } from "../../types/api"
 
 const { apiRequestMock } = vi.hoisted(() => ({ apiRequestMock: vi.fn() }))
 vi.mock("../../api/client", async (importOriginal) => {
@@ -85,6 +86,7 @@ function mountTab() {
     global: {
       stubs: {
         "el-button": ElButtonStub,
+        "el-alert": { props: ["title"], template: "<div>{{ title }}</div>" },
         MaterialUploadPanel: MaterialUploadPanelStub,
         MaterialDetailDrawer: true,
         MaterialLinkDialog: true,
@@ -98,6 +100,7 @@ describe("MaterialsTab 解析状态与智能识别状态", () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.clearAllMocks()
+    resetAiStatus()
   })
 
   it("区分图片仅保存、排队、成功、失败、取消与解析失败提示", async () => {
@@ -112,7 +115,17 @@ describe("MaterialsTab 解析状态与智能识别状态", () => {
       makeMaterial({
         id: "m-queued",
         original_filename: "queued.txt",
-        latest_job: makeJob({ status: "queued" }),
+        latest_job: makeJob({ status: "queued", authorized: false }),
+      }),
+      makeMaterial({
+        id: "m-authorized",
+        original_filename: "authorized.txt",
+        latest_job: makeJob({
+          id: "j-auth",
+          status: "queued",
+          authorized: true,
+          authorization_generation: "gen-1",
+        }),
       }),
       makeMaterial({
         id: "m-ok",
@@ -163,9 +176,14 @@ describe("MaterialsTab 解析状态与智能识别状态", () => {
 
     const queuedCard = cardFor("queued.txt")
     expect(queuedCard.text()).toContain("已解析")
-    expect(queuedCard.text()).toContain("等待智能识别")
-    expect(queuedCard.text()).toContain("文件已解析，智能识别任务正在排队")
-    expect(queuedCard.text()).toContain("识别服务未运行时，任务将保留在队列中")
+    expect(queuedCard.text()).toContain("等待授权")
+    expect(queuedCard.text()).toContain("尚未获得你的授权")
+    expect(queuedCard.text()).toContain("授权智能识别")
+    expect(queuedCard.text()).not.toContain("正在排队")
+
+    const authorizedCard = cardFor("authorized.txt")
+    expect(authorizedCard.text()).toContain("已授权，等待识别")
+    expect(authorizedCard.text()).toContain("已授权")
 
     expect(cardFor("ok.txt").text()).toContain("识别完成，待查看")
     const failedText = cardFor("failed.txt").text()
@@ -200,7 +218,7 @@ describe("MaterialsTab 解析状态与智能识别状态", () => {
     )
     await flushPromises()
     expect(successSpy).toHaveBeenCalledWith(
-      "文件已解析；智能识别任务已进入等待队列，你也可以直接手动维护房源信息。",
+      "文件已解析；智能识别任务尚未授权，确认授权后才会调用外部模型，你也可以直接手动维护房源信息。",
     )
 
     uploadPanel.vm.$emit(
@@ -245,7 +263,10 @@ describe("MaterialsTab 列表级轮询", () => {
   })
 
   it("复用材料列表批量请求退避刷新，任务结束后停止，卸载后不再请求", async () => {
-    const queued = makeMaterial({ id: "m1", latest_job: makeJob({ status: "queued" }) })
+    const queued = makeMaterial({
+      id: "m1",
+      latest_job: makeJob({ status: "queued", authorized: true }),
+    })
     const succeeded = makeMaterial({ id: "m1", latest_job: makeJob({ status: "succeeded" }) })
     let calls = 0
     apiRequestMock.mockImplementation(async () => {
@@ -256,7 +277,7 @@ describe("MaterialsTab 列表级轮询", () => {
     const wrapper = mountTab()
     await flushPromises()
     expect(apiRequestMock).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain("等待智能识别")
+    expect(wrapper.text()).toContain("已授权，等待识别")
 
     await vi.advanceTimersByTimeAsync(1999)
     await flushPromises()
@@ -289,7 +310,10 @@ describe("MaterialsTab 列表级轮询", () => {
   })
 
   it("长时间 queued 退避后自动暂停，手动刷新恢复", async () => {
-    const queued = makeMaterial({ id: "m1", latest_job: makeJob({ status: "queued" }) })
+    const queued = makeMaterial({
+      id: "m1",
+      latest_job: makeJob({ status: "queued", authorized: true }),
+    })
     apiRequestMock.mockResolvedValue(listResponse([queued]))
 
     const wrapper = mountTab()
@@ -327,7 +351,10 @@ describe("MaterialsTab 列表级轮询", () => {
   })
 
   it("组件销毁后停止轮询", async () => {
-    const queued = makeMaterial({ id: "m1", latest_job: makeJob({ status: "queued" }) })
+    const queued = makeMaterial({
+      id: "m1",
+      latest_job: makeJob({ status: "queued", authorized: true }),
+    })
     apiRequestMock.mockResolvedValue(listResponse([queued]))
     const wrapper = mountTab()
     await flushPromises()
@@ -336,5 +363,168 @@ describe("MaterialsTab 列表级轮询", () => {
     await vi.advanceTimersByTimeAsync(60000)
     await flushPromises()
     expect(apiRequestMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("MaterialsTab 智能识别授权确认", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.clearAllMocks()
+    resetAiStatus()
+  })
+
+  const readyStatus: AiStatus = {
+    configured: true,
+    enabled: true,
+    provider: "deepseek",
+    model: "deepseek-flash",
+    key_configured: true,
+    installation_id: "inst",
+    bound: true,
+    bound_to_current_user: true,
+    bound_user: { display_name: "u", email: "u@example.com" },
+    state: "ready",
+    config_generation: "gen-1",
+    max_calls_per_job: 1,
+    timeout_seconds: 120,
+    max_context_chars: 64000,
+    worker: {
+      running: true,
+      status: "running",
+      heartbeat_at: null,
+      mode: "cleanup+ai",
+      ai_state: "ready",
+    },
+  }
+
+  it("取消授权不产生任何请求；确认后复用已存在的未授权 queued Job 而不重复创建", async () => {
+    const material = makeMaterial({
+      latest_job: makeJob({
+        id: "job-q",
+        status: "queued",
+        authorized: false,
+      }),
+    })
+    const posts: Array<{ path: string; method?: string }> = []
+    apiRequestMock.mockImplementation(async (request: { path: string; method?: string }) => {
+      if (request.path === "/properties/p1/materials") {
+        return listResponse([material])
+      }
+      if (request.path === "/ai/status") {
+        return { status: 200, body: readyStatus }
+      }
+      if ((request.method ?? "GET") === "POST") {
+        posts.push(request)
+      }
+      if (request.path === "/jobs/job-q/authorize") {
+        return {
+          status: 200,
+          body: {
+            job_id: "job-q",
+            task_type: "extract_material",
+            authorized: true,
+            replayed: false,
+            authorized_at: "2026-12-28T00:00:00+08:00",
+          },
+        }
+      }
+      if (request.path === "/jobs/job-q") {
+        return {
+          status: 200,
+          body: makeJob({ id: "job-q", status: "succeeded", authorized: true }),
+        }
+      }
+      throw new Error(`unexpected request ${request.method ?? "GET"} ${request.path}`)
+    })
+    const wrapper = mountTab()
+    await flushPromises()
+    const action = wrapper.find('[data-testid="material-recognition-action"]')
+    expect(action.text()).toBe("授权智能识别")
+    await action.trigger("click")
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ai-authorize-dialog"]').exists()).toBe(true)
+    const consent = wrapper.find('[data-testid="ai-authorize-consent"]')
+    expect((consent.element as HTMLInputElement).checked).toBe(false)
+    const confirm = wrapper.find('[data-testid="ai-authorize-confirm"]')
+    expect((confirm.element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.find('[data-testid="ai-authorize-cancel"]').trigger("click")
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ai-authorize-dialog"]').exists()).toBe(false)
+    expect(posts).toHaveLength(0)
+
+    await action.trigger("click")
+    await flushPromises()
+    await wrapper.find('[data-testid="ai-authorize-consent"]').setValue(true)
+    await wrapper.find('[data-testid="ai-authorize-confirm"]').trigger("click")
+    await flushPromises()
+    expect(posts.map((call) => `${call.method} ${call.path}`)).toEqual([
+      "POST /jobs/job-q/authorize",
+    ])
+    expect(wrapper.find('[data-testid="ai-authorize-dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it("无任务时确认后创建并授权一次，未配置时确认按钮不可用", async () => {
+    const material = makeMaterial({ latest_job: null })
+    const posts: Array<{ path: string; method?: string }> = []
+    let statusState: AiStatus = readyStatus
+    apiRequestMock.mockImplementation(async (request: { path: string; method?: string }) => {
+      if (request.path === "/properties/p1/materials") {
+        return listResponse([material])
+      }
+      if (request.path === "/ai/status") {
+        return { status: 200, body: statusState }
+      }
+      if ((request.method ?? "GET") === "POST") {
+        posts.push(request)
+      }
+      if (request.path === "/materials/m-1/extract" && request.method === "POST") {
+        return { status: 202, body: { job_id: "job-new", replayed: false } }
+      }
+      if (request.path === "/jobs/job-new/authorize" && request.method === "POST") {
+        return {
+          status: 200,
+          body: {
+            job_id: "job-new",
+            task_type: "extract_material",
+            authorized: true,
+            replayed: false,
+            authorized_at: "2026-12-28T00:00:00+08:00",
+          },
+        }
+      }
+      if (request.path === "/jobs/job-new") {
+        return {
+          status: 200,
+          body: makeJob({ id: "job-new", status: "succeeded", authorized: true }),
+        }
+      }
+      throw new Error(`unexpected request ${request.method ?? "GET"} ${request.path}`)
+    })
+    const wrapper = mountTab()
+    await flushPromises()
+    const action = wrapper.find('[data-testid="material-recognition-action"]')
+    expect(action.text()).toBe("识别材料内容")
+
+    statusState = { ...readyStatus, state: "unconfigured", configured: false, enabled: false }
+    await action.trigger("click")
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ai-authorize-guidance"]').text()).toContain("ConfigureAI.bat")
+    expect(
+      (wrapper.find('[data-testid="ai-authorize-consent"]').element as HTMLInputElement).disabled,
+    ).toBe(true)
+    await wrapper.find('[data-testid="ai-authorize-cancel"]').trigger("click")
+
+    statusState = readyStatus
+    await action.trigger("click")
+    await flushPromises()
+    await wrapper.find('[data-testid="ai-authorize-consent"]').setValue(true)
+    await wrapper.find('[data-testid="ai-authorize-confirm"]').trigger("click")
+    await flushPromises()
+    expect(posts.map((call) => `${call.method} ${call.path}`)).toEqual([
+      "POST /materials/m-1/extract",
+      "POST /jobs/job-new/authorize",
+    ])
+    wrapper.unmount()
   })
 })

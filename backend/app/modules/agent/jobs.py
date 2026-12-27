@@ -23,6 +23,15 @@ _BACKOFF_SECONDS = {1: 30, 2: 60}
 _LEASE_EXPIRED = "lease expired"
 _CLEANUP_TASK = "cleanup_material_file"
 _CANCEL_CODE = "target_invalid"
+MODEL_TASK_TYPES = frozenset(
+    {
+        "extract_material",
+        "extract_commitments",
+        "organize_observation",
+        "extract_contract_items",
+    }
+)
+_ALLOWED_CLAIM_TYPES = MODEL_TASK_TYPES | {_CLEANUP_TASK}
 # The owner may change a running job only while its lease is still strictly in the future.
 _OWNED_LEASE = (
     "id = :id AND worker_id = :worker_id AND status = 'running' AND lease_expires_at > :now"
@@ -61,6 +70,10 @@ class ClaimedJob:
     lease_expires_at: datetime
     started_at: datetime
     enqueue_key: str
+    authorized_at: datetime | None = None
+    authorized_by: uuid.UUID | None = None
+    authorization_fingerprint: str | None = None
+    authorization_generation: str | None = None
 
 
 def registered_task_types() -> tuple[str, ...]:
@@ -164,16 +177,57 @@ def claim(
     worker_id: str,
     task_types: Collection[str],
     now: datetime,
+    *,
+    authorized_user_id: uuid.UUID | None = None,
+    authorization_generation: str | None = None,
 ) -> ClaimedJob | None:
-    """Claim one queued or expired job of a registered type, or return None."""
+    """Claim one queued or expired job of a registered type, or return None.
 
-    types = tuple(task_types)
-    if not types:
+    P3.2-A: model task types are only claimable when explicitly authorized by
+    their owner and, when supplied by the controlled Worker, scoped to the
+    currently bound user and local config generation. Unauthorized queued
+    jobs remain untouched (including historical jobs). Cleanup jobs stay
+    independent from model authorization.
+    """
+
+    requested = tuple(task_type for task_type in task_types if task_type in _ALLOWED_CLAIM_TYPES)
+    has_scope = authorized_user_id is not None and bool(authorization_generation)
+    if not has_scope:
+        requested = tuple(task_type for task_type in requested if task_type == _CLEANUP_TASK)
+    if not requested:
         return None
+    auth_filter = ""
+    params: dict[str, object] = {
+        "worker_id": worker_id,
+        "lease_expires_at": now + LEASE,
+        "now": now,
+        "task_types": list(requested),
+        "cleanup_task": _CLEANUP_TASK,
+    }
+    if any(task_type in MODEL_TASK_TYPES for task_type in requested):
+        if not has_scope:
+            return None
+        params["authorized_user_id"] = authorized_user_id
+        params["authorization_generation"] = authorization_generation
+        params["model_task_types"] = list(MODEL_TASK_TYPES)
+        auth_filter = """
+                      AND (
+                        task_type = :cleanup_task
+                        OR (
+                          task_type = ANY(CAST(:model_task_types AS text[]))
+                          AND authorized_at IS NOT NULL
+                          AND authorized_by = user_id
+                          AND authorization_fingerprint IS NOT NULL
+                          AND authorization_generation IS NOT NULL
+                          AND user_id = :authorized_user_id
+                          AND authorization_generation = :authorization_generation
+                        )
+                      )
+        """
     row = (
         db.execute(
             text(
-                """
+                f"""
                 UPDATE agent_jobs AS job
                 SET status = 'running',
                     worker_id = :worker_id,
@@ -188,6 +242,7 @@ def claim(
                     SELECT id
                     FROM agent_jobs
                     WHERE task_type = ANY(CAST(:task_types AS text[]))
+                      {auth_filter}
                       AND (
                         (status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= :now))
                         OR (
@@ -201,15 +256,12 @@ def claim(
                     LIMIT 1
                 )
                 RETURNING id, user_id, task_type, target_type, target_id, status, attempt,
-                          max_attempts, worker_id, lease_expires_at, started_at, enqueue_key
+                          max_attempts, worker_id, lease_expires_at, started_at, enqueue_key,
+                          authorized_at, authorized_by, authorization_fingerprint,
+                          authorization_generation
                 """
             ),
-            {
-                "worker_id": worker_id,
-                "lease_expires_at": now + LEASE,
-                "now": now,
-                "task_types": list(types),
-            },
+            params,
         )
         .mappings()
         .first()
@@ -229,6 +281,10 @@ def claim(
         lease_expires_at=row["lease_expires_at"],
         started_at=row["started_at"],
         enqueue_key=row["enqueue_key"],
+        authorized_at=row.get("authorized_at"),
+        authorized_by=row.get("authorized_by"),
+        authorization_fingerprint=row.get("authorization_fingerprint"),
+        authorization_generation=row.get("authorization_generation"),
     )
 
 
@@ -266,6 +322,12 @@ def reap_expired(
             return 0, 0
         type_filter = " AND task_type = ANY(CAST(:task_types AS text[]))"
         params["task_types"] = list(selected)
+    auth_filter = (
+        " AND (task_type = :cleanup_task OR ("
+        " authorized_at IS NOT NULL AND authorized_by = user_id"
+        " AND authorization_fingerprint IS NOT NULL"
+        " AND authorization_generation IS NOT NULL))"
+    )
 
     failed_rows = (
         db.execute(
@@ -285,6 +347,7 @@ def reap_expired(
                   AND lease_expires_at < :now
                   AND attempt >= max_attempts
                   {type_filter}
+                  {auth_filter}
                 RETURNING id, user_id, task_type, target_type, target_id,
                           status, attempt, max_attempts, started_at, enqueue_key
                 """
@@ -327,6 +390,7 @@ def reap_expired(
               AND lease_expires_at < :now
               AND attempt < max_attempts
               {type_filter}
+              {auth_filter}
             """
         ),
         params,

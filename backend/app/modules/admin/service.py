@@ -31,6 +31,12 @@ _ERROR_SUMMARIES: dict[str, str] = {
     "unsupported_task": "不支持的任务类型",
     "handler_error": "任务处理异常",
     "target_invalid": "任务目标已失效",
+    "cleanup_target_invalid": "清理目标已失效",
+    "model_call_budget_exhausted": "模型调用预算已用尽",
+    "model_call_budget_unavailable": "模型调用预算不可用",
+    "authorization_invalid": "智能识别授权已失效",
+    "authorization_mismatch": "授权内容已变化，请重新授权",
+    "input_too_large": "输入内容超过长度限制",
 }
 
 

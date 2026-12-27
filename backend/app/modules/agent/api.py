@@ -4,15 +4,17 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, field_serializer
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, ConfigDict, field_serializer
 from sqlalchemy.orm import Session
 
 from app.db.checks import JOB_TARGET_TYPES
-from app.db.session import get_db
+from app.db.session import commit_or_compensate, get_db
+from app.modules.agent import ai_service
 from app.modules.agent.queries import JobView, get_owned_job, jobs_for_target
 from app.modules.identity.api import get_current_user
 from app.modules.identity.schemas import CurrentUser
+from app.modules.identity.sessions import CSRF_COOKIE, CSRF_HEADER, csrf_matches
 from app.shared.errors import AppError
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -35,6 +37,8 @@ class JobDTO(BaseModel):
     queued_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    authorized: bool = False
+    authorization_generation: str | None = None
 
     @field_serializer("queued_at", "started_at", "finished_at")
     def _time(self, value: datetime | None) -> str | None:
@@ -65,6 +69,43 @@ def job_dto(row: JobView) -> JobDTO:
         queued_at=row.created_at,
         started_at=row.started_at,
         finished_at=row.finished_at,
+        authorized=(
+            row.authorized_at is not None and row.authorized_by == row.user_id
+        ),
+        authorization_generation=row.authorization_generation,
+    )
+
+
+class JobAuthorizationOut(BaseModel):
+    job_id: uuid.UUID
+    task_type: str
+    authorized: bool
+    replayed: bool
+    authorized_at: datetime
+
+
+@router.post("/{job_id}/authorize", response_model=JobAuthorizationOut)
+async def authorize_job(
+    job_id: uuid.UUID,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+) -> JobAuthorizationOut:
+    if not csrf_matches(request.headers.get(CSRF_HEADER), request.cookies.get(CSRF_COOKIE)):
+        raise AppError("CSRF_INVALID", "跨站请求校验失败")
+    result = ai_service.authorize_job(
+        db,
+        request.app.state.settings,
+        user,
+        job_id,
+    )
+    commit_or_compensate(db, request)
+    return JobAuthorizationOut(
+        job_id=result.job_id,
+        task_type=result.task_type,
+        authorized=True,
+        replayed=result.replayed,
+        authorized_at=result.authorized_at,
     )
 
 

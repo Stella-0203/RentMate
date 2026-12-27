@@ -33,6 +33,7 @@ function makeMaterial(overrides: Partial<Material> = {}): Material {
       target_type: "material",
       target_id: "m-1",
       replayed: false,
+      authorized: false,
     },
     created_at: "2026-12-28T00:00:00+08:00",
     ...overrides,
@@ -54,13 +55,22 @@ function mountDrawer(material: Material) {
 }
 
 describe("MaterialDetailDrawer 解析与智能识别分离展示", () => {
-  it("文本已解析但识别排队时，分别展示文件解析状态、智能识别状态与排队说明", () => {
+  it("文本已解析但任务未授权时，分别展示解析状态、等待授权与确认提示", () => {
     const wrapper = mountDrawer(makeMaterial())
     expect(wrapper.find('[data-testid="detail-parse-status"]').text()).toBe("已解析")
-    expect(wrapper.find('[data-testid="detail-recognition-status"]').text()).toBe("等待智能识别")
+    expect(wrapper.find('[data-testid="detail-recognition-status"]').text()).toBe("等待授权")
     const hint = wrapper.find('[data-testid="detail-recognition-hint"]').text()
-    expect(hint).toContain("文件已解析，智能识别任务正在排队")
-    expect(hint).toContain("识别服务未运行时，任务将保留在队列中")
+    expect(hint).toContain("尚未获得你的授权")
+    expect(hint).toContain("确认后才会调用外部模型")
+  })
+
+  it("已授权等待时展示已授权等待识别，不误写成正在识别", () => {
+    const material = makeMaterial()
+    material.latest_job = { ...material.latest_job!, authorized: true }
+    const wrapper = mountDrawer(material)
+    expect(wrapper.find('[data-testid="detail-recognition-status"]').text()).toBe("已授权，等待识别")
+    const hint = wrapper.find('[data-testid="detail-recognition-hint"]').text()
+    expect(hint).toContain("已授权")
   })
 
   it("解析失败时不展示 parse_failed / INTERNAL_ERROR / 堆栈", () => {

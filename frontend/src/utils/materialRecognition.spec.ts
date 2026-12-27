@@ -3,6 +3,7 @@ import {
   PARSE_FAILURE_FALLBACK_TEXT,
   PARSE_TIMEOUT_TEXT,
   RECOGNITION_QUEUED_EXPLANATION,
+  RECOGNITION_UNAUTHORIZED_EXPLANATION,
   cardRecognition,
   materialRecognition,
   materialUploadFeedback,
@@ -60,20 +61,102 @@ describe("materialRecognition", () => {
     expect(materialUploadFeedback(material)).toContain("图片已保存（不解析）")
   })
 
-  it("文本已解析但智能识别排队：分别保留解析状态与任务提示", () => {
-    const material = makeMaterial({
-      latest_job: makeJob({ status: "queued", queued_at: "2020-01-01T00:00:00+08:00" }),
+  it("未授权 queued 任务显示等待授权且不轮询；确认授权后才显示已授权等待", () => {
+    const unauthorized = makeMaterial({
+      latest_job: makeJob({ status: "queued", authorized: false }),
     })
-    const view = materialRecognition(material)
-    expect(view?.kind).toBe("queued")
-    expect(view?.label).toBe("等待智能识别")
-    expect(view?.hint).toBe(RECOGNITION_QUEUED_EXPLANATION)
-    expect(view?.hint).toContain("识别服务未运行时，任务将保留在队列中")
-    expect(view?.hint).not.toContain("Worker")
-    expect(view?.hint).not.toContain("LLM_ENABLED")
-    expect(view?.pollable).toBe(true)
-    expect(shouldPollMaterialList([material])).toBe(true)
-    expect(materialUploadFeedback(material)).toContain("智能识别任务已进入等待队列")
+    const unauthorizedView = materialRecognition(unauthorized)
+    expect(unauthorizedView?.kind).toBe("unauthorized")
+    expect(unauthorizedView?.label).toBe("等待授权")
+    expect(unauthorizedView?.hint).toBe(RECOGNITION_UNAUTHORIZED_EXPLANATION)
+    expect(unauthorizedView?.hint).toContain("尚未获得你的授权")
+    expect(unauthorizedView?.hint).not.toContain("Worker")
+    expect(unauthorizedView?.hint).not.toContain("LLM_ENABLED")
+    expect(unauthorizedView?.pollable).toBe(false)
+    expect(shouldPollMaterialList([unauthorized])).toBe(false)
+    expect(materialUploadFeedback(unauthorized)).toContain("尚未授权")
+
+    const authorized = makeMaterial({
+      latest_job: makeJob({
+        status: "queued",
+        authorized: true,
+        authorization_generation: "gen-1",
+      }),
+    })
+    const authorizedView = materialRecognition(authorized)
+    expect(authorizedView?.kind).toBe("authorized_waiting")
+    expect(authorizedView?.label).toBe("已授权，等待识别")
+    expect(authorizedView?.hint).toBe(RECOGNITION_QUEUED_EXPLANATION)
+    expect(authorizedView?.pollable).toBe(true)
+    expect(shouldPollMaterialList([authorized])).toBe(true)
+    expect(materialUploadFeedback(authorized)).toContain("已授权")
+  })
+
+  it("已授权但配置变化/未就绪时显示准确状态，不误报等待识别", () => {
+    const job = makeJob({
+      status: "queued",
+      authorized: true,
+      authorization_generation: "gen-old",
+    })
+    const baseStatus = {
+      configured: true,
+      enabled: true,
+      provider: "deepseek",
+      model: "deepseek-flash",
+      key_configured: true,
+      installation_id: "inst",
+      bound: true,
+      bound_to_current_user: true,
+      bound_user: { display_name: "u", email: "u@example.com" },
+      state: "ready" as const,
+      config_generation: "gen-new",
+      max_calls_per_job: 1,
+      timeout_seconds: 120,
+      max_context_chars: 64000,
+      worker: {
+        running: true,
+        status: "running",
+        heartbeat_at: null,
+        mode: "cleanup+ai",
+        ai_state: "ready",
+      },
+    }
+    expect(materialRecognition(makeMaterial({ latest_job: job }), baseStatus)?.label).toBe(
+      "授权已失效，需重新授权",
+    )
+    expect(
+      materialRecognition(makeMaterial({ latest_job: job }), {
+        ...baseStatus,
+        config_generation: "gen-old",
+        state: "disabled",
+        enabled: false,
+      })?.label,
+    ).toBe("智能识别已关闭")
+    expect(
+      materialRecognition(makeMaterial({ latest_job: job }), {
+        ...baseStatus,
+        config_generation: "gen-old",
+        state: "worker_unavailable",
+      })?.label,
+    ).toBe("识别服务不可用")
+    expect(
+      materialRecognition(makeMaterial({ latest_job: job }), {
+        ...baseStatus,
+        config_generation: "gen-old",
+        state: "unauthorized",
+      })?.label,
+    ).toBe("当前账号未绑定智能识别")
+    const mismatch = makeMaterial({
+      latest_job: makeJob({
+        status: "failed",
+        error_code: "authorization_mismatch",
+      }),
+    })
+    expect(materialRecognition(mismatch)?.hint).toContain("重新授权")
+    const tooLarge = makeMaterial({
+      latest_job: makeJob({ status: "failed", error_code: "input_too_large" }),
+    })
+    expect(materialRecognition(tooLarge)?.hint).toContain("长度限制")
   })
 
   it("识别任务成功、失败、取消、运行中与需人工分别展示准确提示", () => {

@@ -956,6 +956,64 @@ export interface Job {
   queued_at?: string
   started_at?: string | null
   finished_at?: string | null
+  /** P3.2-A：当前用户是否已显式授权调用外部模型（仅 queued/running 相关） */
+  authorized?: boolean
+  /** P3.2-A：授权对应的本机 AI 配置代次；配置/密钥变化后旧授权不可自动消费 */
+  authorization_generation?: string | null
+}
+
+/** P3.2-A 本机智能识别运行状态（GET /ai/status，安全状态摘要，不含密钥） */
+export type AiRuntimeState =
+  | "ineligible"
+  | "unconfigured"
+  | "config_error"
+  | "disabled"
+  | "unauthorized"
+  | "worker_unavailable"
+  | "ready"
+
+export interface AiWorkerStatus {
+  running: boolean
+  status: string
+  heartbeat_at: string | null
+  mode: string | null
+  ai_state: string | null
+}
+
+export interface AiBoundUser {
+  display_name: string
+  email: string
+}
+
+export interface AiStatus {
+  configured: boolean
+  enabled: boolean
+  provider: string
+  model: string
+  key_configured: boolean
+  installation_id: string | null
+  bound: boolean
+  bound_to_current_user: boolean
+  bound_user: AiBoundUser | null
+  state: AiRuntimeState
+  config_generation: string | null
+  max_calls_per_job: number
+  timeout_seconds: number
+  max_context_chars: number
+  worker: AiWorkerStatus
+}
+
+export interface JobAuthorizationResult {
+  job_id: Uuid
+  task_type: JobTaskType
+  authorized: boolean
+  replayed: boolean
+  authorized_at: string
+}
+
+export interface AiBindingCode {
+  code: string
+  expires_at: string
 }
 
 /** 后台材料计数（schema: AdminOverview.materials；failed = parse_failed + extraction_failed） */

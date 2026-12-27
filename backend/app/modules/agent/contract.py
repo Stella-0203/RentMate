@@ -14,6 +14,7 @@ from app.modules.agent.execution import HandlerResult, Renew
 from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.jobs import ClaimedJob
 from app.modules.agent.llm import AgentContext
+from app.modules.agent.prompting import compose_context_text
 from app.modules.agent.schemas import ContractItem, ContractItems
 
 _TARGET_INVALID = "target invalid"
@@ -134,7 +135,12 @@ def make_extract_contract_items_handler(source: ContractSource, gateway: AgentGa
                 evidence_text=evidence,
             )
         result = gateway.execute(
-            AgentContext(task_type="extract_contract_items", text=_model_text(loaded)),
+            AgentContext(
+                task_type="extract_contract_items",
+                text=compose_context_text(
+                    "extract_contract_items", model_text(loaded)
+                ),
+            ),
             renew=_renew,
             job=job,
         )
@@ -197,7 +203,7 @@ def _matches_formal_definitions(items: ContractItems) -> bool:
     return found == expected
 
 
-def _model_text(loaded: ContractTaskContext) -> str:
+def model_text(loaded: ContractTaskContext) -> str:
     lines = ["合同原文", loaded.contract_text, "核验项目"]
     for item in loaded.definitions:
         lines.append(f"item_code={item.item_code} name={item.name} description={item.description}")
@@ -205,3 +211,7 @@ def _model_text(loaded: ContractTaskContext) -> str:
     for hint in loaded.value_hints:
         lines.append(f"name={hint.name} value={hint.value}")
     return "\n".join(lines)
+
+
+# Backward-compatible private alias used by existing callers/tests.
+_model_text = model_text

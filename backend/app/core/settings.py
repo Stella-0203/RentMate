@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     # make one real request and must not use a schema repair unless the owner
     # explicitly raises this to 2 or more.
     llm_max_calls_per_job: int = Field(default=1, ge=1, le=20)
+    # P3.2-A personal AI configuration paths. The API only receives the
+    # non-secret config directory; the Worker receives both paths explicitly
+    # and decrypts the DPAPI secret file itself. Neither is read from the
+    # repository root .env by the production/personal entries.
+    ai_config_dir: str = ""
+    ai_secrets_dir: str = ""
 
     @field_validator("allowed_origins")
     @classmethod

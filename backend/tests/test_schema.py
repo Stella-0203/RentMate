@@ -32,13 +32,13 @@ def test_foreign_key_delete_actions_match_the_design() -> None:
     job_fks = {fk.parent.name: fk.ondelete for fk in AgentJob.__table__.foreign_keys}
     assert session_fk.ondelete == "CASCADE"
     assert plan_user_fk.ondelete == "RESTRICT"
-    assert job_fks == {"user_id": "RESTRICT", "plan_id": "SET NULL"}
+    assert job_fks == {"user_id": "RESTRICT", "plan_id": "SET NULL", "authorized_by": "SET NULL"}
 
 
 def test_alembic_reads_the_current_head() -> None:
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["0017_extract_job_active"]
+    assert script.get_heads() == ["0018_ai_task_authorization"]
     revision = script.get_revision("0002_sprint2_core_tables")
     assert revision is not None
     assert revision.down_revision == "0001_sprint0_base"
@@ -84,6 +84,9 @@ def test_alembic_reads_the_current_head() -> None:
     active_extract = script.get_revision("0017_extract_job_active")
     assert active_extract is not None
     assert active_extract.down_revision == "0016_role_grants"
+    ai_task = script.get_revision("0018_ai_task_authorization")
+    assert ai_task is not None
+    assert ai_task.down_revision == "0017_extract_job_active"
 
 
 def test_issue_check_constraint_names_match_the_migration() -> None:

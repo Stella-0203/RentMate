@@ -330,8 +330,9 @@ def latest_extract_job(db: Session, material_id: uuid.UUID) -> dict[str, Any] | 
         db.execute(
             text(
                 """
-                SELECT id, task_type, status, target_type, target_id, attempt, max_attempts,
-                       error_code, last_error, result_json, created_at, started_at, finished_at
+                SELECT id, user_id, task_type, status, target_type, target_id, attempt, max_attempts,
+                       error_code, last_error, result_json, created_at, started_at, finished_at,
+                       authorized_at, authorized_by, authorization_generation
                 FROM agent_jobs
                 WHERE target_type = 'material'
                   AND target_id = :material_id

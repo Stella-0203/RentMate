@@ -109,6 +109,10 @@ def test_openapi_exposes_registered_routes(tmp_path: Path) -> None:
         "/api/v1/admin/jobs",
         "/api/v1/jobs/{job_id}",
         "/api/v1/jobs",
+        "/api/v1/jobs/{job_id}/authorize",
+        "/api/v1/ai/status",
+        "/api/v1/ai/binding-codes",
+        "/api/v1/ai/bind",
     }
     assert set(paths["/api/v1/admin/overview"]) == {"get"}
     assert set(paths["/api/v1/admin/jobs"]) == {"get"}

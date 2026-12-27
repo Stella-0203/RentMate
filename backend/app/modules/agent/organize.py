@@ -10,6 +10,7 @@ from app.modules.agent.execution import HandlerResult, Renew
 from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.jobs import ClaimedJob
 from app.modules.agent.llm import AgentContext
+from app.modules.agent.prompting import compose_context_text
 from app.modules.agent.schemas import Claims
 from app.domain.constants import FORMAL_ITEM_CATALOG
 from app.modules.archive.item_schemas import EffectiveValueView
@@ -62,7 +63,12 @@ def make_organize_observation_handler(
         if not record.observations:
             return HandlerResult(action="success", output=Claims(claims=[]), evidence_text=evidence)
         result = gateway.execute(
-            AgentContext(task_type="organize_observation", text=_model_text(record, values)),
+            AgentContext(
+                task_type="organize_observation",
+                text=compose_context_text(
+                    "organize_observation", model_text(record, values)
+                ),
+            ),
             renew=_renew,
             job=job,
         )
@@ -136,6 +142,21 @@ def _agreed_viewing_id(job: ClaimedJob, payload: Mapping[str, Any]) -> uuid.UUID
     return parsed
 
 
+def load_viewing_context(
+    db: Session,
+    user: CurrentUser,
+    viewing_id: uuid.UUID,
+) -> tuple[ViewingDTO, list[EffectiveValueView]] | None:
+    """Read one owned viewing and its effective values without writing."""
+
+    try:
+        record = get_viewing(db, user, viewing_id)
+        values = effective_values(db, user, [record.property_id])
+    except AppError:
+        return None
+    return record, values
+
+
 def _read_viewing(
     factory: sessionmaker[Session],
     user_id: uuid.UUID,
@@ -147,14 +168,9 @@ def _read_viewing(
         if user is None:
             session.rollback()
             return None
-        try:
-            record = get_viewing(session, user, viewing_id)
-            values = effective_values(session, user, [record.property_id])
-        except AppError:
-            session.rollback()
-            return None
+        loaded = load_viewing_context(session, user, viewing_id)
         session.rollback()
-        return record, values
+        return loaded
     except Exception:
         session.rollback()
         raise
@@ -166,16 +182,15 @@ def _observation_text(record: ViewingDTO) -> str:
     return "\n".join(observation.content for observation in record.observations)
 
 
-def _model_text(record: ViewingDTO, values: list[EffectiveValueView]) -> str:
+def model_text(record: ViewingDTO, values: list[EffectiveValueView]) -> str:
+    """Model input without internal identifiers; source ids are bound after output."""
+
     lines = [
         "看房记录",
-        f"id: {record.id}",
-        f"property_id: {record.property_id}",
         f"remark: {record.remark or ''}",
         "观察",
     ]
     for observation in record.observations:
-        lines.append(f"observation_id: {observation.id}")
         lines.append(observation.content)
     lines.append("正式事项目录")
     for item in FORMAL_ITEM_CATALOG:
@@ -219,3 +234,7 @@ def _current_user(db: Session, user_id: uuid.UUID) -> CurrentUser | None:
         role=row.role,
         created_at=row.created_at,
     )
+
+
+# Backward-compatible private alias used by existing callers/tests.
+_model_text = model_text

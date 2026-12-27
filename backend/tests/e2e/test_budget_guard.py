@@ -467,7 +467,7 @@ def test_database_target_validation_is_fail_closed(monkeypatch: pytest.MonkeyPat
         monkeypatch,
         db="rentmate_llm_e2e",
         role="rentmate_app",
-        revision="0017_extract_job_active",
+        revision="0018_ai_task_authorization",
         superuser=False,
     )
     assert verify_database_target(config)["database"] == "rentmate_llm_e2e"
@@ -476,7 +476,7 @@ def test_database_target_validation_is_fail_closed(monkeypatch: pytest.MonkeyPat
         monkeypatch,
         db="rentmate",
         role="rentmate_app",
-        revision="0017_extract_job_active",
+        revision="0018_ai_task_authorization",
         superuser=False,
     )
     with pytest.raises(E2EConfigError):
@@ -486,7 +486,7 @@ def test_database_target_validation_is_fail_closed(monkeypatch: pytest.MonkeyPat
         monkeypatch,
         db="rentmate_llm_e2e",
         role="rentmate",
-        revision="0017_extract_job_active",
+        revision="0018_ai_task_authorization",
         superuser=True,
     )
     with pytest.raises(E2EConfigError):

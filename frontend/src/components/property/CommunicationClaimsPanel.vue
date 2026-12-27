@@ -30,13 +30,25 @@ import {
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
+import AiAuthorizeDialog from "../AiAuthorizeDialog.vue"
 import ClaimArchiveDialog from "./ClaimArchiveDialog.vue"
+import {
+  jobAuthorizationPhase,
+  jobPhaseActionLabel,
+  jobPhaseActionable,
+  jobPhaseHint,
+  jobPhaseLabel,
+  jobPhasePollable,
+  jobPhaseTone,
+} from "../../utils/aiStatus"
+import { aiRuntimeState, refreshAiStatus } from "../../stores/ai"
 import type {
   Claim,
   ClaimDisposeAction,
   ClaimPage,
   Communication,
   Issue,
+  Job,
 } from "../../types/api"
 
 const props = defineProps<{
@@ -65,6 +77,55 @@ const archiveDraft = ref("")
 
 let claimsSeq = 0
 let issuesSeq = 0
+
+const aiStatus = computed(() => aiRuntimeState.status)
+const versionJobs = ref<Job[]>([])
+const versionJobsLoading = ref(false)
+const versionJobError = ref<string | null>(null)
+const authorizeOpen = ref(false)
+const authorizing = ref(false)
+const authorizeError = ref<string | null>(null)
+let versionJobsSeq = 0
+let jobPollTimer: ReturnType<typeof setTimeout> | null = null
+let jobPollToken = 0
+
+const currentVersionId = computed(() => props.communication?.current_version.id ?? null)
+
+const currentVersionJob = computed<Job | null>(() => {
+  const versionId = currentVersionId.value
+  if (versionId === null) {
+    return null
+  }
+  const jobs = versionJobs.value
+    .filter(
+      (job) =>
+        job.task_type === "extract_commitments" &&
+        job.target_type === "communication_version" &&
+        job.target_id === versionId,
+    )
+    .slice()
+    .sort((left, right) => (right.queued_at ?? "").localeCompare(left.queued_at ?? ""))
+  return jobs[0] ?? null
+})
+
+const extractionPhase = computed(() =>
+  jobAuthorizationPhase(currentVersionJob.value, aiStatus.value),
+)
+const extractionHint = computed(() => {
+  if (props.communication === null) {
+    return null
+  }
+  if (currentVersionJob.value === null) {
+    return "当前版本没有可授权的提取任务；如需提取，请追加新的沟通版本后再授权。"
+  }
+  return jobPhaseHint(extractionPhase.value, "communication", currentVersionJob.value, aiStatus.value)
+})
+const extractionActionable = computed(() =>
+  props.communication !== null && jobPhaseActionable(extractionPhase.value, "communication"),
+)
+const extractionActionLabel = computed(
+  () => jobPhaseActionLabel(extractionPhase.value, "communication") ?? "授权提取沟通内容",
+)
 
 /** 待处置只统计当前轮；历史轮条目仅供查看 */
 const pendingCount = computed(
@@ -418,13 +479,133 @@ function dispositionNote(claim: Claim): string {
   return "待你处理"
 }
 
+function stopJobPolling(): void {
+  jobPollToken += 1
+  if (jobPollTimer !== null) {
+    clearTimeout(jobPollTimer)
+    jobPollTimer = null
+  }
+}
+
+function scheduleJobPolling(): void {
+  if (jobPollTimer !== null) {
+    return
+  }
+  if (currentVersionJob.value === null || !jobPhasePollable(extractionPhase.value)) {
+    return
+  }
+  const token = jobPollToken
+  jobPollTimer = setTimeout(() => {
+    jobPollTimer = null
+    if (token !== jobPollToken) {
+      return
+    }
+    void loadVersionJobs(true)
+  }, 2000)
+}
+
+async function loadVersionJobs(silent = false): Promise<void> {
+  const versionId = currentVersionId.value
+  versionJobsSeq += 1
+  const seq = versionJobsSeq
+  if (!silent) {
+    versionJobsLoading.value = true
+  }
+  versionJobError.value = null
+  if (versionId === null) {
+    versionJobs.value = []
+    versionJobsLoading.value = false
+    stopJobPolling()
+    return
+  }
+  const previousStatus = currentVersionJob.value?.id !== undefined ? currentVersionJob.value.status : null
+  try {
+    const response = await apiRequest<{ items: Job[] }>({
+      path: "/jobs",
+      query: { target_type: "communication_version", target_id: versionId },
+    })
+    if (seq !== versionJobsSeq) {
+      return
+    }
+    if (response.body === null) {
+      versionJobError.value = "提取任务状态响应为空，请刷新重试。"
+      return
+    }
+    versionJobs.value = response.body.items
+    const nextJob = currentVersionJob.value
+    if (
+      nextJob !== null &&
+      nextJob.status === "succeeded" &&
+      previousStatus !== "succeeded"
+    ) {
+      void loadClaims()
+    }
+  } catch (err) {
+    if (seq === versionJobsSeq) {
+      versionJobError.value = silent
+        ? "暂时无法刷新提取任务状态，请稍后重试。"
+        : describeApiError(err)
+    }
+  } finally {
+    if (seq === versionJobsSeq) {
+      versionJobsLoading.value = false
+      scheduleJobPolling()
+    }
+  }
+}
+
+function openAuthorize(): void {
+  if (!extractionActionable.value || currentVersionJob.value === null) {
+    return
+  }
+  authorizeError.value = null
+  authorizeOpen.value = true
+  void refreshAiStatus()
+}
+
+function closeAuthorize(): void {
+  if (authorizing.value) {
+    return
+  }
+  authorizeOpen.value = false
+  authorizeError.value = null
+}
+
+async function confirmAuthorize(): Promise<void> {
+  const job = currentVersionJob.value
+  if (authorizing.value || job === null) {
+    return
+  }
+  authorizing.value = true
+  authorizeError.value = null
+  try {
+    await apiRequest({
+      method: "POST",
+      path: `/jobs/${job.id}/authorize`,
+    })
+    authorizeOpen.value = false
+    await loadVersionJobs()
+  } catch (err) {
+    authorizeError.value = describeApiError(err)
+    await loadVersionJobs(true)
+  } finally {
+    authorizing.value = false
+  }
+}
+
 watch(
   [() => props.communication?.id, () => props.communication?.current_version.id],
   () => {
     linkClaimId.value = null
     linkIssueId.value = ""
     actionError.value = null
+    stopJobPolling()
+    versionJobs.value = []
+    versionJobError.value = null
+    authorizeOpen.value = false
+    authorizeError.value = null
     void loadClaims()
+    void loadVersionJobs()
   },
   { immediate: true },
 )
@@ -441,6 +622,8 @@ watch(
 onBeforeUnmount(() => {
   claimsSeq += 1
   issuesSeq += 1
+  versionJobsSeq += 1
+  stopJobPolling()
 })
 </script>
 
@@ -453,9 +636,44 @@ onBeforeUnmount(() => {
       </div>
       <div class="section-actions">
         <span class="section-count">待你处理 {{ pendingCount }} / 共 {{ claims.length }}</span>
+        <StatusBadge
+          v-if="props.communication !== null"
+          :text="jobPhaseLabel(extractionPhase, 'communication')"
+          :tone="jobPhaseTone(extractionPhase)"
+          data-testid="communication-extraction-status"
+        />
+        <el-button
+          v-if="extractionActionable"
+          size="small"
+          type="primary"
+          class="rm-brand-btn"
+          :loading="versionJobsLoading || authorizing"
+          data-testid="communication-extraction-action"
+          @click="openAuthorize"
+        >
+          {{ extractionActionLabel }}
+        </el-button>
         <el-button size="small" :disabled="loading" @click="refreshAll">刷新</el-button>
       </div>
     </header>
+
+    <p
+      v-if="extractionHint !== null"
+      class="section-desc"
+      data-testid="communication-extraction-hint"
+    >
+      {{ extractionHint }}
+      <template v-if="extractionPhase === 'authorized_waiting' && aiStatus?.state === 'worker_unavailable'">
+        识别服务暂不可用；请运行 Start.bat 启动识别 Worker。
+      </template>
+    </p>
+    <el-alert
+      v-if="versionJobError !== null"
+      type="warning"
+      :title="versionJobError"
+      show-icon
+      :closable="false"
+    />
 
     <el-alert
       v-if="actionError !== null"
@@ -619,6 +837,18 @@ onBeforeUnmount(() => {
       :pid="props.pid"
       :draft-content="archiveDraft"
       @archived="onArchived"
+    />
+
+    <AiAuthorizeDialog
+      :open="authorizeOpen"
+      context="communication"
+      :ai-status="aiStatus"
+      :job="currentVersionJob"
+      :submitting="authorizing"
+      :error="authorizeError"
+      :status-loading="aiRuntimeState.loading"
+      @cancel="closeAuthorize"
+      @confirm="confirmAuthorize"
     />
   </section>
 </template>

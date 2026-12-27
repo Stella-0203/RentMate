@@ -46,6 +46,8 @@ _TABLES = (
     "comparison_results",
     "comparison_summaries",
     "agent_jobs",
+    "ai_installations",
+    "ai_binding_codes",
 )
 _TABLE_UPDATE = {
     "rental_plans",
@@ -57,6 +59,8 @@ _TABLE_UPDATE = {
     "issues",
     "extracted_claims",
     "agent_jobs",
+    "ai_installations",
+    "ai_binding_codes",
 }
 _COLUMN_UPDATE = {
     "users": {"last_login_at", "updated_at"},

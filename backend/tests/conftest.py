@@ -90,12 +90,14 @@ _REVISION_ORDER = (
     "0015_comparison_idempotency",
     "0016_role_grants",
     "0017_extract_job_active",
+    "0018_ai_task_authorization",
 )
-_DEFAULT_DB_REVISION = "0017_extract_job_active"
+_DEFAULT_DB_REVISION = "0018_ai_task_authorization"
 _DB_TEST_MODULES = frozenset(
     {
         "test_agent_execution.py",
         "test_agent_jobs.py",
+        "test_ai_authorization.py",
         "test_admin_api.py",
         "test_archive_claim.py",
         "test_archive_files.py",

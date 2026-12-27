@@ -12,11 +12,13 @@
  *   - 计划切换器、全局任务提示、业务上下文 Store 均不在本组件实现（B3 决策，
  *     后续页面经 context/actions 插槽自行扩展页头内容）。
  */
-import { computed, ref } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRouter } from "vue-router"
 import { ElMessage } from "element-plus"
 import { useAuthStore } from "../stores/auth"
 import PrivacyDialog from "./PrivacyDialog.vue"
+import AiBindingDialog from "./AiBindingDialog.vue"
+import { resetAiStatus, startAiPolling, stopAiPolling } from "../stores/ai"
 
 const props = defineProps<{
   /** 页面标题（过长自动截断，不换行） */
@@ -30,6 +32,9 @@ const auth = useAuthStore()
 
 /** 只有管理员可见后台入口；普通用户保持原菜单。 */
 const isAdmin = computed(() => auth.user?.role === "admin")
+/** 只有普通用户可绑定/授权本机智能识别；管理员不能代替普通用户操作。 */
+const isNormalUser = computed(() => auth.user?.role === "user")
+const aiBindingVisible = ref(false)
 
 /** 隐私说明弹窗开关（弹窗实例归本组件持有，AuthPage 与本组件不同页面互不冲突） */
 const privacyVisible = ref(false)
@@ -76,12 +81,40 @@ async function handleLogout(): Promise<void> {
 function handleCommand(command: string | number | object): void {
   if (command === "privacy") {
     privacyVisible.value = true
+  } else if (command === "ai-binding") {
+    aiBindingVisible.value = true
   } else if (command === "admin") {
     void router.push("/admin")
   } else if (command === "logout") {
     void handleLogout()
   }
 }
+
+function syncAiStatusPolling(): void {
+  if (isNormalUser.value) {
+    void startAiPolling()
+  } else {
+    stopAiPolling()
+    resetAiStatus()
+  }
+}
+
+onMounted(() => {
+  syncAiStatusPolling()
+})
+
+watch(
+  () => `${auth.user?.id ?? ""}:${auth.user?.role ?? ""}`,
+  () => {
+    stopAiPolling()
+    resetAiStatus()
+    syncAiStatusPolling()
+  },
+)
+
+onBeforeUnmount(() => {
+  stopAiPolling()
+})
 </script>
 
 <template>
@@ -122,6 +155,13 @@ function handleCommand(command: string | number | object): void {
                 <div class="account-info-name">{{ displayName }}</div>
                 <div class="account-info-email" :title="auth.user?.email ?? ''">{{ auth.user?.email ?? "" }}</div>
               </el-dropdown-item>
+              <el-dropdown-item
+                v-if="isNormalUser"
+                command="ai-binding"
+                data-testid="ai-binding-entry"
+              >
+                智能识别绑定
+              </el-dropdown-item>
               <el-dropdown-item :divided="!isAdmin" command="privacy">隐私说明</el-dropdown-item>
               <el-dropdown-item
                 v-if="isAdmin"
@@ -143,6 +183,11 @@ function handleCommand(command: string | number | object): void {
     </main>
 
     <PrivacyDialog v-model="privacyVisible" />
+    <AiBindingDialog
+      v-if="aiBindingVisible"
+      :open="aiBindingVisible"
+      @close="aiBindingVisible = false"
+    />
   </div>
 </template>
 

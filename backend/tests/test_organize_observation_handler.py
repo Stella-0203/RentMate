@@ -25,6 +25,7 @@ from app.modules.property.models import Property
 from app.modules.viewing.models import ViewingObservation, ViewingRecord
 from app.modules.viewing.schemas import ChecklistItem
 from app.modules.viewing.service import ChecklistSnapshot, create_viewing
+from _ai_auth_support import active_scope, authorize_job
 from app.worker_main import (
     register_organize_observation_handler,
     run_claim_iteration,
@@ -107,6 +108,10 @@ CREATE TABLE agent_jobs (
     error_code varchar(32),
     payload jsonb NOT NULL,
     result_json jsonb,
+    authorized_at timestamptz,
+    authorized_by uuid,
+    authorization_fingerprint varchar(64),
+    authorization_generation varchar(64),
     enqueue_key varchar(200) NOT NULL,
     prompt_version varchar(32),
     model varchar(80),
@@ -251,12 +256,15 @@ def test_claim_iteration_runs_organize_and_preserves_source(db: sessionmaker[Ses
 
     register_organize_observation_handler(db, _gateway(model))
     now = datetime.now(timezone.utc)
+    owner_id, generation = active_scope(db, ("organize_observation",))
     status = run_claim_iteration(
         db,
         "worker-claim",
         now,
         callback=callback,
         clock=lambda: now,
+        authorized_user_id=owner_id,
+        authorization_generation=generation,
     )
     assert status is not None and status.outcome == "succeeded"
     assert seen["target_id"] == viewing_id
@@ -451,7 +459,16 @@ def _unused_callback(_session: Session, _user: CurrentUser, _job: object, _claim
 def _run(factory: sessionmaker[Session], model: object, callback: object, moment: datetime | None = None):
     register_organize_observation_handler(factory, _gateway(model))
     now = moment or datetime.now(timezone.utc)
-    return run_organize_iteration(factory, "worker-organize", now, callback=callback, clock=lambda: now)
+    owner_id, generation = active_scope(factory, ("organize_observation",))
+    return run_organize_iteration(
+        factory,
+        "worker-organize",
+        now,
+        callback=callback,
+        clock=lambda: now,
+        authorized_user_id=owner_id,
+        authorization_generation=generation,
+    )
 
 
 def _gateway(model: object) -> AgentGateway:
@@ -512,6 +529,7 @@ def _world(
             enqueue_key=uuid.uuid4().hex,
             payload={} if payload is None else payload,
         )
+        authorize_job(session, job.id, user_id)
     return viewing_id, job.id
 
 
@@ -537,6 +555,7 @@ def _invalid(factory: sessionmaker[Session], setup: str) -> uuid.UUID:
             enqueue_key=uuid.uuid4().hex,
             payload=payload,
         )
+        authorize_job(session, job.id, owner)
     return job.id
 
 

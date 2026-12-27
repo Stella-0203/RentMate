@@ -37,6 +37,9 @@ class JobView:
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    authorized_at: datetime | None = None
+    authorized_by: uuid.UUID | None = None
+    authorization_generation: str | None = None
 
 
 def _view(row: AgentJob) -> JobView:
@@ -56,6 +59,9 @@ def _view(row: AgentJob) -> JobView:
         created_at=row.created_at,
         started_at=row.started_at,
         finished_at=row.finished_at,
+        authorized_at=row.authorized_at,
+        authorized_by=row.authorized_by,
+        authorization_generation=row.authorization_generation,
     )
 
 

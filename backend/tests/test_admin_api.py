@@ -50,7 +50,7 @@ def _verify_test_database() -> None:
         engine.dispose()
     if name != "rentmate_test":
         pytest.skip(f"M12 tests must run on rentmate_test, got {name}")
-    if version not in {"0013_contract_job_unique", "0014_comparison", "0015_comparison_idempotency", "0016_role_grants", "0017_extract_job_active"}:
+    if version not in {"0013_contract_job_unique", "0014_comparison", "0015_comparison_idempotency", "0016_role_grants", "0017_extract_job_active", "0018_ai_task_authorization"}:
         pytest.skip(f"M12 tests require 0013_contract_job_unique or newer, got {version}")
 
 

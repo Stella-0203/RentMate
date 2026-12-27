@@ -12,6 +12,7 @@ from app.modules.agent.schemas import Claims, ContractItems, MaterialCandidate, 
 
 # Stage 6: one model call stays under the five-minute lease. Stage 2 uses 120 seconds.
 CALL_TIMEOUT_SECONDS = 120
+MAX_CONTEXT_CHARS = 64_000
 
 EXTRACT_MATERIAL = "extract_material"
 
@@ -25,6 +26,7 @@ FAILURE_SCHEMA = "schema"
 FAILURE_UNSUPPORTED = "unsupported_task"
 FAILURE_BUDGET = "model_call_budget_exhausted"
 FAILURE_BUDGET_UNAVAILABLE = "model_call_budget_unavailable"
+FAILURE_INPUT_TOO_LARGE = "input_too_large"
 
 # Stable classification. Schema failure is a failed result and stays retryable
 # for the job policy in stage 2 §6.5.5; this module does not write job status.
@@ -42,6 +44,7 @@ RETRYABLE = {
     # retry the job, but the same persisted counter will still block the call.
     FAILURE_BUDGET: False,
     FAILURE_BUDGET_UNAVAILABLE: False,
+    FAILURE_INPUT_TOO_LARGE: False,
 }
 
 

@@ -27,6 +27,7 @@ from app.modules.extraction.models import ExtractedClaim
 from app.modules.extraction.queries import ClaimQuery
 from app.modules.extraction.service import persist_from_job
 from app.shared.errors import AppError
+from _ai_auth_support import TEST_FINGERPRINT, TEST_GENERATION
 from app.worker_main import (
     register_extract_commitments_handler,
     register_organize_observation_handler,
@@ -46,7 +47,7 @@ def engine():
         version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
     if database != "rentmate_test":
         pytest.fail(f"M07-A tests must run on rentmate_test, got {database}")
-    if version not in {"0010_extracted_claims", "0011_verification", "0012_verification_recheck", "0013_contract_job_unique", "0014_comparison", "0015_comparison_idempotency", "0016_role_grants", "0017_extract_job_active"}:
+    if version not in {"0010_extracted_claims", "0011_verification", "0012_verification_recheck", "0013_contract_job_unique", "0014_comparison", "0015_comparison_idempotency", "0016_role_grants", "0017_extract_job_active", "0018_ai_task_authorization"}:
         pytest.fail(f"M07-A tests require 0010_extracted_claims or newer, got {version}")
     try:
         yield engine
@@ -245,7 +246,7 @@ def _insert_claim(engine, values):
 
 def test_migration_head_and_schema(engine) -> None:
     config = Config("alembic.ini")
-    assert ScriptDirectory.from_config(config).get_heads() == ["0017_extract_job_active"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["0018_ai_task_authorization"]
     inspector = inspect(engine)
     assert "extracted_claims" in inspector.get_table_names()
     columns = {column["name"] for column in inspector.get_columns("extracted_claims")}
@@ -753,9 +754,10 @@ def _queue_claim_job(
         connection.execute(
             text(
                 "INSERT INTO agent_jobs "
-                "(id, user_id, plan_id, task_type, target_type, target_id, status, payload, enqueue_key) "
+                "(id, user_id, plan_id, task_type, target_type, target_id, status, payload, enqueue_key, "
+                "authorized_at, authorized_by, authorization_fingerprint, authorization_generation) "
                 "VALUES (:id, :uid, :plan, :task, :target_type, :target_id, 'queued', "
-                "CAST(:payload AS jsonb), :key)"
+                "CAST(:payload AS jsonb), :key, now(), :uid, :fingerprint, :generation)"
             ),
             {
                 "id": job_id,
@@ -766,6 +768,8 @@ def _queue_claim_job(
                 "target_id": target_id,
                 "payload": payload,
                 "key": f"m07b-worker-{uuid.uuid4().hex}",
+                "fingerprint": TEST_FINGERPRINT,
+                "generation": TEST_GENERATION,
             },
         )
     return job_id
@@ -829,6 +833,8 @@ def test_production_loop_persists_communication_claim(engine, seeded) -> None:
         now,
         callback=persist_from_job,
         clock=lambda: now,
+        authorized_user_id=seeded["user_id"],
+        authorization_generation=TEST_GENERATION,
     )
     assert status is not None and status.outcome == "succeeded"
     with Session(engine) as db:
@@ -876,6 +882,8 @@ def test_production_loop_persists_alignment_hints(engine, seeded) -> None:
         now,
         callback=persist_from_job,
         clock=lambda: now,
+        authorized_user_id=seeded["user_id"],
+        authorization_generation=TEST_GENERATION,
     )
     assert status is not None and status.outcome == "succeeded"
     with Session(engine) as db:
@@ -915,6 +923,8 @@ def test_production_loop_persists_viewing_claim_with_observation(engine, seeded)
         now,
         callback=persist_from_job,
         clock=lambda: now,
+        authorized_user_id=seeded["user_id"],
+        authorization_generation=TEST_GENERATION,
     )
     assert status is not None and status.outcome == "succeeded"
     with Session(engine) as db:
@@ -960,6 +970,8 @@ def test_production_callback_exception_rolls_back_claim_and_job(engine, seeded) 
         now,
         callback=failing_callback,
         clock=lambda: now,
+        authorized_user_id=seeded["user_id"],
+        authorization_generation=TEST_GENERATION,
     )
     assert status is not None and status.outcome == "failed"
     with Session(engine) as db:

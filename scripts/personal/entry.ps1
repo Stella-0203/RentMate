@@ -1,12 +1,16 @@
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet("install", "start", "stop", "check")]
+    [ValidateSet("install", "start", "stop", "check", "configure-ai")]
     [string]$Action
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$pythonScript = Join-Path $root "scripts\personal\rentmate_personal.py"
+$pythonScript = if ($Action -eq "configure-ai") {
+    Join-Path $root "scripts\personal\configure_ai.py"
+} else {
+    Join-Path $root "scripts\personal\rentmate_personal.py"
+}
 
 function Test-Python312 {
     param(

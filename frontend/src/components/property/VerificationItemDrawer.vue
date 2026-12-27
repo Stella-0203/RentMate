@@ -85,7 +85,9 @@ const displayHintText = computed(() =>
   item.value === null ? null : verificationItemDisplayHint(item.value, props.retrievalKind),
 )
 
-const excerptEmptyText = computed(() => verificationExcerptEmptyText(props.retrievalKind))
+const excerptEmptyText = computed(() =>
+  verificationExcerptEmptyText(props.retrievalKind, props.taskStatus !== "processing"),
+)
 
 const excerptSourceText = computed(() =>
   item.value === null || props.retrievalKind !== "succeeded"

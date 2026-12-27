@@ -10,6 +10,7 @@ import pytest
 
 from app.core.settings import Settings
 from app.modules.agent.deepseek import DeepSeekCompletion
+from app.modules.agent.gateway import FakeMaterialModel
 from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.llm import (
     AgentContext,
@@ -409,11 +410,13 @@ def test_default_client_disables_sdk_retries(monkeypatch: pytest.MonkeyPatch) ->
     client = adapter._build_client()
 
     assert isinstance(client, _FakeOpenAI)
-    assert captured == {
-        "api_key": "test-key",
-        "base_url": "https://api.deepseek.com",
-        "max_retries": 0,
-    }
+    assert captured["api_key"] == "test-key"
+    assert captured["base_url"] == "https://api.deepseek.com"
+    assert captured["max_retries"] == 0
+    http_client = captured["http_client"]
+    assert isinstance(http_client, httpx.Client)
+    assert http_client.follow_redirects is False
+    http_client.close()
 
 
 def test_client_build_failure_is_config(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -465,3 +468,119 @@ def test_gateway_stops_after_second_invalid_json() -> None:
     assert result.failure == FAILURE_SCHEMA
     assert result.retryable is True
     assert len(client.chat.completions.calls) == 2
+
+def test_disallowed_base_url_rejected_before_client_or_gateway_request() -> None:
+    settings = _settings().model_copy(
+        update={"llm_base_url": "http://127.0.0.1:55442"}
+    )
+    client = _Client([_response(json.dumps(_payload(), ensure_ascii=False))])
+    adapter = DeepSeekCompletion(settings, client)
+    with pytest.raises(ModelCallError) as caught:
+        adapter.complete(_context(), repair_error=None, timeout_seconds=120)
+    assert caught.value.code == FAILURE_CONFIG
+    assert client.chat.completions.calls == []
+
+    model = FakeMaterialModel([_payload()])
+    gateway = AgentGateway(settings, model)
+    result = gateway.execute(_context())
+    assert result.ok is False
+    assert result.failure == FAILURE_CONFIG
+    assert result.retryable is False
+    assert model.calls == []
+
+
+def test_mock_mode_requires_synthetic_key_and_loopback() -> None:
+    real_looking = _settings().model_copy(
+        update={
+            "llm_base_url": "http://127.0.0.1:55442",
+            "llm_api_key": "sk-not-a-synthetic-test-key",
+        }
+    )
+    adapter = DeepSeekCompletion(
+        real_looking,
+        _Client([_payload()]),
+        allow_mock_base_url=True,
+    )
+    with pytest.raises(ModelCallError) as caught:
+        adapter.complete(_context(), repair_error=None, timeout_seconds=120)
+    assert caught.value.code == FAILURE_CONFIG
+
+    official = _settings().model_copy(
+        update={"llm_api_key": "sk-synthetic-unit-test"}
+    )
+    adapter2 = DeepSeekCompletion(
+        official,
+        _Client([_response(json.dumps(_payload(), ensure_ascii=False))]),
+        allow_mock_base_url=True,
+    )
+    # allow_mock permits loopback, but the official URL remains valid as well.
+    result = adapter2.complete(_context(), repair_error=None, timeout_seconds=120)
+    assert result == _payload()
+
+
+def test_real_sdk_client_disables_redirect_following() -> None:
+    adapter = DeepSeekCompletion(_settings())
+    client = adapter._build_client()
+    try:
+        httpx_client = getattr(client, "_client", None)
+        assert isinstance(httpx_client, httpx.Client)
+        assert httpx_client.follow_redirects is False
+        assert getattr(client, "max_retries", None) == 0
+    finally:
+        client.close()
+
+
+def test_mock_adapter_refuses_redirect_without_forwarding_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    target_hits: list[str] = []
+    main_hits: list[str] = []
+
+    class Target(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            target_hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args: object) -> None:
+            return
+
+    class Main(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            main_hits.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target_port}/leak")
+            self.end_headers()
+
+        def log_message(self, *_args: object) -> None:
+            return
+
+    target = ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    target_port = target.server_address[1]
+    main = ThreadingHTTPServer(("127.0.0.1", 0), Main)
+    main_port = main.server_address[1]
+    for server in (target, main):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        settings = _settings().model_copy(
+            update={
+                "llm_base_url": f"http://127.0.0.1:{main_port}",
+                "llm_api_key": "sk-synthetic-redirect-test",
+            }
+        )
+        adapter = DeepSeekCompletion(settings, allow_mock_base_url=True)
+        with pytest.raises(ModelCallError) as caught:
+            adapter.complete(_context(), repair_error=None, timeout_seconds=5)
+        assert caught.value.code == FAILURE_CONFIG
+        assert main_hits == ["/chat/completions"]
+        assert target_hits == []
+    finally:
+        main.shutdown()
+        target.shutdown()
+        main.server_close()
+        target.server_close()

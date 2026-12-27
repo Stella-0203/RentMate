@@ -20,6 +20,7 @@ from app.modules.identity.schemas import CurrentUser
 from app.modules.verification import repo, service
 from app.modules.verification.agent_callback import persist_contract_items
 from app.modules.verification.agent_source import M08ContractSource
+from _ai_auth_support import TEST_GENERATION, authorize_job
 from app.worker_main import register_extract_contract_items_handler, run_contract_iteration
 from app.shared.errors import AppError
 from tests.test_verification_create_service import _create, _seed
@@ -346,11 +347,24 @@ def test_production_worker_contract_path_persists_result(env) -> None:
         M08ContractSource(factory),
         AgentGateway(settings, model),
     )
+    with factory() as session:
+        job_id = session.scalar(
+            text(
+                "SELECT id FROM agent_jobs WHERE task_type='extract_contract_items' "
+                "AND target_id=:tid"
+            ),
+            {"tid": task_id},
+        )
+        assert job_id is not None
+        authorize_job(session, job_id, ids["user"])
+        session.commit()
     status = run_contract_iteration(
         factory,
         "worker-contract-m08",
         datetime.now(timezone.utc),
         callback=persist_contract_items,
+        authorized_user_id=ids["user"],
+        authorization_generation=TEST_GENERATION,
     )
     assert status is not None and status.outcome == "succeeded"
     with factory() as session:

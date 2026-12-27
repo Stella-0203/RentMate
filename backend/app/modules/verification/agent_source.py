@@ -25,6 +25,39 @@ from app.shared.errors import AppError
 logger = logging.getLogger("rentmate.verification.agent_source")
 
 
+def load_contract_context(
+    db: Session,
+    user: CurrentUser,
+    task_id: uuid.UUID,
+) -> ContractTaskContext | None:
+    """Read one owned, still-processing contract task and its material text."""
+
+    try:
+        task = service.get_task(db, user, task_id)
+        material = archive_service.get_owned_material(db, user, task.material_id)
+    except AppError:
+        return None
+    if task.status != "processing":
+        return None
+    if (
+        material.deleted_at is not None
+        or material.parsed_text is None
+        or not material.parsed_text.strip()
+    ):
+        return None
+    definitions = FORMAL_CONTRACT_DEFINITIONS
+    if tuple(item.item_code for item in definitions) != VERIFICATION_ITEM_CODES:
+        logger.error("contract definitions do not match M08 item codes")
+        return None
+    hints = tuple(
+        ContractValueHint(item.item_code, item.archive_value)
+        for item in task.items
+        if item.archive_value is not None
+    )
+    text = _truncate(material.parsed_text)
+    return ContractTaskContext(text, definitions, hints)
+
+
 class M08ContractSource:
     """Production source backed by M08 snapshots and M04 material text."""
 
@@ -49,38 +82,9 @@ class M08ContractSource:
                 role=user_row.role,
                 created_at=user_row.created_at,
             )
-            try:
-                task = service.get_task(session, user, task_id)
-                material = archive_service.get_owned_material(
-                    session, user, task.material_id
-                )
-            except AppError:
-                session.rollback()
-                return None
-            if task.status != "processing":
-                session.rollback()
-                return None
-            if (
-                material.deleted_at is not None
-                or material.parsed_text is None
-                or not material.parsed_text.strip()
-            ):
-                session.rollback()
-                return None
-
-            definitions = FORMAL_CONTRACT_DEFINITIONS
-            if tuple(item.item_code for item in definitions) != VERIFICATION_ITEM_CODES:
-                logger.error("contract definitions do not match M08 item codes")
-                session.rollback()
-                return None
-            hints = tuple(
-                ContractValueHint(item.item_code, item.archive_value)
-                for item in task.items
-                if item.archive_value is not None
-            )
-            text = _truncate(material.parsed_text)
+            loaded = load_contract_context(session, user, task_id)
             session.rollback()
-            return ContractTaskContext(text, definitions, hints)
+            return loaded
         except Exception:
             session.rollback()
             raise

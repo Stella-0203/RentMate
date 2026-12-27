@@ -48,6 +48,7 @@ _COMPARISON = {
     "comparison_results",
     "comparison_summaries",
 }
+_AI_AUTH = {"ai_installations", "ai_binding_codes"}
 
 
 def test_sprint2_tables_join_the_existing_registry() -> None:
@@ -61,6 +62,7 @@ def test_sprint2_tables_join_the_existing_registry() -> None:
         | _CLAIMS
         | _VERIFICATION
         | _COMPARISON
+        | _AI_AUTH
     )
 
 

@@ -62,6 +62,7 @@ def build(output: Path, dist: Path) -> tuple[int, int]:
         "Start.bat",
         "Stop.bat",
         "Check.bat",
+        "ConfigureAI.bat",
         "scripts/__init__.py",
     ]
     for rel in copy_names:
@@ -73,6 +74,10 @@ def build(output: Path, dist: Path) -> tuple[int, int]:
     _copy_file(
         REPO_ROOT / "scripts/personal/rentmate_personal.py",
         output / "scripts/personal/rentmate_personal.py",
+    )
+    _copy_file(
+        REPO_ROOT / "scripts/personal/configure_ai.py",
+        output / "scripts/personal/configure_ai.py",
     )
     _copy_file(REPO_ROOT / "ops/personal/docker-compose.yml", output / "ops/personal/docker-compose.yml")
     _copy_file(
@@ -116,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     count, total = build(Path(args.output), Path(args.dist))
     print(f"Candidate runtime built: {Path(args.output).resolve()}")
     print(f"Files: {count}, bytes: {total}")
-    print("Entry points: Install.bat, Start.bat, Stop.bat, Check.bat")
+    print("Entry points: Install.bat, Start.bat, Stop.bat, Check.bat, ConfigureAI.bat")
     return 0
 
 

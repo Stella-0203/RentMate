@@ -5,10 +5,14 @@ Importing this module does not register a handler. ``main`` registers the
 cleanup handler before the first claim.
 """
 
+import argparse
 import asyncio
 import logging
+import signal
+import sys
+import threading
 from uuid import UUID, uuid4
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from importlib.util import find_spec
 from typing import Any
@@ -17,7 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging import configure_logging
-from app.core.settings import Settings, get_settings
+from app.core.settings import Settings, get_settings, load_settings_from_file
 from app.db.session import create_db_engine, create_session_factory, database_url_or_raise, public_database_target
 from app.modules.agent.budget import PostgresJobCallBudget
 from app.modules.agent.cleanup import CleanupTargetInvalid, make_cleanup_handler
@@ -36,6 +40,7 @@ from app.modules.agent.contract import (
 from app.modules.agent.deepseek import DeepSeekCompletion
 from app.modules.agent.execution import (
     ExecutionStatus,
+    PreflightCheck,
     ResultCallback,
     TerminalFailureCallback,
     execute_claimed,
@@ -44,6 +49,14 @@ from app.modules.agent.extract import (
     make_extract_material_handler,
     mark_terminal_extraction_failure,
     persist_extracted_candidates,
+)
+from app.modules.agent.managed_runtime import (
+    HeartbeatThread,
+    ManagedAIState,
+    load_managed_state,
+    make_managed_preflight,
+    register_managed_model_handlers,
+    runtime_signature,
 )
 from app.modules.agent.organize import OrganizeCallback, bind_organize_callback, make_organize_observation_handler
 from app.modules.agent.prompting import PROMPT_VERSION
@@ -265,6 +278,9 @@ def run_agent_iteration(
     clock: Callable[[], datetime] | None = None,
     on_terminal_failure: TerminalFailureCallback | None = None,
     task_types: tuple[str, ...] | None = None,
+    authorized_user_id: UUID | None = None,
+    authorization_generation: str | None = None,
+    preflight: PreflightCheck | None = None,
 ) -> ExecutionStatus | None:
     """Claim one registered agent handler, then finish it through the execution fence.
 
@@ -274,6 +290,8 @@ def run_agent_iteration(
 
     ``now`` is only the claim and reap time. After the handler returns, the
     fence uses ``clock`` or the current UTC time. It does not reuse ``now``.
+    Model task types additionally require the controlled Worker's bound user
+    and local config generation plus an explicit per-Job authorization.
     """
 
     claimed, payload, handler = _claim_work(
@@ -282,6 +300,8 @@ def run_agent_iteration(
         now,
         task_types,
         on_terminal_failure=on_terminal_failure,
+        authorized_user_id=authorized_user_id,
+        authorization_generation=authorization_generation,
     )
     if claimed is None or payload is None or handler is None:
         return None
@@ -294,6 +314,7 @@ def run_agent_iteration(
         source_text=source_text,
         clock=clock or utc_now,
         on_terminal_failure=on_terminal_failure,
+        preflight=preflight,
     )
 
 
@@ -303,6 +324,9 @@ def run_extract_iteration(
     now: datetime,
     *,
     clock: Callable[[], datetime] | None = None,
+    authorized_user_id: UUID | None = None,
+    authorization_generation: str | None = None,
+    preflight: PreflightCheck | None = None,
 ) -> ExecutionStatus | None:
     """Claim one extract_material job and finish it through the M04 callbacks."""
 
@@ -315,6 +339,9 @@ def run_extract_iteration(
         clock=clock,
         on_terminal_failure=mark_terminal_extraction_failure,
         task_types=("extract_material",),
+        authorized_user_id=authorized_user_id,
+        authorization_generation=authorization_generation,
+        preflight=preflight,
     )
 
 
@@ -325,6 +352,9 @@ def run_organize_iteration(
     *,
     callback: OrganizeCallback,
     clock: Callable[[], datetime] | None = None,
+    authorized_user_id: UUID | None = None,
+    authorization_generation: str | None = None,
+    preflight: PreflightCheck | None = None,
 ) -> ExecutionStatus | None:
     """Claim one organize_observation job and finish it through the fake callback.
 
@@ -341,6 +371,9 @@ def run_organize_iteration(
         clock=clock,
         on_terminal_failure=None,
         task_types=("organize_observation",),
+        authorized_user_id=authorized_user_id,
+        authorization_generation=authorization_generation,
+        preflight=preflight,
     )
 
 
@@ -351,6 +384,9 @@ def run_claim_iteration(
     *,
     callback: ResultCallback,
     clock: Callable[[], datetime] | None = None,
+    authorized_user_id: UUID | None = None,
+    authorization_generation: str | None = None,
+    preflight: PreflightCheck | None = None,
 ) -> ExecutionStatus | None:
     """Claim one claim-extraction job and hand its raw output to the callback.
 
@@ -368,6 +404,9 @@ def run_claim_iteration(
         clock=clock,
         on_terminal_failure=None,
         task_types=("extract_commitments", "organize_observation"),
+        authorized_user_id=authorized_user_id,
+        authorization_generation=authorization_generation,
+        preflight=preflight,
     )
 
 
@@ -378,6 +417,9 @@ def run_contract_iteration(
     *,
     callback: ContractCallback,
     clock: Callable[[], datetime] | None = None,
+    authorized_user_id: UUID | None = None,
+    authorization_generation: str | None = None,
+    preflight: PreflightCheck | None = None,
 ) -> ExecutionStatus | None:
     """Claim one extract_contract_items job and finish it through the fake callback.
 
@@ -394,6 +436,9 @@ def run_contract_iteration(
         clock=clock,
         on_terminal_failure=None,
         task_types=("extract_contract_items",),
+        authorized_user_id=authorized_user_id,
+        authorization_generation=authorization_generation,
+        preflight=preflight,
     )
 
 
@@ -403,6 +448,9 @@ def run_commitments_iteration(
     now: datetime,
     *,
     clock: Callable[[], datetime] | None = None,
+    authorized_user_id: UUID | None = None,
+    authorization_generation: str | None = None,
+    preflight: PreflightCheck | None = None,
 ) -> ExecutionStatus | None:
     """Claim one extract_commitments job and store the filtered claims on that job.
 
@@ -419,6 +467,9 @@ def run_commitments_iteration(
         clock=clock,
         on_terminal_failure=None,
         task_types=("extract_commitments",),
+        authorized_user_id=authorized_user_id,
+        authorization_generation=authorization_generation,
+        preflight=preflight,
     )
 
 
@@ -456,6 +507,8 @@ def _claim_work(
     task_types: tuple[str, ...] | None = None,
     *,
     on_terminal_failure: TerminalFailureCallback | None = None,
+    authorized_user_id: UUID | None = None,
+    authorization_generation: str | None = None,
 ) -> tuple[ClaimedJob | None, dict[str, Any] | None, Callable[..., Any] | None]:
     """Transaction A: reap, claim a registered type, read payload, commit."""
 
@@ -482,7 +535,14 @@ def _claim_work(
             on_terminal_failure=on_terminal_failure,
         )
         if selected:
-            claimed = claim(session, worker_id, selected, now)
+            claimed = claim(
+                session,
+                worker_id,
+                selected,
+                now,
+                authorized_user_id=authorized_user_id,
+                authorization_generation=authorization_generation,
+            )
         if claimed is None:
             session.commit()
             return None, None, None
@@ -606,19 +666,190 @@ def run_worker_round(
     *,
     claim_callback: ResultCallback | None = None,
     contract_callback: ContractCallback | None = None,
+    authorized_user_id: UUID | None = None,
+    authorization_generation: str | None = None,
+    preflight: PreflightCheck | None = None,
 ) -> None:
     """Run cleanup, material extraction, and wired claim/contract jobs.
 
     A callback is required before claiming its task type. Without it those
     jobs stay queued rather than being marked succeeded without persistence.
+    Model task types require an authorized bound user and config generation.
     """
 
     run_iteration(factory, worker_id, now, ("cleanup_material_file",))
-    run_extract_iteration(factory, worker_id, now)
+    run_extract_iteration(
+        factory,
+        worker_id,
+        now,
+        authorized_user_id=authorized_user_id,
+        authorization_generation=authorization_generation,
+        preflight=preflight,
+    )
     if claim_callback is not None:
-        run_claim_iteration(factory, worker_id, now, callback=claim_callback)
+        run_claim_iteration(
+            factory,
+            worker_id,
+            now,
+            callback=claim_callback,
+            authorized_user_id=authorized_user_id,
+            authorization_generation=authorization_generation,
+            preflight=preflight,
+        )
     if contract_callback is not None:
-        run_contract_iteration(factory, worker_id, now, callback=contract_callback)
+        run_contract_iteration(
+            factory,
+            worker_id,
+            now,
+            callback=contract_callback,
+            authorized_user_id=authorized_user_id,
+            authorization_generation=authorization_generation,
+            preflight=preflight,
+        )
+
+
+def run_managed_iteration(
+    factory: sessionmaker[Session],
+    worker_id: str,
+    now: datetime,
+    *,
+    state: ManagedAIState,
+    preflight: PreflightCheck,
+) -> None:
+    """Run non-model cleanup always, then authorized model rounds if ready.
+
+    The model rounds are skipped entirely when the local AI config is disabled,
+    unbound, or unreadable; cleanup remains independent.
+    """
+
+    run_iteration(factory, worker_id, now, ("cleanup_material_file",))
+    if not state.valid or state.bound_user_id is None or state.config_generation is None:
+        return
+    run_extract_iteration(
+        factory,
+        worker_id,
+        now,
+        authorized_user_id=state.bound_user_id,
+        authorization_generation=state.config_generation,
+        preflight=preflight,
+    )
+    run_claim_iteration(
+        factory,
+        worker_id,
+        now,
+        callback=persist_from_job,
+        authorized_user_id=state.bound_user_id,
+        authorization_generation=state.config_generation,
+        preflight=preflight,
+    )
+    run_contract_iteration(
+        factory,
+        worker_id,
+        now,
+        callback=persist_contract_items,
+        authorized_user_id=state.bound_user_id,
+        authorization_generation=state.config_generation,
+        preflight=preflight,
+    )
+
+
+def run_managed_worker(
+    settings: Settings,
+    factory: sessionmaker[Session],
+    worker_id: str,
+    *,
+    test_mock_base_url: str | None = None,
+) -> None:
+    """Personal/P3.2 controlled Worker loop with heartbeat and graceful stop.
+
+    ``test_mock_base_url`` is an explicit test-only CLI mechanism. It is only
+    honored with APP_ENV=test, a loopback explicit-port URL, and a synthetic
+    test key; formal Start.bat/worker.env never pass it.
+    """
+
+    started_at = utc_now()
+    heartbeat = HeartbeatThread(settings, worker_id, started_at)
+    stop_event = threading.Event()
+
+    def _request_stop(signum: int, _frame: Any) -> None:
+        logger.info("worker stop requested signal=%s", signum)
+        stop_event.set()
+
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        signum = getattr(signal, name, None)
+        if signum is not None:
+            try:
+                signal.signal(signum, _request_stop)
+            except (OSError, ValueError):
+                pass
+
+    register_worker_handlers(settings, factory)
+    preflight = make_managed_preflight(
+        factory,
+        settings,
+        test_mock_base_url=test_mock_base_url,
+    )
+    state = load_managed_state(
+        factory,
+        settings,
+        test_mock_base_url=test_mock_base_url,
+    )
+    heartbeat.set_state(state)
+    heartbeat.start()
+    signature = ""
+    logger.info(
+        "managed worker started worker_id=%s ai_state=%s", worker_id, state.code
+    )
+    try:
+        while not stop_event.is_set():
+            try:
+                state = load_managed_state(
+                    factory,
+                    settings,
+                    test_mock_base_url=test_mock_base_url,
+                )
+                if state.valid:
+                    current_signature = runtime_signature(state)
+                    if current_signature != signature:
+                        try:
+                            register_managed_model_handlers(
+                                factory,
+                                settings,
+                                state,
+                                test_mock_base_url=test_mock_base_url,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            logger.error(
+                                "managed model handlers unavailable: %s",
+                                type(exc).__name__,
+                            )
+                            state = ManagedAIState(valid=False, code="config_invalid")
+                            signature = ""
+                        else:
+                            signature = current_signature
+                            logger.info(
+                                "managed model handlers enabled model=%s bound_user=%s tasks=%s",
+                                state.model,
+                                state.bound_user_id,
+                                ",".join(registered_task_types()),
+                            )
+                else:
+                    signature = ""
+                heartbeat.set_state(state)
+                run_managed_iteration(
+                    factory,
+                    worker_id,
+                    utc_now(),
+                    state=state,
+                    preflight=preflight,
+                )
+            except Exception as exc:  # noqa: BLE001 - loop must stay alive for cleanup
+                logger.error("managed worker iteration failed: %s", type(exc).__name__)
+            if stop_event.wait(_POLL_SECONDS):
+                break
+    finally:
+        heartbeat.stop()
+        logger.info("managed worker stopped worker_id=%s", worker_id)
 
 
 async def _run_until_stopped(factory: sessionmaker[Session], worker_id: str) -> None:
@@ -636,34 +867,82 @@ async def _run_until_stopped(factory: sessionmaker[Session], worker_id: str) -> 
         await asyncio.sleep(_POLL_SECONDS)
 
 
-def main() -> None:
+def _build_main_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m app.worker_main",
+        description=(
+            "Run the controlled RentMate Worker. Requires an explicit --env-file "
+            "(runtime/worker.env); the repository root .env is never read."
+        ),
+    )
+    parser.add_argument(
+        "--env-file",
+        required=True,
+        help="Explicit worker.env path (DATABASE_URL/STORAGE_DIR/AI_CONFIG_DIR/AI_SECRETS_DIR).",
+    )
+    parser.add_argument(
+        "--managed",
+        action="store_true",
+        help="Run in personal controlled mode (accepted for clarity; explicit env file is always managed).",
+    )
+    parser.add_argument(
+        "--test-mock-base-url",
+        default=None,
+        help=(
+            "TEST ONLY: explicit loopback mock model base URL "
+            "(requires APP_ENV=test and a synthetic sk-synthetic- key; "
+            "never set by Start.bat or formal personal configuration)."
+        ),
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
     configure_logging()
-    settings = get_settings()
-    database_url = worker_database_url(settings)
+    parser = _build_main_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
     try:
-        model = build_model_completion(settings)
-    except RuntimeError as exc:
-        logger.error("worker configuration error: %s", exc)
-        raise
-    if model is not None and find_spec("openai") is None:
-        message = "LLM_ENABLED=true but the openai package is not installed"
-        logger.error("worker configuration error: %s", message)
-        raise RuntimeError(message)
+        settings = load_settings_from_file(args.env_file)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("worker configuration error: %s", type(exc).__name__)
+        print(
+            f"[RentMate] Worker configuration error: cannot load explicit env file ({type(exc).__name__})",
+            file=sys.stderr,
+        )
+        return 2
+    if not settings.ai_config_dir.strip() or not settings.ai_secrets_dir.strip():
+        logger.error("worker configuration error: AI_CONFIG_DIR and AI_SECRETS_DIR are required")
+        print(
+            "[RentMate] Worker configuration error: AI_CONFIG_DIR and AI_SECRETS_DIR are required",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        database_url = worker_database_url(settings)
+    except Exception:  # noqa: BLE001
+        logger.error("worker configuration error: invalid DATABASE_URL")
+        print("[RentMate] Worker configuration error: invalid DATABASE_URL", file=sys.stderr)
+        return 2
     engine = create_db_engine(database_url)
     factory = create_session_factory(engine)
-    register_worker_handlers(settings, factory)
-    register_agent_handlers(factory, settings, model)
-    ensure_extract_handler(model)
-    logger.info("worker database target %s", public_database_target(database_url))
-    logger.info("worker storage %s", settings.storage_path)
-    logger.info("worker %s", describe_worker(settings))
     try:
-        asyncio.run(_run_until_stopped(factory, _worker_id()))
-    except KeyboardInterrupt:
-        logger.info("worker stopped")
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        logger.info("worker database target %s", public_database_target(database_url))
+        logger.info("worker storage %s", settings.storage_path)
+        run_managed_worker(
+            settings,
+            factory,
+            _worker_id(),
+            test_mock_base_url=args.test_mock_base_url,
+        )
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        logger.error("managed worker failed: %s", type(exc).__name__)
+        print(f"[RentMate] Worker failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
     finally:
         engine.dispose()
-
 
 if __name__ == "__main__":
     main()

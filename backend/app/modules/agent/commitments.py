@@ -89,6 +89,24 @@ class FakeCommunicationSource:
         return self._versions.get(version_id)
 
 
+def load_communication_context(
+    db: Session,
+    user: CurrentUser,
+    version_id: uuid.UUID,
+) -> CommunicationVersionContext | None:
+    """Read one immutable owned communication version and its value hints."""
+
+    try:
+        view = CommunicationQuery.get_version(db, user.id, version_id)
+        summaries = tuple(
+            CommunicationValueSummary(item.name, _value_summary(item))
+            for item in effective_values(db, user, [view.property_id])
+        )
+    except AppError:
+        return None
+    return CommunicationVersionContext(view.content, (), summaries)
+
+
 class M06CommunicationSource:
     """Production source backed by M06's ownership-checked version query."""
 
@@ -102,7 +120,6 @@ class M06CommunicationSource:
     ) -> CommunicationVersionContext | None:
         session = self._factory()
         try:
-            view = CommunicationQuery.get_version(session, user_id, version_id)
             user_row = session.get(User, user_id)
             if user_row is None:
                 session.rollback()
@@ -114,15 +131,12 @@ class M06CommunicationSource:
                 role=user_row.role,
                 created_at=user_row.created_at,
             )
-            summaries = tuple(
-                CommunicationValueSummary(item.name, _value_summary(item))
-                for item in effective_values(session, user, [view.property_id])
-            )
+            loaded = load_communication_context(session, user, version_id)
             session.rollback()
-            return CommunicationVersionContext(view.content, (), summaries)
-        except AppError:
+            return loaded
+        except Exception:
             session.rollback()
-            return None
+            raise
         finally:
             session.close()
 
@@ -170,7 +184,7 @@ def make_extract_commitments_handler(source: CommunicationSource, gateway: Agent
         result = gateway.execute(
             AgentContext(
                 task_type="extract_commitments",
-                text=compose_context_text("extract_commitments", _caller_text(loaded)),
+                text=compose_context_text("extract_commitments", caller_text(loaded)),
             ),
             renew=_renew,
             job=job,
@@ -237,7 +251,7 @@ def _agreed_version_id(job: ClaimedJob, payload: Mapping[str, Any]) -> uuid.UUID
     return parsed
 
 
-def _caller_text(loaded: CommunicationVersionContext) -> str:
+def caller_text(loaded: CommunicationVersionContext) -> str:
     lines = ["沟通版本全文", loaded.version_text, "来源定位"]
     for item in loaded.locators:
         lines.append(f"label={item.label} detail={item.detail}")

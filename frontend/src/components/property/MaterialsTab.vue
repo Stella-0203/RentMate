@@ -16,7 +16,6 @@ import { ElMessage } from "element-plus"
 import { apiRequest } from "../../api/client"
 import { fetchAllPages } from "../../utils/paging"
 import { describeApiError, isConflictError, isNotFoundError } from "../../utils/errors"
-import { confirmAction } from "../../utils/confirm"
 import { canOfferReextract, formatMaterialSize, isImageMaterial, materialFormatLabel } from "../../utils/materials"
 import {
   cardRecognition,
@@ -27,6 +26,16 @@ import {
 } from "../../utils/materialRecognition"
 import { createBackoffPoller } from "../../utils/backoffPoller"
 import { JOB_STATUS_TEXT } from "../../types/enums"
+import {
+  jobAuthorizationPhase,
+  jobPhaseActionLabel,
+  jobPhaseActionable,
+  jobPhaseHint,
+  jobPhaseLabel,
+  type AiJobPhase,
+} from "../../utils/aiStatus"
+import { aiRuntimeState, refreshAiStatus } from "../../stores/ai"
+import AiAuthorizeDialog from "../AiAuthorizeDialog.vue"
 import EmptyState from "../EmptyState.vue"
 import ErrorState from "../ErrorState.vue"
 import StatusBadge from "../StatusBadge.vue"
@@ -35,7 +44,7 @@ import MaterialDetailDrawer from "./MaterialDetailDrawer.vue"
 import MaterialLinkDialog from "./MaterialLinkDialog.vue"
 import MaterialStatusBadge from "./MaterialStatusBadge.vue"
 import MaterialUploadPanel from "./MaterialUploadPanel.vue"
-import type { Job, JobStatus, Material } from "../../types/api"
+import type { Job, JobAuthorizationResult, JobStatus, Material } from "../../types/api"
 
 const props = defineProps<{ pid: string; propertyName?: string }>()
 
@@ -59,6 +68,28 @@ const detailId = ref<string | null>(null)
 const linkId = ref<string | null>(null)
 const deleteId = ref<string | null>(null)
 
+const aiStatus = computed(() => aiRuntimeState.status)
+
+interface AuthorizeDialogState {
+  open: boolean
+  materialId: string | null
+  submitting: boolean
+  error: string | null
+}
+
+const authorizeDialog = reactive<AuthorizeDialogState>({
+  open: false,
+  materialId: null,
+  submitting: false,
+  error: null,
+})
+
+const authorizeDialogMaterial = computed(() => findMaterial(authorizeDialog.materialId))
+const authorizeDialogJob = computed<Job | null>(() => {
+  const job = authorizeDialogMaterial.value?.latest_job ?? null
+  return job !== null && job.task_type === "extract_material" ? job : null
+})
+
 let requestSeq = 0
 
 function findMaterial(id: string | null): Material | null {
@@ -76,14 +107,76 @@ const activeMaterials = computed(() => materials.value.filter((material) => !mat
 const deletedMaterials = computed(() => materials.value.filter((material) => material.is_deleted))
 
 /** 列表级批量刷新信号：只复用材料列表接口（含 latest_job），不按材料逐条请求任务 */
-const hasActiveRecognitionJobs = computed(() => shouldPollMaterialList(materials.value))
+const hasActiveRecognitionJobs = computed(() => shouldPollMaterialList(materials.value, aiStatus.value))
 
 function formatDateTime(iso: string): string {
   return iso.replace("T", " ").slice(0, 16)
 }
 
 function viewFor(material: Material): MaterialRecognitionView | null {
-  return cardRecognition(material)
+  return cardRecognition(material, aiStatus.value)
+}
+
+function materialPhase(material: Material): AiJobPhase {
+  const job = material.latest_job ?? null
+  if (job === null || job.task_type !== "extract_material") {
+    return "none"
+  }
+  return jobAuthorizationPhase(job, aiStatus.value)
+}
+
+function materialActionable(material: Material): boolean {
+  if (!canOfferReextract(material)) {
+    return false
+  }
+  const key = material.id
+  const state = extractStates[key]
+  if (state !== undefined && state.active) {
+    return false
+  }
+  return jobPhaseActionable(materialPhase(material), "material")
+}
+
+function materialActionLabel(material: Material): string {
+  const phase = materialPhase(material)
+  return jobPhaseActionLabel(phase, "material") ?? jobPhaseLabel(phase, "material")
+}
+
+function materialStatusHint(material: Material): string | null {
+  const phase = materialPhase(material)
+  const job = material.latest_job ?? null
+  if (phase === "authorized_waiting" && aiStatus.value?.state === "worker_unavailable") {
+    return "已授权，但识别服务暂不可用；请运行 Start.bat 启动识别 Worker。"
+  }
+  return jobPhaseHint(phase, "material", job, aiStatus.value)
+}
+
+function openAuthorizeDialog(material: Material): void {
+  if (!canOfferReextract(material)) {
+    return
+  }
+  const phase = materialPhase(material)
+  if (!jobPhaseActionable(phase, "material")) {
+    return
+  }
+  authorizeDialog.materialId = material.id
+  authorizeDialog.error = null
+  authorizeDialog.submitting = false
+  authorizeDialog.open = true
+  const state = extractStates[material.id]
+  if (state !== undefined) {
+    state.error = null
+  }
+  void refreshAiStatus()
+}
+
+function closeAuthorizeDialog(): void {
+  if (authorizeDialog.submitting) {
+    return
+  }
+  authorizeDialog.open = false
+  authorizeDialog.materialId = null
+  authorizeDialog.error = null
 }
 
 async function loadMaterials(silent = false, fromPoll = false): Promise<void> {
@@ -254,19 +347,7 @@ async function readExtractJob(materialId: string, jobId: string): Promise<Job | 
 }
 
 
-function canReextract(material: Material): boolean {
-  // 最新契约：已解析或提取失败（extraction_failed）的非图片材料可重新提取；
-  // parse_failed（解析失败）及已删除/图片材料仍返回 409，不开放入口。
-  if (!canOfferReextract(material)) {
-    return false
-  }
-  const state = extractStates[material.id]
-  if (state !== undefined && state.active) {
-    return false
-  }
-  const job = material.latest_job
-  return !(job !== undefined && job !== null && (job.status === "queued" || job.status === "running"))
-}
+const pendingExtractKeys = new Map<string, string>()
 
 function extractStateText(material: Material): string {
   const state = extractStates[material.id]
@@ -300,11 +381,10 @@ async function pollExtractJob(
       return
     }
     if (job === null) {
-      // 任务刚受理、材料 latest_job 尚未挂上：按排队继续等待，不伪造结果
       state.status = "queued"
       state.message = "任务已受理，正在等待状态更新…"
       if (Date.now() - startedAt >= EXTRACT_POLL_DEADLINE_MS) {
-        state.message = "任务仍在排队或处理中，可稍后刷新材料查看结果。"
+        state.message = "任务仍在等待或处理中，可稍后刷新材料查看结果。"
         state.active = false
         return
       }
@@ -316,10 +396,30 @@ async function pollExtractJob(
       return
     }
     state.status = job.status
-    if (job.status === "queued" || job.status === "running") {
-      state.message = job.status === "queued" ? "等待智能识别…" : "正在识别…"
+    if (job.status === "queued") {
+      if (job.authorized !== true) {
+        state.active = false
+        state.error = "任务尚未获得授权，请刷新后重新确认授权。"
+        await loadMaterials(true)
+        return
+      }
+      state.message = "已授权，等待识别…"
       if (Date.now() - startedAt >= EXTRACT_POLL_DEADLINE_MS) {
-        state.message = "任务仍在排队或处理中，可稍后刷新材料查看结果。"
+        state.message = "任务仍在等待或处理中，可稍后刷新材料查看结果。"
+        state.active = false
+        return
+      }
+      scheduleExtractPoll(
+        materialId,
+        () => void pollExtractJob(materialId, jobId, token, startedAt, Math.min(EXTRACT_POLL_MAX_MS, Math.round(delay * 1.5))),
+        delay,
+      )
+      return
+    }
+    if (job.status === "running") {
+      state.message = "正在识别…"
+      if (Date.now() - startedAt >= EXTRACT_POLL_DEADLINE_MS) {
+        state.message = "任务仍在等待或处理中，可稍后刷新材料查看结果。"
         state.active = false
         return
       }
@@ -337,13 +437,10 @@ async function pollExtractJob(
       return
     }
     state.active = false
-    if (job.status === "cancelled") {
-      state.error = "智能识别任务已取消，可稍后重试。"
-    } else if (job.status === "failed" || job.status === "needs_manual") {
-      state.error = "智能识别未完成，可稍后重试或直接手动维护房源信息。"
-    } else {
-      state.error = `智能识别${JOB_STATUS_TEXT[job.status]}，可稍后重试。`
-    }
+    const phase = jobAuthorizationPhase(job, aiStatus.value)
+    state.error =
+      jobPhaseHint(phase, "material", job, aiStatus.value) ??
+      `智能识别${JOB_STATUS_TEXT[job.status]}，可稍后重试。`
     await loadMaterials(true)
   } catch (err) {
     if ((extractTokens.get(materialId) ?? 0) === token) {
@@ -353,63 +450,76 @@ async function pollExtractJob(
   }
 }
 
-async function reextract(material: Material): Promise<void> {
-  if (!canReextract(material)) {
-    return
-  }
-  const confirmed = await confirmAction({
-    title: "重新识别材料内容",
-    message:
-      "重新识别只针对当前材料，不会创建新的材料记录，也不会恢复已删除材料；" +
-      "提取结果仍需你逐条确认，不会自动写入档案。是否继续？",
-    confirmText: "重新识别",
-    cancelText: "取消",
-  })
-  if (!confirmed) {
-    return
-  }
+async function authorizeOrCreateRecognition(material: Material): Promise<void> {
   const state = ensureExtractState(material.id)
+  const currentJob = material.latest_job ?? null
+  const phase = jobAuthorizationPhase(currentJob, aiStatus.value)
+  const hasActiveQueuedJob =
+    currentJob !== null &&
+    currentJob.task_type === "extract_material" &&
+    currentJob.status === "queued"
+  let jobId = hasActiveQueuedJob && (phase === "unauthorized" || phase === "stale") ? currentJob.id : ""
+
+  if (jobId === "") {
+    let idempotencyKey = pendingExtractKeys.get(material.id)
+    if (idempotencyKey === undefined) {
+      idempotencyKey = crypto.randomUUID()
+      pendingExtractKeys.set(material.id, idempotencyKey)
+    }
+    const created = await apiRequest<{ job_id: string; replayed: boolean }>({
+      method: "POST",
+      path: `/materials/${material.id}/extract`,
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: props.pid === "" ? undefined : { property_id: props.pid },
+    })
+    if (created.body === null) {
+      throw new Error("识别任务响应为空，请重试。")
+    }
+    jobId = created.body.job_id
+    pendingExtractKeys.delete(material.id)
+    if (created.body.replayed) {
+      state.message = "已有识别任务，正在确认授权状态…"
+    }
+  }
+
+  await apiRequest<JobAuthorizationResult>({
+    method: "POST",
+    path: `/jobs/${jobId}/authorize`,
+  })
+  state.jobId = jobId
+  state.status = "queued"
+  state.active = true
+  state.error = null
+  state.message = "已授权，等待识别…"
   const token = (extractTokens.get(material.id) ?? 0) + 1
   extractTokens.set(material.id, token)
   clearExtractTimer(material.id)
-  state.active = true
-  state.jobId = null
-  state.status = null
-  state.message = "正在提交重新识别…"
-  state.error = null
+  scheduleExtractPoll(
+    material.id,
+    () => void pollExtractJob(material.id, jobId, token, Date.now(), EXTRACT_POLL_INITIAL_MS),
+    EXTRACT_POLL_INITIAL_MS,
+  )
+}
+
+async function confirmAuthorize(): Promise<void> {
+  const material = authorizeDialogMaterial.value
+  if (authorizeDialog.submitting || material === null) {
+    return
+  }
+  authorizeDialog.submitting = true
+  authorizeDialog.error = null
   try {
-    const response = await apiRequest<{ job_id: string; replayed: boolean }>({
-      method: "POST",
-      path: `/materials/${material.id}/extract`,
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      // 房源页发起时显式指定本次提取房源，避免多房源材料歧义。
-      body: props.pid === "" ? undefined : { property_id: props.pid },
-    })
-    if ((extractTokens.get(material.id) ?? 0) !== token) {
-      return
-    }
-    if (response.body === null) {
-      state.error = "识别任务响应为空，请重试。"
-      state.active = false
-      return
-    }
-    state.jobId = response.body.job_id
-    state.status = "queued"
-    state.message = response.body.replayed
-      ? "已有识别任务在处理中，继续跟踪状态…"
-      : "识别任务已受理，正在跟踪状态…"
-    scheduleExtractPoll(
-      material.id,
-      () => void pollExtractJob(material.id, response.body?.job_id ?? "", token, Date.now(), EXTRACT_POLL_INITIAL_MS),
-      EXTRACT_POLL_INITIAL_MS,
-    )
+    await authorizeOrCreateRecognition(material)
+    authorizeDialog.open = false
+    authorizeDialog.materialId = null
+    authorizeDialog.error = null
   } catch (err) {
-    if (isConflictError(err)) {
-      state.error = "材料已删除或当前状态不允许重新识别。"
-    } else {
-      state.error = describeApiError(err)
-    }
-    state.active = false
+    authorizeDialog.error = isConflictError(err)
+      ? "任务状态已变化，请刷新材料后重试。"
+      : describeApiError(err)
+    await loadMaterials(true)
+  } finally {
+    authorizeDialog.submitting = false
   }
 }
 
@@ -472,7 +582,12 @@ watch(
       delete extractStates[key]
     }
     extractTokens.clear()
+    pendingExtractKeys.clear()
     clearAllExtractTimers()
+    authorizeDialog.open = false
+    authorizeDialog.materialId = null
+    authorizeDialog.submitting = false
+    authorizeDialog.error = null
     detailId.value = null
     linkId.value = null
     deleteId.value = null
@@ -563,12 +678,12 @@ onBeforeUnmount(() => {
               />
             </div>
             <p
-              v-if="viewFor(material)?.hint"
+              v-if="materialStatusHint(material) ?? viewFor(material)?.hint"
               class="material-recognition-hint"
-              :class="{ 'material-recognition-hint-queued': viewFor(material)?.kind === 'queued' }"
+              :class="{ 'material-recognition-hint-queued': viewFor(material)?.kind === 'authorized_waiting' }"
               data-testid="material-recognition-hint"
             >
-              {{ viewFor(material)?.hint }}
+              {{ materialStatusHint(material) ?? viewFor(material)?.hint }}
             </p>
           </template>
 
@@ -586,10 +701,11 @@ onBeforeUnmount(() => {
               v-if="canOfferReextract(material)"
               size="small"
               :loading="extractStates[material.id]?.active === true"
-              :disabled="!canReextract(material)"
-              @click="reextract(material)"
+              :disabled="!materialActionable(material)"
+              data-testid="material-recognition-action"
+              @click="openAuthorizeDialog(material)"
             >
-              重新识别内容
+              {{ materialActionLabel(material) }}
             </el-button>
             <el-button size="small" text type="danger" @click="openDelete(material)">
               删除
@@ -634,6 +750,7 @@ onBeforeUnmount(() => {
     <MaterialDetailDrawer
       :material="detailMaterial"
       :property-name="props.propertyName"
+      :ai-status="aiStatus"
       @close="closeDetail"
     />
 
@@ -649,6 +766,18 @@ onBeforeUnmount(() => {
       @close="closeDelete"
       @deleted="onDeleted"
       @refresh="loadMaterials(true)"
+    />
+
+    <AiAuthorizeDialog
+      :open="authorizeDialog.open"
+      context="material"
+      :ai-status="aiStatus"
+      :job="authorizeDialogJob"
+      :submitting="authorizeDialog.submitting"
+      :error="authorizeDialog.error"
+      :status-loading="aiRuntimeState.loading"
+      @cancel="closeAuthorizeDialog"
+      @confirm="confirmAuthorize"
     />
   </div>
 </template>

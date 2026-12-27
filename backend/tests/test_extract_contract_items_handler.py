@@ -23,6 +23,7 @@ from app.modules.agent.jobs import enqueue, register_handler
 from app.modules.agent.llm import FAILURE_SERVER, AgentContext, ModelCallError
 from app.modules.agent.schemas import ContractItems
 from app.modules.identity.models import User
+from _ai_auth_support import active_scope_or_none, authorize_job
 from app.worker_main import register_extract_contract_items_handler, run_contract_iteration
 
 _PREFIX = "m11g-"
@@ -58,6 +59,10 @@ CREATE TABLE agent_jobs (
     error_code varchar(32),
     payload jsonb NOT NULL,
     result_json jsonb,
+    authorized_at timestamptz,
+    authorized_by uuid,
+    authorization_fingerprint varchar(64),
+    authorization_generation varchar(64),
     enqueue_key varchar(200) NOT NULL,
     prompt_version varchar(32),
     model varchar(80),
@@ -373,7 +378,16 @@ def _run(
 ):
     register_extract_contract_items_handler(source, _gateway(model))
     now = moment or datetime.now(timezone.utc)
-    return run_contract_iteration(factory, "worker-contract", now, callback=callback, clock=lambda: now)
+    scope = active_scope_or_none(factory, ("extract_contract_items",))
+    return run_contract_iteration(
+        factory,
+        "worker-contract",
+        now,
+        callback=callback,
+        clock=lambda: now,
+        authorized_user_id=scope[0] if scope else None,
+        authorization_generation=scope[1] if scope else None,
+    )
 
 
 def _gateway(model: object) -> AgentGateway:
@@ -482,6 +496,8 @@ def _enqueue(
             enqueue_key=key,
             payload={} if payload is None else payload,
         )
+        if task_type != "cleanup_material_file":
+            authorize_job(session, result.id, user_id)
     return result.id
 
 

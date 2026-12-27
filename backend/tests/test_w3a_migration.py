@@ -51,7 +51,7 @@ def test_0017_roundtrip_and_duplicate_active_refusal() -> None:
         with engine.connect() as connection:
             assert connection.execute(
                 text("SELECT version_num FROM alembic_version")
-            ).scalar_one() == "0017_extract_job_active"
+            ).scalar_one() == "0018_ai_task_authorization"
         assert _INDEX in {index["name"] for index in inspect(engine).get_indexes("agent_jobs")}
 
         downgraded = _run(url, "downgrade", "0016_role_grants")

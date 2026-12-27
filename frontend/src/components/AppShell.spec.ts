@@ -86,6 +86,13 @@ describe("AppShell admin entry", () => {
     expect(wrapper.text()).toContain("退出登录")
   })
 
+  it("shows the AI binding entry only for ordinary users", async () => {
+    const normal = await mountShell("user")
+    expect(normal.wrapper.find('[data-testid="ai-binding-entry"]').exists()).toBe(true)
+    const admin = await mountShell("admin")
+    expect(admin.wrapper.find('[data-testid="ai-binding-entry"]').exists()).toBe(false)
+  })
+
   it("navigates to /admin when an admin chooses the entry", async () => {
     const { wrapper, router } = await mountShell("admin")
     const dropdown = wrapper.findComponent({ name: "ElDropdown" })

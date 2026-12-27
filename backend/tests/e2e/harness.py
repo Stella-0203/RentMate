@@ -31,7 +31,7 @@ from tests.e2e.budget import BudgetLedger
 FIXED_PROVIDER = "deepseek"
 FIXED_MODEL = "deepseek-flash"
 FIXED_BASE_URL = "https://api.deepseek.com"
-E2E_ALEMBIC_REVISION = "0017_extract_job_active"
+E2E_ALEMBIC_REVISION = "0018_ai_task_authorization"
 
 MAX_REQUESTS = 3
 MAX_INPUT_TOKENS = 8_000

@@ -34,6 +34,7 @@ from app.modules.identity.models import User
 from app.modules.planning.models import RentalPlan
 from app.modules.property.models import Property
 from app.shared.errors import AppError
+from _ai_auth_support import active_scope, active_scope_or_none, authorize_job
 from app.worker_main import register_extract_material_handler, run_agent_iteration, run_extract_iteration
 
 _PREFIX = "m11e-"
@@ -623,6 +624,7 @@ def test_callback_failure_rolls_back_items_and_does_not_mark_early(
 
     _bind(db, model)
     moment = datetime.now(timezone.utc)
+    owner_id, generation = active_scope(db, ("extract_material",))
     status = run_agent_iteration(
         db,
         "worker-extract",
@@ -632,6 +634,8 @@ def test_callback_failure_rolls_back_items_and_does_not_mark_early(
         clock=lambda: moment,
         on_terminal_failure=mark_terminal_extraction_failure,
         task_types=("extract_material",),
+        authorized_user_id=owner_id,
+        authorization_generation=generation,
     )
     assert status is not None and status.outcome == "failed"
     assert _assertions(db, material_id) == []
@@ -789,7 +793,15 @@ def _run(
 ):
     _bind(factory, model, max_calls=max_calls)
     now = moment or datetime.now(timezone.utc)
-    return run_extract_iteration(factory, "worker-extract", now, clock=lambda: now)
+    scope = active_scope_or_none(factory, ("extract_material",))
+    return run_extract_iteration(
+        factory,
+        "worker-extract",
+        now,
+        clock=lambda: now,
+        authorized_user_id=scope[0] if scope else None,
+        authorization_generation=scope[1] if scope else None,
+    )
 
 
 def _bind(
@@ -898,6 +910,7 @@ def _world(
             enqueue_key=uuid.uuid4().hex,
             payload=body,
         )
+        authorize_job(session, job.id, user.id)
         return material.id, prop.id, job.id
 
 
@@ -937,6 +950,7 @@ def _invalid(factory: sessionmaker[Session], setup: str, payload: str | None) ->
                 enqueue_key=uuid.uuid4().hex,
                 payload={"material_id": str(missing)},
             )
+            authorize_job(session, job.id, user.id)
             return missing, job.id
     deleted = setup == "deleted"
     status = "pending" if setup == "pending" else "parsed"
@@ -996,6 +1010,7 @@ def _enqueue(factory: sessionmaker[Session], material_id: uuid.UUID, key: str) -
             enqueue_key=key,
             payload={"material_id": str(material_id)},
         )
+        authorize_job(session, job.id, owner)
     return job.id
 
 

@@ -27,6 +27,10 @@ from app.modules.agent.jobs import (
     renewal_due,
 )
 from app.modules.agent.llm import FAILURE_SCHEMA, ValidatedOutput
+from app.modules.agent.request_authorization import (
+    reset_authorized_request_snapshot,
+    set_authorized_request_snapshot,
+)
 
 logger = logging.getLogger("rentmate.agent.execution")
 _HANDLER_ERROR = "handler_error"
@@ -64,6 +68,12 @@ class AgentHandler(Protocol):
         source_text: str,
         renew: Renew,
     ) -> "HandlerResult": ...
+
+
+class PreflightCheck(Protocol):
+    """Re-validate authorization/config/content immediately before handler."""
+
+    def __call__(self, job: ClaimedJob) -> "HandlerResult | None": ...
 
 
 @dataclass(frozen=True)
@@ -159,14 +169,65 @@ def execute_claimed(
     source_text: str,
     clock: Callable[[], datetime],
     on_terminal_failure: TerminalFailureCallback | None = None,
+    preflight: PreflightCheck | None = None,
 ) -> ExecutionStatus:
     """Run the handler, then cancel, fail, or commit the callback with complete.
 
     ``clock`` is read after the handler returns. It is the time used for the
     fence. Model work and the handler itself run with no write transaction open.
+    ``preflight`` runs before the handler/model call and can cancel or fail the
+    Job without consuming a model call.
     """
 
     keeper = LeaseKeeper(factory, claimed, clock)
+    if preflight is not None:
+        try:
+            blocked = preflight(claimed)
+        except Exception as exc:
+            logger.error("worker preflight failed: %s", type(exc).__name__)
+            accepted = _fail_job(
+                factory,
+                claimed,
+                _HANDLER_ERROR,
+                "preflight_error",
+                clock(),
+                on_terminal_failure,
+                retryable=False,
+            )
+            outcome = "failed" if accepted else "rejected"
+            _log_audit(claimed, None, outcome, "authorization")
+            return ExecutionStatus(outcome)
+        if blocked is not None:
+            at_preflight = clock()
+            if blocked.action == "cancel":
+                accepted = _cancel_job(
+                    factory, claimed, blocked.last_error or "target invalid", at_preflight
+                )
+                outcome = "cancelled" if accepted else "rejected"
+                _log_audit(claimed, blocked, outcome, "cancelled")
+                return ExecutionStatus(outcome)
+            if blocked.action == "failure" or blocked.output is None:
+                accepted = _fail_job(
+                    factory,
+                    claimed,
+                    blocked.error_code or _HANDLER_ERROR,
+                    blocked.last_error or "authorization_invalid",
+                    at_preflight,
+                    on_terminal_failure,
+                    retryable=blocked.retryable,
+                    audit=blocked,
+                )
+                outcome = "failed" if accepted else "rejected"
+                _log_audit(
+                    claimed,
+                    blocked,
+                    outcome,
+                    _failure_stage(blocked),
+                )
+                return ExecutionStatus(outcome)
+    take_snapshot = getattr(preflight, "take_snapshot", None)
+    snapshot = take_snapshot(claimed.id) if callable(take_snapshot) else None
+    snapshot_token = set_authorized_request_snapshot(snapshot)
     try:
         result = handler(claimed, payload, source_text, keeper.renew_now)
     except Exception as exc:
@@ -182,6 +243,8 @@ def execute_claimed(
         outcome = "failed" if accepted else "rejected"
         _log_audit(claimed, None, outcome, "handler")
         return ExecutionStatus(outcome)
+    finally:
+        reset_authorized_request_snapshot(snapshot_token)
     at = clock()
     if keeper.lost:
         logger.error("worker renewal rejected job_id=%s", claimed.id)
@@ -301,6 +364,11 @@ def _failure_stage(result: HandlerResult) -> str:
         "model_call_budget_unavailable",
     }:
         return "budget"
+    if result.error_code in {
+        "authorization_mismatch",
+        "authorization_invalid",
+    }:
+        return "authorization"
     return "model"
 
 

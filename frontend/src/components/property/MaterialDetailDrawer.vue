@@ -18,12 +18,14 @@ import {
   type MaterialRecognitionView,
 } from "../../utils/materialRecognition"
 import { MATERIAL_ORIGIN_TEXT } from "../../types/enums"
-import type { Material } from "../../types/api"
+import type { AiStatus, Material } from "../../types/api"
 
 const props = defineProps<{
   material: Material | null
   /** 当前房源名称，用于在详情中说明归属 */
   propertyName?: string
+  /** P3.2-A 共享智能识别状态（安全摘要；可选） */
+  aiStatus?: AiStatus | null
 }>()
 
 const emit = defineEmits<{ (event: "close"): void }>()
@@ -37,7 +39,7 @@ const statusText = computed(() =>
 )
 
 const recognition = computed<MaterialRecognitionView | null>(() =>
-  props.material === null ? null : materialRecognition(props.material),
+  props.material === null ? null : materialRecognition(props.material, props.aiStatus ?? null),
 )
 
 const parseFailureText = computed(() => {

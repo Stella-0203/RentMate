@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -43,17 +44,21 @@ DEFAULT_DB_PORT = 55432
 DEFAULT_APP_PORT = 8000
 APP_PORT_SCAN = 25
 START_PORT_ATTEMPTS = 3
-EXPECTED_ALEMBIC_HEAD = "0017_extract_job_active"
-EXPECTED_PUBLIC_TABLE_COUNT = 29  # 28 business tables + alembic_version
+EXPECTED_ALEMBIC_HEAD = "0018_ai_task_authorization"
+EXPECTED_PUBLIC_TABLE_COUNT = 31  # 30 business tables + alembic_version
 FORBIDDEN_DB_NAMES = frozenset({"rentmate", "rentmate_test", "rentmate_demo"})
 DB_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,50}$")
 PROFILE_RE = re.compile(r"^personal$|^[a-z0-9][a-z0-9_-]{0,20}$")
 INSTALL_STATE_SCHEMA = 2
 APP_STATE_SCHEMA = 2
+WORKER_STATE_SCHEMA = 1
 EXPECTED_VOLUME_DESTINATION = "/var/lib/postgresql/data"
 LIFECYCLE_LOCK_TIMEOUT = 180.0
 GRACEFUL_STOP_TIMEOUT = 10.0
 FORCE_STOP_TIMEOUT = 8.0
+WORKER_GRACEFUL_STOP_TIMEOUT = 15.0
+WORKER_FORCE_STOP_TIMEOUT = 8.0
+WORKER_HEARTBEAT_STALE_SECONDS = 15.0
 HEALTH_LIVEZ_ATTEMPTS = 4
 HEALTH_LIVEZ_INTERVAL = 1.0
 HEALTH_HEALTHZ_ATTEMPTS = 2
@@ -83,6 +88,8 @@ CONFIG_ENV_KEYS = frozenset(
         "LLM_BASE_URL",
         "LLM_MODEL",
         "LLM_MAX_CALLS_PER_JOB",
+        "AI_CONFIG_DIR",
+        "AI_SECRETS_DIR",
         "PGPASSWORD",
         "PGUSER",
         "PGHOST",
@@ -492,6 +499,18 @@ def effective_env_path(home: Path) -> Path:
     return runtime_dir(home) / "effective.env"
 
 
+def worker_state_path(home: Path) -> Path:
+    return runtime_dir(home) / "worker-state.json"
+
+
+def worker_heartbeat_path(home: Path) -> Path:
+    return runtime_dir(home) / "worker-heartbeat.json"
+
+
+def worker_env_path(home: Path) -> Path:
+    return runtime_dir(home) / "worker.env"
+
+
 def load_install_state(home: Path) -> dict[str, Any] | None:
     path = install_state_path(home)
     if not path.is_file():
@@ -626,7 +645,7 @@ def record_install_completed(
 
 
 def ensure_home_dirs(home: Path) -> None:
-    for name in ("config", "uploads", "logs", "backups", "runtime", "temp"):
+    for name in ("config", "secrets", "uploads", "logs", "backups", "runtime", "temp"):
         (home / name).mkdir(parents=True, exist_ok=True)
 
 
@@ -793,12 +812,35 @@ API_EFFECTIVE_ENV_KEYS = (
     "COOKIE_SECURE",
     "LLM_ENABLED",
     "MAX_UPLOAD_MB",
+    "AI_CONFIG_DIR",
+)
+
+WORKER_ENV_KEYS = (
+    "APP_ENV",
+    "DATABASE_URL",
+    "STORAGE_DIR",
+    "AI_CONFIG_DIR",
+    "AI_SECRETS_DIR",
+    "LLM_MAX_CALLS_PER_JOB",
 )
 
 
-def build_effective_env_values(personal: dict[str, str], port: int) -> dict[str, str]:
-    """Explicit whitelist for the daily FastAPI runtime (application role only)."""
+def build_effective_env_values(
+    personal: dict[str, str],
+    port: int,
+    home: Path | None = None,
+) -> dict[str, str]:
+    """Explicit whitelist for the daily FastAPI runtime (application role only).
 
+    Adds only the non-secret AI_CONFIG_DIR path; never the model key, worker
+    DPAPI secret path, or migration credentials.
+    """
+
+    home_path = (
+        Path(home).resolve()
+        if home is not None
+        else Path(personal["STORAGE_DIR"]).expanduser().resolve().parent
+    )
     values = {
         "APP_ENV": "production",
         "DATABASE_URL": personal["DATABASE_URL"],
@@ -808,6 +850,7 @@ def build_effective_env_values(personal: dict[str, str], port: int) -> dict[str,
         "ALLOW_REGISTER": personal.get("ALLOW_REGISTER", "true"),
         "COOKIE_SECURE": personal.get("COOKIE_SECURE", "false"),
         "LLM_ENABLED": "false",
+        "AI_CONFIG_DIR": (home_path / "config").resolve().as_posix(),
     }
     if personal.get("MAX_UPLOAD_MB"):
         values["MAX_UPLOAD_MB"] = personal["MAX_UPLOAD_MB"]
@@ -815,9 +858,30 @@ def build_effective_env_values(personal: dict[str, str], port: int) -> dict[str,
 
 
 def write_effective_env(home: Path, personal: dict[str, str], port: int) -> Path:
-    values = build_effective_env_values(personal, port)
+    values = build_effective_env_values(personal, port, home)
     path = effective_env_path(home)
     write_text_atomic(path, render_env(values, list(API_EFFECTIVE_ENV_KEYS)))
+    return path
+
+
+def build_worker_env_values(home: Path, personal: dict[str, str]) -> dict[str, str]:
+    """Explicit minimal Worker configuration; no API key or migrator URL."""
+
+    return {
+        "APP_ENV": "production",
+        "DATABASE_URL": personal["DATABASE_URL"],
+        "STORAGE_DIR": personal["STORAGE_DIR"],
+        "AI_CONFIG_DIR": (home / "config").resolve().as_posix(),
+        "AI_SECRETS_DIR": (home / "secrets").resolve().as_posix(),
+        "LLM_MAX_CALLS_PER_JOB": "1",
+    }
+
+
+def write_worker_env(home: Path, personal: dict[str, str]) -> Path:
+    runtime_dir(home).mkdir(parents=True, exist_ok=True)
+    values = build_worker_env_values(home, personal)
+    path = worker_env_path(home)
+    write_text_atomic(path, render_env(values, list(WORKER_ENV_KEYS)))
     return path
 
 
@@ -2163,6 +2227,347 @@ def stop_managed_process(
     return "forced"
 
 
+def check_configure_gui_available() -> tuple[bool, str]:
+    """Return whether the standalone Tkinter configuration tool can run."""
+
+    if not (SCRIPT_DIR / "configure_ai.py").is_file():
+        return False, "configure_ai.py is missing"
+    try:
+        import tkinter
+
+        return True, f"Tkinter {tkinter.TkVersion} / Tcl {tkinter.TclVersion}"
+    except Exception as exc:  # noqa: BLE001
+        return False, type(exc).__name__
+
+
+def read_worker_state_strict(home: Path) -> dict[str, Any] | None:
+    """Read runtime/worker-state.json; raise on corruption instead of ignoring it."""
+
+    path = worker_state_path(home)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise UserError(
+            f"runtime/worker-state.json is corrupted: {path} ({type(exc).__name__}); refusing to "
+            "start/stop the Worker automatically. Inspect the process and repair the file manually if safe."
+        ) from exc
+    if not isinstance(data, dict):
+        raise UserError(f"runtime/worker-state.json is corrupted: {path} (not a JSON object).")
+    return data
+
+
+def write_worker_state(home: Path, record: dict[str, Any]) -> None:
+    write_text_atomic(
+        worker_state_path(home),
+        json.dumps(record, indent=2, ensure_ascii=False) + "\n",
+    )
+
+
+def venv_base_python_path(home: Path) -> Path | None:
+    """Return the base Python interpreter from the venv's pyvenv.cfg, if present."""
+
+    cfg = venv_python_path(home).parent.parent / "pyvenv.cfg"
+    try:
+        for line in cfg.read_text(encoding="utf-8").splitlines():
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip().lower() == "executable" and value.strip():
+                return Path(value.strip()).expanduser().resolve()
+    except OSError:
+        return None
+    return None
+
+
+def _same_windows_path(left: str, right: str) -> bool:
+    return os.path.normcase(str(Path(left).resolve())) == os.path.normcase(
+        str(Path(right).resolve())
+    )
+
+
+def verify_worker_state(state: dict[str, Any], home: Path) -> tuple[str, str]:
+    """Return (status, detail): running/stopped/mismatch/corrupt for Worker state."""
+
+    required = ("pid", "create_time", "python_path", "home", "app_root", "config_env")
+    missing = [key for key in required if key not in state]
+    if missing:
+        return "corrupt", f"worker state file is missing fields: {', '.join(missing)}"
+    try:
+        pid = int(state["pid"])
+        expected_create = int(state["create_time"])
+        expected_exe = str(Path(str(state["python_path"])).resolve())
+        state_home = str(Path(str(state["home"])).resolve())
+        state_root = str(Path(str(state["app_root"])).resolve())
+        state_config = str(Path(str(state["config_env"])).resolve())
+    except (TypeError, ValueError, OSError):
+        return "corrupt", "worker state contains invalid field types"
+    if pid <= 0 or expected_create <= 0:
+        return "corrupt", "worker state contains invalid pid/create_time"
+    if state_home != str(home.resolve()):
+        return "mismatch", "worker state belongs to a different personal home"
+    expected_exe_real = str(venv_python_path(home).resolve())
+    if expected_exe != expected_exe_real:
+        return "mismatch", "worker python_path does not match the personal virtual environment"
+    if state_root != str(APP_ROOT.resolve()):
+        return "mismatch", "worker state belongs to a different program root"
+    if state_config != str(worker_env_path(home).resolve()):
+        return "mismatch", "worker config_env does not match the managed worker.env path"
+    runtime_status = state.get("status", "running")
+    if runtime_status not in {"starting", "running"}:
+        return "corrupt", f"worker state contains unknown status {runtime_status!r}"
+    info = get_process_info(pid)
+    if info is None:
+        return "stopped", "worker process no longer exists"
+    if not _same_windows_path(info["exe"], expected_exe) or info["create_time"] != expected_create:
+        return "mismatch", "worker launcher PID belongs to a different process"
+    worker_pid_raw = state.get("worker_pid")
+    if worker_pid_raw is not None:
+        try:
+            worker_pid = int(worker_pid_raw)
+        except (TypeError, ValueError):
+            return "corrupt", "worker state contains invalid worker_pid"
+        if worker_pid <= 0:
+            return "corrupt", "worker state contains invalid worker_pid"
+        worker_info = get_process_info(worker_pid)
+        if worker_info is None:
+            return "stopped", "worker child process no longer exists"
+        base_python = venv_base_python_path(home)
+        if base_python is not None and not _same_windows_path(worker_info["exe"], str(base_python)):
+            return "mismatch", "worker child PID belongs to a different process"
+    return "running", "managed Worker process is running"
+
+
+def worker_heartbeat_status(
+    home: Path,
+    expected_pid: int | None = None,
+) -> tuple[str, str, dict[str, Any] | None]:
+    """Return (status, detail, payload): running/missing/stale/stopped/corrupt/mismatch."""
+
+    path = worker_heartbeat_path(home)
+    if not path.is_file():
+        return "missing", "no worker heartbeat", None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return "corrupt", f"worker heartbeat is not readable ({type(exc).__name__})", None
+    if not isinstance(payload, dict):
+        return "corrupt", "worker heartbeat is not a JSON object", None
+    hb_pid = payload.get("pid")
+    if expected_pid is not None and hb_pid != expected_pid:
+        return "mismatch", f"heartbeat pid {hb_pid!r} does not match worker PID {expected_pid}", payload
+    if payload.get("status") == "stopped":
+        return "stopped", "worker reported stopped", payload
+    if payload.get("status") != "running":
+        return "corrupt", "worker heartbeat status is invalid", payload
+    raw_time = payload.get("heartbeat_at")
+    if not isinstance(raw_time, str) or raw_time == "":
+        return "corrupt", "worker heartbeat timestamp is missing", payload
+    try:
+        heartbeat_at = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+    except ValueError:
+        return "corrupt", "worker heartbeat timestamp is invalid", payload
+    if heartbeat_at.tzinfo is None:
+        heartbeat_at = heartbeat_at.replace(tzinfo=timezone.utc)
+    age = (datetime.now(timezone.utc) - heartbeat_at).total_seconds()
+    if age > WORKER_HEARTBEAT_STALE_SECONDS:
+        return "stale", f"worker heartbeat is {age:.1f}s old", payload
+    return "running", "worker heartbeat is fresh", payload
+
+
+def stop_worker_process(
+    state: dict[str, Any],
+    home: Path,
+    *,
+    graceful_timeout: float = WORKER_GRACEFUL_STOP_TIMEOUT,
+    force_timeout: float = WORKER_FORCE_STOP_TIMEOUT,
+) -> str:
+    """Stop a verified managed Worker gracefully, with bounded verified fallback."""
+
+    status, detail = verify_worker_state(state, home)
+    if status == "stopped":
+        return "already_stopped"
+    if status != "running":
+        raise UserError(
+            f"managed Worker process cannot be stopped safely ({status}: {detail}); "
+            "runtime state preserved; no process was terminated."
+        )
+    pid = int(state["pid"])
+    log(f"Requesting graceful stop of managed RentMate Worker process (PID {pid})...")
+    ok, msg = request_graceful_stop(pid)
+    if not ok:
+        log(
+            f"Worker graceful stop request did not report success ({msg}); waiting bounded exit window "
+            "before any fallback."
+        )
+    if wait_process_gone(pid, graceful_timeout):
+        return "graceful"
+    status2, detail2 = verify_worker_state(state, home)
+    if status2 == "stopped":
+        return "graceful"
+    if status2 != "running":
+        raise UserError(
+            f"managed Worker identity changed during stop ({detail2}); refusing to force-terminate "
+            "an unknown process. Runtime state preserved."
+        )
+    log("Worker graceful stop timed out; re-validated managed process identity; using bounded forced termination as last resort...")
+    force_terminate_verified(pid)
+    if not wait_process_gone(pid, force_timeout):
+        raise UserError(
+            f"managed Worker process {pid} did not exit after forced termination; runtime state preserved "
+            "and database was not stopped."
+        )
+    return "forced"
+
+
+def ensure_worker_running(
+    home: Path,
+    personal: dict[str, str],
+    venv_python: Path,
+) -> None:
+    """Start the single controlled Worker process for this personal home if needed."""
+
+    existing = read_worker_state_strict(home)
+    if existing is not None:
+        status, detail = verify_worker_state(existing, home)
+        if status == "running":
+            expected_worker_pid = existing.get("worker_pid")
+            hb_status, hb_detail, _payload = worker_heartbeat_status(
+                home,
+                int(expected_worker_pid) if expected_worker_pid is not None else None,
+            )
+            if hb_status == "running":
+                log(
+                    f"RentMate Worker is already running (PID {existing['pid']}, worker PID "
+                    f"{existing.get('worker_pid')}; single instance; cleanup active; model tasks "
+                    "require per-task authorization)."
+                )
+                return
+            raise UserError(
+                f"managed Worker process (PID {existing['pid']}) exists but heartbeat is {hb_status} "
+                f"({hb_detail}); refusing to start a second instance. Run Stop.bat and inspect logs/worker.log."
+            )
+        if status in {"mismatch", "corrupt"}:
+            raise UserError(
+                f"runtime/worker-state.json cannot be verified ({detail}); refusing to start a second "
+                "Worker or terminate an unknown process."
+            )
+        log(f"Cleaning stale Worker runtime state ({detail}).")
+        remove_worker_runtime_files(home)
+    else:
+        # Remove orphan heartbeat/env from an old interrupted run before spawning.
+        remove_worker_runtime_files(home)
+
+    ensure_home_dirs(home)
+    worker_env = write_worker_env(home, personal)
+    log_path = home / "logs" / "worker.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_handle = log_path.open("a", encoding="utf-8")
+    cmd = [
+        str(venv_python),
+        "-m",
+        "app.worker_main",
+        "--env-file",
+        str(worker_env),
+        "--managed",
+    ]
+    creationflags = 0
+    startupinfo = None
+    if os.name == "nt":
+        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NEW_CONSOLE
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0  # SW_HIDE
+    log("Starting controlled Worker (cleanup always active; per-task authorized AI only)...")
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(BACKEND_DIR),
+            env=child_env_with_temp(home),
+            stdin=subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            creationflags=creationflags,
+            startupinfo=startupinfo,
+            close_fds=True,
+        )
+    finally:
+        log_handle.close()
+    info = get_process_info(proc.pid)
+    if info is None:
+        for _ in range(10):
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+            info = get_process_info(proc.pid)
+            if info is not None:
+                break
+    if info is None:
+        if proc.poll() is None:
+            force_terminate_verified(proc.pid)
+            wait_process_gone(proc.pid, 5.0)
+        remove_worker_runtime_files(home)
+        raise UserError("Worker process could not be verified immediately after startup")
+    record: dict[str, Any] = {
+        "schema": WORKER_STATE_SCHEMA,
+        "status": "starting",
+        "home": str(home),
+        "app_root": str(APP_ROOT),
+        "pid": int(proc.pid),
+        "create_time": int(info["create_time"]),
+        "python_path": str(venv_python.resolve()),
+        "config_env": str(worker_env.resolve()),
+        "started_at": _utc_now(),
+        "ready_at": None,
+        "log_path": str(log_path),
+    }
+    write_worker_state(home, record)
+    deadline = time.monotonic() + 20.0
+    ready = False
+    worker_pid: int | None = None
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break
+        hb_status, _hb_detail, payload = worker_heartbeat_status(home, None)
+        if hb_status == "running" and payload is not None:
+            raw_pid = payload.get("pid")
+            if isinstance(raw_pid, int) and raw_pid > 0 and raw_pid != proc.pid:
+                child_info = get_process_info(raw_pid)
+                base_python = venv_base_python_path(home)
+                if child_info is not None and (
+                    base_python is None
+                    or _same_windows_path(child_info["exe"], str(base_python))
+                ):
+                    worker_pid = raw_pid
+                    ready = True
+                    break
+        time.sleep(0.25)
+    if not ready:
+        log(f"Worker startup readiness failed. Log tail:\n{tail_log(log_path)}")
+        if proc.poll() is None:
+            try:
+                stop_worker_process(record, home, graceful_timeout=5.0, force_timeout=5.0)
+            except Exception as stop_exc:  # noqa: BLE001
+                log(
+                    "Failed to stop partially started Worker; runtime state preserved for Stop.bat: "
+                    f"{redact_text(str(stop_exc))}"
+                )
+                raise
+        remove_worker_runtime_files(home)
+        raise UserError(
+            f"Worker readiness check failed after 20s (process exit={proc.poll()}); see logs/worker.log"
+        )
+    record["status"] = "running"
+    record["worker_pid"] = worker_pid
+    record["ready_at"] = _utc_now()
+    write_worker_state(home, record)
+    log(
+        f"RentMate Worker is running (PID {proc.pid}, worker PID {worker_pid}; cleanup active; "
+        "model tasks require enabled/bound config and per-task authorization)."
+    )
+
+
 def read_json_file(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -2200,6 +2605,19 @@ def log_shows_bind_conflict(path: Path) -> bool:
 
 def remove_runtime_files(home: Path) -> None:
     for path in (app_state_path(home), effective_env_path(home)):
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError:
+            pass
+
+
+def remove_worker_runtime_files(home: Path) -> None:
+    for path in (
+        worker_state_path(home),
+        worker_heartbeat_path(home),
+        worker_env_path(home),
+    ):
         try:
             if path.exists():
                 path.unlink()
@@ -2250,6 +2668,14 @@ def cmd_install() -> int:
             "frontend production assets are missing or incomplete: "
             + "; ".join(problems)
             + ". Build them on the build machine with `npm ci && npm run build` before packaging."
+        )
+    gui_ok, gui_detail = check_configure_gui_available()
+    if gui_ok:
+        print(f"[RentMate] AI configuration GUI: available ({gui_detail})")
+    else:
+        print(
+            "[RentMate] WARNING: ConfigureAI.bat requires Python 3.12 with Tkinter "
+            f"({gui_detail}); core RentMate still works without AI configuration."
         )
     check_docker()
     home = resolve_home()
@@ -2458,6 +2884,7 @@ def _cmd_start_locked(home: Path) -> int:
                     existing_state["status"] = "running"
                     existing_state["ready_at"] = _utc_now()
                     write_app_state(home, existing_state)
+                ensure_worker_running(home, personal, venv_python)
                 log(
                     f"RentMate is already running at {expected_app_url(port)} "
                     "(healthy; single instance; not starting another)."
@@ -2642,6 +3069,19 @@ def _cmd_start_locked(home: Path) -> int:
         state_record["status"] = "running"
         state_record["ready_at"] = _utc_now()
         write_app_state(home, state_record)
+        try:
+            ensure_worker_running(home, personal, venv_python)
+        except Exception:
+            log("Worker startup failed; stopping the API to avoid a partially started runtime...")
+            try:
+                stop_managed_process(state_record, home, graceful_timeout=5.0, force_timeout=5.0)
+                remove_runtime_files(home)
+            except Exception as stop_exc:  # noqa: BLE001
+                log(
+                    "Failed to stop partially started API; runtime state preserved for Stop.bat: "
+                    f"{redact_text(str(stop_exc))}"
+                )
+            raise
         log(f"RentMate is running at {url} (health: /healthz ok, database ok, storage ok).")
         log(f"Logs: {home / 'logs'} | Stop with Stop.bat")
         if os.environ.get("RENTMATE_NO_BROWSER", "").strip().lower() not in {"1", "true", "yes"}:
@@ -2666,6 +3106,33 @@ def _cmd_stop_locked(home: Path) -> int:
         return 0
     identity = identity_from_state(state)
     check_identity_environment_overrides(identity)
+    worker_state = read_worker_state_strict(home)
+    if worker_state is not None:
+        wstatus, wdetail = verify_worker_state(worker_state, home)
+        if wstatus == "running":
+            wresult = stop_worker_process(worker_state, home)
+            if wresult == "graceful":
+                log("Managed Worker process stopped gracefully.")
+            elif wresult == "forced":
+                log("Managed Worker stopped via verified forced termination after graceful timeout.")
+            else:
+                log(f"Managed Worker process already stopped ({wdetail}).")
+            remove_worker_runtime_files(home)
+        elif wstatus == "mismatch":
+            raise UserError(
+                f"Worker runtime state PID/identity does not match the recorded RentMate Worker ({wdetail}); "
+                "refusing to terminate an unknown process. Runtime state preserved."
+            )
+        elif wstatus == "corrupt":
+            raise UserError(
+                f"Worker runtime state file cannot be verified ({wdetail}); refusing to stop anything. "
+                "Runtime state preserved for inspection."
+            )
+        else:
+            log(f"Recorded Worker process is already stopped ({wdetail}).")
+            remove_worker_runtime_files(home)
+    else:
+        log("No running Worker state record found.")
     app_state = read_app_state_strict(home)
     if app_state is not None:
         status, detail = verify_app_state(app_state, home)
@@ -2732,6 +3199,189 @@ def _cmd_stop_locked(home: Path) -> int:
     return 0
 
 
+_AI_STORE_MODULE: Any = None
+
+
+def load_ai_store_module() -> Any:
+    """Load the stdlib-only AI store module from the backend source tree."""
+
+    global _AI_STORE_MODULE
+    if _AI_STORE_MODULE is not None:
+        return _AI_STORE_MODULE
+    path = BACKEND_DIR / "app" / "shared" / "ai_store.py"
+    spec = importlib.util.spec_from_file_location("rentmate_ai_store", path)
+    if spec is None or spec.loader is None:
+        raise UserError("AI storage module is missing from this package")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("rentmate_ai_store", module)
+    spec.loader.exec_module(module)
+    _AI_STORE_MODULE = module
+    return module
+
+
+def check_ai_and_worker_diagnostics(
+    home: Path,
+    identity: Identity,
+    failures: list[str],
+    db_running: bool,
+) -> None:
+    """Print safe AI config/key/binding/Worker/queue diagnostics (status only)."""
+
+    try:
+        store = load_ai_store_module()
+    except Exception as exc:  # noqa: BLE001
+        print(f"AI configuration: FAIL - AI storage module unavailable ({type(exc).__name__})")
+        failures.append("AI storage module unavailable")
+        return
+    config_dir = store.config_dir_from_home(home)
+    settings_obj = None
+    settings_error = False
+    try:
+        settings_obj = store.read_ai_settings(config_dir)
+    except Exception as exc:  # noqa: BLE001
+        settings_error = True
+        code = getattr(exc, "code", type(exc).__name__)
+        print(f"AI configuration: FAIL - settings unreadable or corrupt ({code})")
+        failures.append("AI settings unreadable or corrupt")
+
+    if settings_obj is None:
+        if not settings_error:
+            print("AI configuration: not configured (run ConfigureAI.bat)")
+    else:
+        print(
+            f"AI configuration: {'enabled' if settings_obj.enabled else 'disabled'} "
+            f"(provider={settings_obj.provider}, model={settings_obj.model}, "
+            f"max_calls_per_job={settings_obj.max_calls_per_job})"
+        )
+        if settings_obj.key_configured:
+            secrets_file = store.secrets_path(config_dir)
+            try:
+                if not secrets_file.is_file():
+                    raise store.AiStoreError("secrets_missing")
+                digest = hashlib.sha256(secrets_file.read_bytes()).hexdigest()
+                if settings_obj.secrets_digest is None or digest != settings_obj.secrets_digest:
+                    raise store.AiStoreError("secrets_digest_mismatch")
+                key = store.read_api_key(secrets_file)
+                if key is None:
+                    raise store.AiStoreError("secrets_unreadable")
+                print("AI key: stored and readable (DPAPI current-user)")
+            except Exception as exc:  # noqa: BLE001
+                code = getattr(exc, "code", type(exc).__name__)
+                print(f"AI key: FAIL - {code}; run ConfigureAI.bat to update the key")
+                failures.append("AI key missing or unreadable")
+        else:
+            print("AI key: not configured")
+
+        if db_running:
+            try:
+                row = psql_optional_scalar(
+                    identity,
+                    identity.db_name,
+                    "SELECT u.role || '|' || u.status || '|' || i.user_id::text "
+                    "FROM ai_installations i JOIN users u ON u.id = i.user_id "
+                    "WHERE i.installation_id = "
+                    + sql_literal(str(settings_obj.installation_id))
+                    + ";",
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"AI account binding: not checked ({type(exc).__name__})")
+            else:
+                if row is None:
+                    print("AI account binding: NOT BOUND (use a binding code in ConfigureAI.bat)")
+                else:
+                    parts = row.split("|")
+                    if len(parts) != 3:
+                        print("AI account binding: FAIL - unexpected database result")
+                        failures.append("AI account binding query failed")
+                    else:
+                        role, status, db_user = parts
+                        local_bound = settings_obj.bound_user_id
+                        if local_bound is None:
+                            print(
+                                "AI account binding: NOT BOUND locally (use a binding code in ConfigureAI.bat)"
+                            )
+                        elif local_bound != db_user:
+                            print("AI account binding: FAIL - local binding does not match database")
+                            failures.append("AI account binding mismatch")
+                        elif role != "user" or status != "active":
+                            print(
+                                "AI account binding: FAIL - bound account is not an active normal user"
+                            )
+                            failures.append("AI account binding account invalid")
+                        else:
+                            print("AI account binding: OK (bound to an active normal user)")
+        else:
+            print("AI account binding: not checked (database stopped)")
+
+    try:
+        worker_state = read_worker_state_strict(home)
+    except UserError as exc:
+        print(f"Worker: FAIL - {redact_text(str(exc))}")
+        failures.append("Worker runtime state corrupt")
+    else:
+        if worker_state is None:
+            print("Worker: not running (cleanup and model tasks wait in queue)")
+            print("Cleanup worker: not running")
+        else:
+            status, detail = verify_worker_state(worker_state, home)
+            if status == "running":
+                expected_worker_pid = worker_state.get("worker_pid")
+                hb_status, hb_detail, payload = worker_heartbeat_status(
+                    home,
+                    int(expected_worker_pid) if expected_worker_pid is not None else None,
+                )
+                if hb_status == "running":
+                    mode = (payload or {}).get("mode") or "unknown"
+                    ai_state = (payload or {}).get("ai_state") or "unknown"
+                    print(
+                        f"Worker: running PID={worker_state['pid']} heartbeat=healthy "
+                        f"mode={mode} ai_state={ai_state}"
+                    )
+                    print("Cleanup worker: active")
+                else:
+                    print(
+                        f"Worker: FAIL - PID={worker_state['pid']} running but heartbeat "
+                        f"{hb_status} ({hb_detail})"
+                    )
+                    failures.append("Worker heartbeat unhealthy")
+                    print("Cleanup worker: unavailable")
+            elif status == "mismatch":
+                print(f"Worker: FAIL - {detail}")
+                failures.append("Worker runtime identity mismatch")
+            elif status == "corrupt":
+                print(f"Worker: FAIL - {detail}")
+                failures.append("Worker runtime state corrupt")
+            else:
+                print(f"Worker: not running ({detail})")
+                print("Cleanup worker: not running")
+
+    if db_running:
+        try:
+            output = psql_sql(
+                identity,
+                identity.db_name,
+                """SELECT
+count(*) FILTER (WHERE task_type = 'cleanup_material_file' AND status = 'queued'),
+count(*) FILTER (WHERE task_type <> 'cleanup_material_file' AND status = 'queued' AND authorized_at IS NULL),
+count(*) FILTER (WHERE task_type <> 'cleanup_material_file' AND status = 'queued' AND authorized_at IS NOT NULL),
+count(*) FILTER (WHERE status = 'running'),
+count(*) FILTER (WHERE status = 'failed'),
+count(*) FILTER (WHERE status = 'needs_manual')
+FROM agent_jobs;""",
+            )
+            lines = [line.strip() for line in output.splitlines() if line.strip()]
+            parts = lines[-1].split("|") if lines else []
+            if len(parts) == 6:
+                print(
+                    "Task queue: "
+                    f"cleanup_queued={parts[0]}, model_unauthorized_queued={parts[1]}, "
+                    f"model_authorized_queued={parts[2]}, running={parts[3]}, "
+                    f"failed={parts[4]}, needs_manual={parts[5]}"
+                )
+        except Exception as exc:  # noqa: BLE001
+            print(f"Task queue: not checked ({type(exc).__name__})")
+
+
 def cmd_check() -> int:
     home = resolve_home()
     failures: list[str] = []
@@ -2748,6 +3398,14 @@ def cmd_check() -> int:
     except UserError as exc:
         failures.append(str(exc))
         print(f"Python 3.12 x64: FAIL - {exc}")
+
+    gui_ok, gui_detail = check_configure_gui_available()
+    if gui_ok:
+        print(f"Configure AI GUI: OK ({gui_detail})")
+    else:
+        print(
+            f"Configure AI GUI: WARN - unavailable ({gui_detail}); core RentMate still works"
+        )
 
     static_problems = validate_static_assets(FRONTEND_DIST)
     if static_problems:
@@ -2842,7 +3500,7 @@ def cmd_check() -> int:
             "Database target: "
             f"postgresql://{app_db['username']}@127.0.0.1:{app_db['port']}/{app_db['database']} (password hidden)"
         )
-        print("Worker: not started/managed by P2 scripts (LLM disabled; no Worker process launched)")
+        print("AI configuration and Worker diagnostics: see below")
     except UserError as exc:
         failures.append(str(exc))
         print(f"Configuration: FAIL - {exc}")
@@ -2973,6 +3631,17 @@ def cmd_check() -> int:
             print(f"API instance: {status} ({detail})")
         else:
             print(f"API instance: {status} ({detail})")
+
+    db_running_now = False
+    if docker_ok:
+        try:
+            current_container = inspect_container(identity.db_container)
+            db_running_now = (
+                current_container is not None and current_container["status"] == "running"
+            )
+        except UserError:
+            db_running_now = False
+    check_ai_and_worker_diagnostics(home, identity, failures, db_running_now)
 
     if failures:
         print("Overall: ISSUES FOUND")

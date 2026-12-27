@@ -24,6 +24,8 @@
 
 import type {
   AdminOverview,
+  AiBindingCode,
+  AiStatus,
   ApiError,
   ArchiveNewItemInput,
   ArchiveValueInput,
@@ -183,6 +185,150 @@ const mockVerificationCreates = new Map<string, { verification_id: string; job_i
 
 /** 比较快照生成幂等键 → result_id */
 const mockComparisonGenerates = new Map<string, string>()
+
+/** P3.2-A Mock 智能识别状态（仅演示；真实环境由 GET /ai/status 返回） */
+const MOCK_AI_GENERATION = "mock-config-generation-1"
+const MOCK_MODEL_TASK_TYPES = new Set([
+  "extract_material",
+  "extract_commitments",
+  "organize_observation",
+  "extract_contract_items",
+])
+
+function mockAiStatusForUser(user: User | null): AiStatus {
+  const isNormal = user !== null && user.role === "user"
+  return {
+    configured: true,
+    enabled: true,
+    provider: "deepseek",
+    model: "deepseek-flash",
+    key_configured: true,
+    installation_id: "00000000-0000-4000-8000-00000000a101",
+    bound: isNormal,
+    bound_to_current_user: isNormal,
+    bound_user: isNormal
+      ? { display_name: user.display_name, email: user.email }
+      : null,
+    state: isNormal ? "ready" : "ineligible",
+    config_generation: MOCK_AI_GENERATION,
+    max_calls_per_job: 1,
+    timeout_seconds: 120,
+    max_context_chars: 64000,
+    worker: {
+      running: true,
+      status: "running",
+      heartbeat_at: nowIso(),
+      mode: "cleanup+ai",
+      ai_state: "ready",
+    },
+  }
+}
+
+function finishMockModelJob(job: Job): void {
+  const timestamp = nowIso()
+  if (job.task_type === "extract_material") {
+    const patch = {
+      status: "succeeded" as const,
+      attempt: Math.max(1, job.attempt),
+      started_at: timestamp,
+      finished_at: timestamp,
+      authorized: true,
+      authorization_generation: MOCK_AI_GENERATION,
+    }
+    mockJobs.update(job.id, patch)
+    const material = mockMaterials.byId(job.target_id ?? "")
+    if (material !== undefined) {
+      mockMaterials.update(material.id, { latest_job: { ...job, ...patch } })
+    }
+    return
+  }
+  if (job.task_type === "organize_observation") {
+    const viewing = mockViewings.byId(job.target_id ?? "")
+    let created = 0
+    if (viewing !== undefined) {
+      for (const observation of viewing.observations ?? []) {
+        const already = mockClaims
+          .all()
+          .some(
+            (claim) =>
+              claim.source_kind === "viewing_observation" &&
+              claim.source_id === observation.id,
+          )
+        if (already) {
+          continue
+        }
+        mockClaims.add({
+          id: crypto.randomUUID(),
+          property_id: viewing.property_id,
+          claim_type: "open_question",
+          content: observation.content,
+          excerpt: observation.content,
+          content_modified: false,
+          disposition: "pending",
+          source_kind: "viewing_observation",
+          source_id: observation.id,
+          resulting_item_id: null,
+          resulting_issue_id: null,
+          available_for_verification: false,
+          created_at: timestamp,
+          current_round: true,
+        })
+        created += 1
+      }
+    }
+    mockJobs.update(job.id, {
+      status: "succeeded",
+      attempt: Math.max(1, job.attempt),
+      started_at: timestamp,
+      finished_at: timestamp,
+      result_summary: { created },
+      authorized: true,
+      authorization_generation: MOCK_AI_GENERATION,
+    })
+    return
+  }
+  if (job.task_type === "extract_contract_items") {
+    const task = mockVerificationTasks.byId(job.target_id ?? "")
+    if (task !== undefined) {
+      mockVerificationTasks.update(task.id, { status: "completed" })
+    }
+    mockJobs.update(job.id, {
+      status: "succeeded",
+      attempt: Math.max(1, job.attempt),
+      started_at: timestamp,
+      finished_at: timestamp,
+      authorized: true,
+      authorization_generation: MOCK_AI_GENERATION,
+    })
+    return
+  }
+  if (job.task_type === "extract_commitments") {
+    const versionId = job.target_id ?? ""
+    for (const communication of mockCommunications.all()) {
+      const versions = communication.versions ?? [communication.current_version]
+      const version = versions.find((candidate) => candidate.id === versionId)
+      if (version !== undefined) {
+        extractCommunicationClaims(communication, version)
+        break
+      }
+    }
+    mockJobs.update(job.id, {
+      status: "succeeded",
+      attempt: Math.max(1, job.attempt),
+      started_at: timestamp,
+      finished_at: timestamp,
+      authorized: true,
+      authorization_generation: MOCK_AI_GENERATION,
+    })
+    return
+  }
+  mockJobs.update(job.id, {
+    status: "succeeded",
+    attempt: Math.max(1, job.attempt),
+    started_at: timestamp,
+    finished_at: timestamp,
+  })
+}
 
 class MockHttpError extends Error {
   readonly status: number
@@ -3038,6 +3184,8 @@ const mockRoutes: MockRoute[] = [
             queued_at: nowIso(),
             started_at: null,
             finished_at: null,
+            authorized: false,
+            authorization_generation: null,
           }
       if (job !== null) {
         mockJobs.add(job)
@@ -3275,8 +3423,8 @@ const mockRoutes: MockRoute[] = [
       const job: Job = {
         id: crypto.randomUUID(),
         task_type: "extract_material",
-        status: "succeeded",
-        attempt: 1,
+        status: "queued",
+        attempt: 0,
         max_attempts: 3,
         target_type: "material",
         target_id: material.id,
@@ -3285,8 +3433,10 @@ const mockRoutes: MockRoute[] = [
         result_summary: null,
         replayed: false,
         queued_at: timestamp,
-        started_at: timestamp,
-        finished_at: timestamp,
+        started_at: null,
+        finished_at: null,
+        authorized: false,
+        authorization_generation: null,
       }
       mockJobs.add(job)
       mockMaterials.update(material.id, {
@@ -3447,13 +3597,11 @@ const mockRoutes: MockRoute[] = [
     method: "POST",
     pattern: "viewings/:vid/organize",
     handler: ({ params, headers }) => {
-      // Mock 整理：把尚未有候选的观察生成待处置 Claim（以观察原文为内容），
-      // 任务立即 succeeded；真实 Agent 行为以后端为准，不在此伪造结论。
+      // P3.2-A：整理只创建未授权 Job；真正生成候选在用户确认授权后模拟执行。
       const viewing = mockViewings.byId(params.vid)
       if (viewing === undefined) {
         throw notFound()
       }
-      // B-05-2：历史轮次只读，不能重新整理观察生成新候选。
       if (isHistoricalViewing(viewing)) {
         throw mockError(409, "STATE_ILLEGAL", "历史轮次只读，不能整理观察")
       }
@@ -3465,53 +3613,23 @@ const mockRoutes: MockRoute[] = [
         }
       }
 
-      let created = 0
-      for (const observation of viewing.observations ?? []) {
-        const already = mockClaims
-          .all()
-          .some(
-            (claim) =>
-              claim.source_kind === "viewing_observation" &&
-              claim.source_id === observation.id,
-          )
-        if (already) {
-          continue
-        }
-        const claim: Claim = {
-          id: crypto.randomUUID(),
-          property_id: viewing.property_id,
-          claim_type: "open_question",
-          content: observation.content,
-          excerpt: observation.content,
-          content_modified: false,
-          disposition: "pending",
-          source_kind: "viewing_observation",
-          source_id: observation.id,
-          resulting_item_id: null,
-          resulting_issue_id: null,
-          available_for_verification: false,
-          created_at: nowIso(),
-          current_round: true,
-        }
-        mockClaims.add(claim)
-        created += 1
-      }
-
       const job: Job = {
         id: crypto.randomUUID(),
         task_type: "organize_observation",
-        status: "succeeded",
-        attempt: 1,
+        status: "queued",
+        attempt: 0,
         max_attempts: 1,
         target_type: "viewing_record",
         target_id: viewing.id,
         error_code: null,
         error_message: null,
-        result_summary: { created },
+        result_summary: null,
         replayed: false,
         queued_at: nowIso(),
-        started_at: nowIso(),
-        finished_at: nowIso(),
+        started_at: null,
+        finished_at: null,
+        authorized: false,
+        authorization_generation: null,
       }
       mockJobs.add(job)
       if (idempotencyKey !== "") {
@@ -3637,7 +3755,24 @@ const mockRoutes: MockRoute[] = [
           })
         }
       }
-      extractCommunicationClaims(communication, version)
+      mockJobs.add({
+        id: crypto.randomUUID(),
+        task_type: "extract_commitments",
+        status: "queued",
+        attempt: 0,
+        max_attempts: 3,
+        target_type: "communication_version",
+        target_id: version.id,
+        error_code: null,
+        error_message: null,
+        result_summary: null,
+        replayed: false,
+        queued_at: now,
+        started_at: null,
+        finished_at: null,
+        authorized: false,
+        authorization_generation: null,
+      })
       return { status: 201, body: communication }
     },
   },
@@ -3692,7 +3827,24 @@ const mockRoutes: MockRoute[] = [
       if (updated === undefined) {
         throw notFound()
       }
-      extractCommunicationClaims(updated, newVersion)
+      mockJobs.add({
+        id: crypto.randomUUID(),
+        task_type: "extract_commitments",
+        status: "queued",
+        attempt: 0,
+        max_attempts: 3,
+        target_type: "communication_version",
+        target_id: newVersion.id,
+        error_code: null,
+        error_message: null,
+        result_summary: null,
+        replayed: false,
+        queued_at: newVersion.created_at,
+        started_at: null,
+        finished_at: null,
+        authorized: false,
+        authorization_generation: null,
+      })
       return { status: 201, body: updated }
     },
   },
@@ -4187,7 +4339,7 @@ const mockRoutes: MockRoute[] = [
         id: crypto.randomUUID(),
         property_id: property.id,
         material_id: material.id,
-        status: "completed",
+        status: "processing",
         closed_reason: null,
         supersedes_task_id: null,
         items,
@@ -4198,8 +4350,8 @@ const mockRoutes: MockRoute[] = [
       const job: Job = {
         id: crypto.randomUUID(),
         task_type: "extract_contract_items",
-        status: "succeeded",
-        attempt: 1,
+        status: "queued",
+        attempt: 0,
         max_attempts: 3,
         target_type: "verification_task",
         target_id: task.id,
@@ -4208,8 +4360,10 @@ const mockRoutes: MockRoute[] = [
         result_summary: null,
         replayed: false,
         queued_at: timestamp,
-        started_at: timestamp,
-        finished_at: timestamp,
+        started_at: null,
+        finished_at: null,
+        authorized: false,
+        authorization_generation: null,
       }
       mockJobs.add(job)
       if (multipart) {
@@ -4314,6 +4468,8 @@ const mockRoutes: MockRoute[] = [
         queued_at: now,
         started_at: null,
         finished_at: null,
+        authorized: false,
+        authorization_generation: null,
       })
       return {
         status: 202,
@@ -4647,6 +4803,57 @@ const mockRoutes: MockRoute[] = [
         throw notFound()
       }
       return result
+    },
+  },
+  {
+    method: "GET",
+    pattern: "ai/status",
+    handler: () => mockAiStatusForUser(getSessionUser()),
+  },
+  {
+    method: "POST",
+    pattern: "ai/binding-codes",
+    handler: () => {
+      const user = getSessionUser()
+      if (user === null || user.role !== "user") {
+        throw mockError(404, "OVERREACH", "资源不存在")
+      }
+      const body: AiBindingCode = {
+        code: "ABCD-EFGH-JKLM",
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
+      }
+      return body
+    },
+  },
+  {
+    method: "POST",
+    pattern: "jobs/:jobId/authorize",
+    handler: ({ params }) => {
+      const user = getSessionUser()
+      if (user === null || user.role !== "user") {
+        throw mockError(404, "OVERREACH", "资源不存在")
+      }
+      const job = mockJobs.byId(params.jobId)
+      if (job === undefined) {
+        throw mockError(404, "OVERREACH", "资源不存在")
+      }
+      if (!MOCK_MODEL_TASK_TYPES.has(job.task_type)) {
+        throw mockError(422, "VALIDATION_FAILED", "任务不支持智能识别授权")
+      }
+      if (job.status !== "queued") {
+        throw mockError(409, "STATE_ILLEGAL", "任务已结束，不能重复授权")
+      }
+      const authorizedAt = nowIso()
+      job.authorized = true
+      job.authorization_generation = MOCK_AI_GENERATION
+      finishMockModelJob(job)
+      return {
+        job_id: job.id,
+        task_type: job.task_type,
+        authorized: true,
+        replayed: false,
+        authorized_at: authorizedAt,
+      }
     },
   },
   {

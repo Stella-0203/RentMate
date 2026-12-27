@@ -14,6 +14,7 @@ from app.modules.agent.gateway import AgentGateway, FakeMaterialModel
 from app.modules.agent.jobs import enqueue, register_handler
 from app.modules.verification.agent_callback import persist_contract_items
 from app.modules.verification.agent_source import M08ContractSource
+from _ai_auth_support import active_scope, authorize_job
 from app.worker_main import register_extract_contract_items_handler, run_worker_round
 from tests import _m08_support as support
 
@@ -67,6 +68,9 @@ def _seed_task(client: TestClient, user) -> tuple[str, str, str, str]:
     )
     assert created.status_code == 202, created.text
     body = created.json()
+    with client.app.state.session_factory() as db:
+        authorize_job(db, uuid.UUID(body["job_id"]), user.id)
+        db.commit()
     return property_id, material_id, body["verification_id"], body["job_id"]
 
 
@@ -109,11 +113,16 @@ def _register_contract(client: TestClient, model) -> None:
 
 
 def _run_round(client: TestClient, *, contract_callback):
+    owner_id, generation = active_scope(
+        client.app.state.session_factory, ("extract_contract_items",)
+    )
     return run_worker_round(
         client.app.state.session_factory,
         "worker-m08",
         datetime.now(timezone.utc),
         contract_callback=contract_callback,
+        authorized_user_id=owner_id,
+        authorization_generation=generation,
     )
 
 
