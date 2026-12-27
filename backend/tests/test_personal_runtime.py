@@ -219,6 +219,214 @@ def test_choose_app_port_skips_busy_port() -> None:
         assert not rp.port_in_use(selected)
 
 
+def _ephemeral_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def test_probe_port_free_listening_and_bound_but_not_listening() -> None:
+    free_port = _ephemeral_free_port()
+    free_probe = rp.probe_port(free_port)
+    assert free_probe.state == rp.PORT_STATE_FREE
+    assert free_probe.available
+    assert not rp.port_in_use(free_port)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listening = listener.getsockname()[1]
+        probe = rp.probe_port(listening)
+        assert probe.state == rp.PORT_STATE_IN_USE
+        assert not probe.available
+        assert rp.port_in_use(listening)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("127.0.0.1", 0))
+        bound_only = holder.getsockname()[1]
+        probe = rp.probe_port(bound_only)
+        assert probe.state == rp.PORT_STATE_IN_USE
+        assert not probe.available
+        assert rp.port_in_use(bound_only)
+
+
+def test_connect_probe_classifies_windows_error_codes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeSocket:
+        def __init__(self, rc: int) -> None:
+            self.rc = rc
+
+        def bind(self, _address: tuple[str, int]) -> None:
+            pass
+
+        def getsockname(self) -> tuple[str, int]:
+            return ("127.0.0.1", 54321)
+
+        def getpeername(self) -> tuple[str, int]:
+            return ("127.0.0.1", 12345)
+
+        def settimeout(self, _timeout: float) -> None:
+            pass
+
+        def connect_ex(self, _address: tuple[str, int]) -> int:
+            return self.rc
+
+        def close(self) -> None:
+            pass
+
+    for rc, expected in (
+        (0, "listening"),
+        (10013, "restricted"),
+        (10061, "refused"),
+        (10035, "inconclusive"),
+    ):
+        monkeypatch.setattr(rp.socket, "socket", lambda *a, _rc=rc, **k: FakeSocket(_rc))
+        state, detail = rp._connect_probe(socket.AF_INET, "127.0.0.1", 12345)
+        assert state == expected, detail
+
+
+def test_connect_probe_10013_never_marks_busy_port_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        busy = listener.getsockname()[1]
+        monkeypatch.setattr(
+            rp, "_connect_probe", lambda family, host, port: ("restricted", f"{host}: simulated WinError 10013")
+        )
+        probe = rp.probe_port(busy)
+        assert probe.state == rp.PORT_STATE_IN_USE
+        assert not probe.available
+        assert rp.port_in_use(busy)
+        selected = rp.choose_app_port(busy, db_port=0, scan=10)
+        assert selected != busy
+
+
+def test_bind_permission_denied_is_not_treated_as_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rp, "_connect_probe", lambda family, host, port: ("refused", f"{host}: refused"))
+    monkeypatch.setattr(
+        rp, "_exclusive_bind_probe", lambda host, family, port: ("restricted", f"{host}: simulated WinError 10013")
+    )
+    probe = rp.probe_port(55437)
+    assert probe.state == rp.PORT_STATE_RESTRICTED
+    assert not probe.available
+    assert rp.port_in_use(55437)
+    with pytest.raises(rp.UserError, match="no free application port"):
+        rp.choose_app_port(55437, db_port=0, scan=5)
+
+
+def test_exclusive_bind_probe_maps_busy_and_denied_errors() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        busy = listener.getsockname()[1]
+        state, detail = rp._exclusive_bind_probe("127.0.0.1", socket.AF_INET, busy)
+        assert state == "in_use"
+        assert "already bound" in detail
+
+    import errno as errno_mod
+
+    busy_code = 10048 if sys.platform == "win32" else errno_mod.EADDRINUSE
+    denied_code = 10013 if sys.platform == "win32" else errno_mod.EACCES
+
+    class FakeSock:
+        def __init__(self, code: int) -> None:
+            self.code = code
+
+        def setsockopt(self, *_args: object) -> None:
+            pass
+
+        def bind(self, _address: tuple[str, int]) -> None:
+            exc = OSError(self.code, "simulated")
+            try:
+                exc.winerror = self.code  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            raise exc
+
+        def listen(self, _backlog: int) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    original = rp.socket.socket
+    try:
+        rp.socket.socket = lambda *a, _code=busy_code, **k: FakeSock(_code)  # type: ignore[assignment]
+        state, _ = rp._exclusive_bind_probe("127.0.0.1", socket.AF_INET, 55437)
+        assert state == "in_use"
+        rp.socket.socket = lambda *a, _code=denied_code, **k: FakeSock(_code)  # type: ignore[assignment]
+        state, _ = rp._exclusive_bind_probe("127.0.0.1", socket.AF_INET, 55437)
+        assert state == "restricted"
+    finally:
+        rp.socket.socket = original  # type: ignore[assignment]
+
+
+def test_probe_port_works_when_ipv6_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    free_port = _ephemeral_free_port()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        busy = listener.getsockname()[1]
+        real_socket = socket.socket
+
+        def ipv4_only(family: int = socket.AF_INET, *args: object, **kwargs: object) -> socket.socket:
+            if family == socket.AF_INET6:
+                raise OSError(10047, "Address family not supported")
+            return real_socket(family, *args, **kwargs)
+
+        monkeypatch.setattr(rp.socket, "socket", ipv4_only)
+        assert rp.probe_port(free_port).state == rp.PORT_STATE_FREE
+        assert rp.probe_port(busy).state == rp.PORT_STATE_IN_USE
+
+
+def test_choose_app_port_never_returns_db_port_or_busy_port() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        busy = listener.getsockname()[1]
+        db_port = busy + 1 if busy < 65530 else busy - 1
+        selected = rp.choose_app_port(busy, db_port=db_port, scan=10)
+        assert selected not in {busy, db_port}
+        assert not rp.port_in_use(selected)
+
+    monkeypatch_probe = lambda port: rp.PortProbe(port, rp.PORT_STATE_IN_USE, "simulated busy")
+    original_probe = rp.probe_port
+    try:
+        rp.probe_port = monkeypatch_probe  # type: ignore[assignment]
+        with pytest.raises(rp.UserError, match="no free application port"):
+            rp.choose_app_port(55437, db_port=0, scan=5)
+    finally:
+        rp.probe_port = original_probe  # type: ignore[assignment]
+
+
+def test_wait_port_released_requires_verified_free_port() -> None:
+    free_port = _ephemeral_free_port()
+    assert rp.wait_port_released(free_port, timeout=1.0) is True
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        busy = listener.getsockname()[1]
+        assert rp.wait_port_released(busy, timeout=0.3) is False
+
+
+def test_log_shows_bind_conflict(tmp_path: Path) -> None:
+    log_path = tmp_path / "app.log"
+    log_path.write_text("INFO: Started server process [1]\n", encoding="utf-8")
+    assert not rp.log_shows_bind_conflict(log_path)
+    log_path.write_text(
+        "ERROR: [Errno 10048] error while attempting to bind on address ('127.0.0.1', 8001): "
+        "only one usage of each socket address is normally permitted\n",
+        encoding="utf-8",
+    )
+    assert rp.log_shows_bind_conflict(log_path)
+    assert not rp.log_shows_bind_conflict(tmp_path / "missing.log")
+
+
 def test_process_identity_and_redaction(monkeypatch: pytest.MonkeyPatch) -> None:
     info = rp.get_process_info(__import__("os").getpid())
     assert info is not None and info["pid"] == __import__("os").getpid()

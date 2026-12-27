@@ -9,6 +9,7 @@ verification) and never inside the program/package directory.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -41,6 +42,7 @@ DEFAULT_PROFILE = "personal"
 DEFAULT_DB_PORT = 55432
 DEFAULT_APP_PORT = 8000
 APP_PORT_SCAN = 25
+START_PORT_ATTEMPTS = 3
 EXPECTED_ALEMBIC_HEAD = "0017_extract_job_active"
 EXPECTED_PUBLIC_TABLE_COUNT = 29  # 28 business tables + alembic_version
 FORBIDDEN_DB_NAMES = frozenset({"rentmate", "rentmate_test", "rentmate_demo"})
@@ -819,26 +821,169 @@ def write_effective_env(home: Path, personal: dict[str, str], port: int) -> Path
     return path
 
 
-def port_in_use(port: int) -> bool:
-    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+PORT_STATE_FREE = "free"
+PORT_STATE_IN_USE = "in_use"
+PORT_STATE_RESTRICTED = "restricted"
+PORT_STATE_UNKNOWN = "unknown"
+PORT_CONNECT_TIMEOUT = 0.25
+PORT_PROBE_LABELS = {
+    PORT_STATE_FREE: "free",
+    PORT_STATE_IN_USE: "in use",
+    PORT_STATE_RESTRICTED: "unavailable (permission denied or reserved port)",
+    PORT_STATE_UNKNOWN: "unknown (probe inconclusive; treated as not free)",
+}
+
+
+@dataclass(frozen=True)
+class PortProbe:
+    port: int
+    state: str
+    detail: str
+
+    @property
+    def available(self) -> bool:
+        return self.state == PORT_STATE_FREE
+
+
+def _socket_error_code(exc: OSError) -> int | None:
+    return getattr(exc, "winerror", None) or exc.errno
+
+
+def _connect_probe(family: int, host: str, port: int) -> tuple[str, str]:
+    """Diagnostic TCP connect probe (listening vs refused vs restricted vs inconclusive).
+
+    The probe binds an ephemeral source port that differs from the destination
+    port. On Windows loopback, connecting to a free port inside the dynamic
+    port range can self-connect (source port == destination port), which would
+    otherwise make a free port look like it has a listener.
+    """
+
+    for _attempt in range(5):
         try:
-            with socket.socket(family, socket.SOCK_STREAM) as sock:
-                sock.settimeout(0.3)
-                if sock.connect_ex((host, port)) == 0:
-                    return True
-        except OSError:
-            continue
-    return False
+            sock = socket.socket(family, socket.SOCK_STREAM)
+        except OSError as exc:
+            return "unavailable", f"{host} socket unavailable ({exc})"
+        try:
+            try:
+                sock.bind((host, 0))
+                source_port = sock.getsockname()[1]
+                if source_port == port:
+                    continue
+            except OSError:
+                pass
+            sock.settimeout(PORT_CONNECT_TIMEOUT)
+            try:
+                rc = sock.connect_ex((host, port))
+            except OSError as exc:
+                rc = _socket_error_code(exc)
+            if rc == 0:
+                try:
+                    local = sock.getsockname()
+                    peer = sock.getpeername()
+                except OSError:
+                    local = peer = None
+                if local is not None and peer is not None and local[1] == port and peer[1] == port:
+                    return "inconclusive", f"{host}:{port} loopback self-connect ignored"
+                return "listening", f"{host} accepted a TCP connection"
+            if rc in (10061, errno.ECONNREFUSED):
+                return "refused", f"{host} refused connection ({rc})"
+            if rc in (10013, errno.EACCES):
+                return "restricted", f"{host} connection probe denied ({rc})"
+            return "inconclusive", f"{host} connection probe inconclusive ({rc})"
+        finally:
+            sock.close()
+    return "inconclusive", f"{host}:{port} could not allocate a non-self source port"
+
+
+def _exclusive_bind_probe(host: str, family: int, port: int) -> tuple[str, str]:
+    """Verify exclusive binding of host:port (the address the API will listen on).
+
+    SO_REUSEADDR is never set here: shared-address semantics could make a busy
+    port look free. On Windows SO_EXCLUSIVEADDRUSE is requested so that a port
+    bound by another socket cannot be adopted.
+    """
+
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+    except OSError as exc:
+        return "unknown", f"{host} socket unavailable ({exc})"
+    try:
+        if os.name == "nt":
+            exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if exclusive is not None:
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+                except OSError:
+                    pass
+        sock.bind((host, port))
+        sock.listen(1)
+        return "bindable", f"{host}:{port} exclusive bind succeeded"
+    except OSError as exc:
+        code = _socket_error_code(exc)
+        if code in (10048, errno.EADDRINUSE):
+            return "in_use", f"{host}:{port} is already bound ({code})"
+        if code in (10013, errno.EACCES):
+            return "restricted", f"{host}:{port} bind denied or port reserved ({code})"
+        if code in (10049, errno.EADDRNOTAVAIL):
+            return "unknown", f"{host}:{port} address unavailable ({code})"
+        return "unknown", f"{host}:{port} bind probe inconclusive ({code}: {exc})"
+    finally:
+        sock.close()
+
+
+def probe_port(port: int) -> PortProbe:
+    """Classify a local TCP port for the personal runtime.
+
+    Listener diagnostics use connect probes on both IPv4 and IPv6 loopback.
+    Port availability, however, is only granted by a successful exclusive
+    bind+listen on 127.0.0.1 (the exact address the production API binds).
+    Permission errors, bind failures and inconclusive probes are reported as
+    not free; they are never interpreted as an available port.
+    """
+
+    if not 1 <= port <= 65535:
+        return PortProbe(port, PORT_STATE_UNKNOWN, f"invalid port {port}")
+    v4_state, v4_detail = _connect_probe(socket.AF_INET, "127.0.0.1", port)
+    if v4_state == "listening":
+        return PortProbe(port, PORT_STATE_IN_USE, v4_detail)
+    v6_state, v6_detail = _connect_probe(socket.AF_INET6, "::1", port)
+    if v6_state == "listening":
+        return PortProbe(port, PORT_STATE_IN_USE, v6_detail)
+    bind_state, bind_detail = _exclusive_bind_probe("127.0.0.1", socket.AF_INET, port)
+    if bind_state == "bindable":
+        detail = bind_detail
+        if v4_state == "restricted":
+            detail += f"; connect probe denied ({v4_detail}) but exclusive bind verified availability"
+        return PortProbe(port, PORT_STATE_FREE, detail)
+    if bind_state == "in_use":
+        return PortProbe(port, PORT_STATE_IN_USE, bind_detail)
+    if bind_state == "restricted":
+        return PortProbe(port, PORT_STATE_RESTRICTED, bind_detail)
+    return PortProbe(port, PORT_STATE_UNKNOWN, bind_detail)
+
+
+def port_in_use(port: int) -> bool:
+    """Fail-closed availability predicate for allocation and conflict checks.
+
+    True when the port is bound/listening, restricted, or cannot be verified as
+    free. Only a verified available port returns False.
+    """
+
+    return not probe_port(port).available
 
 
 def choose_app_port(preferred: int, db_port: int, scan: int = APP_PORT_SCAN) -> int:
+    last_probe: PortProbe | None = None
     for candidate in range(preferred, min(65536, preferred + scan)):
         if candidate == db_port:
             continue
-        if not port_in_use(candidate):
+        probe = probe_port(candidate)
+        if probe.available:
             return candidate
+        last_probe = probe
+    detail = f" (last probe: {last_probe.detail})" if last_probe else ""
     raise UserError(
-        f"no free application port found in range {preferred}-{preferred + scan - 1}; "
+        f"no free application port found in range {preferred}-{preferred + scan - 1}{detail}; "
         "set RENTMATE_APP_PORT to another preferred port or free a port."
     )
 
@@ -2036,6 +2181,23 @@ def tail_log(path: Path, max_lines: int = 10) -> str:
         return ""
 
 
+def log_shows_bind_conflict(path: Path) -> bool:
+    """Detect a TCP bind failure in the app log (port taken between probe and bind)."""
+
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")[-8192:].lower()
+    except OSError:
+        return False
+    markers = (
+        "address already in use",
+        "only one usage of each socket address",
+        "error while attempting to bind",
+        "errno 10048",
+        "winerror 10048",
+    )
+    return any(marker in text for marker in markers)
+
+
 def remove_runtime_files(home: Path) -> None:
     for path in (app_state_path(home), effective_env_path(home)):
         try:
@@ -2365,112 +2527,130 @@ def _cmd_start_locked(home: Path) -> int:
     head = ensure_database_head(identity)
 
     preferred = identity.app_preferred_port
-    port = choose_app_port(preferred, identity.db_port)
-    if port != preferred:
-        log(
-            f"Preferred port 127.0.0.1:{preferred} is occupied by another process; "
-            f"using available port {port} instead (no unknown process was touched)."
-        )
-    effective = write_effective_env(home, personal, port)
     log_path = home / "logs" / "app.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_handle = log_path.open("a", encoding="utf-8")
-    cmd = [
-        str(venv_python),
-        "-m",
-        "app.production",
-        "--env-file",
-        str(effective),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        str(port),
-    ]
-    creationflags = 0
-    startupinfo = None
-    if os.name == "nt":
-        # New hidden console + process group so Stop can deliver CTRL_BREAK_EVENT
-        # for a graceful Uvicorn lifespan shutdown.
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NEW_CONSOLE
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startupinfo.wShowWindow = 0  # SW_HIDE
-    log("Starting production API (FastAPI serving built frontend, same origin)...")
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(BACKEND_DIR),
-            env=child_env_with_temp(home),
-            stdin=subprocess.DEVNULL,
-            stdout=log_handle,
-            stderr=subprocess.STDOUT,
-            creationflags=creationflags,
-            startupinfo=startupinfo,
-            close_fds=True,
-        )
-    finally:
-        log_handle.close()
-    info = get_process_info(proc.pid)
-    if info is None:
-        for _ in range(10):
-            if proc.poll() is not None:
-                break
-            time.sleep(0.1)
-            info = get_process_info(proc.pid)
-            if info is not None:
-                break
-    if info is None:
-        if proc.poll() is None:
-            force_terminate_verified(proc.pid)
-            wait_process_gone(proc.pid, 5.0)
-        remove_runtime_files(home)
-        raise UserError("production API process could not be verified immediately after startup")
-    url = expected_app_url(port)
-    state_record: dict[str, Any] = {
-        "schema": APP_STATE_SCHEMA,
-        "status": "starting",
-        "home": str(home),
-        "app_root": str(APP_ROOT),
-        "pid": int(proc.pid),
-        "create_time": int(info["create_time"]),
-        "python_path": str(venv_python.resolve()),
-        "port": port,
-        "url": url,
-        "started_at": _utc_now(),
-        "ready_at": None,
-        "alembic_head": head,
-        "log_path": str(log_path),
-    }
-    # Persist process identity before waiting for readiness so an interrupted
-    # Start can be recovered safely on the next invocation.
-    write_app_state(home, state_record)
-    try:
-        wait_for_api(proc, port)
-    except Exception:
-        log(f"API startup readiness failed. Log tail:\n{tail_log(log_path)}")
-        if proc.poll() is None:
-            try:
-                stop_managed_process(state_record, home, graceful_timeout=5.0, force_timeout=5.0)
-                remove_runtime_files(home)
-            except Exception as stop_exc:  # noqa: BLE001
-                log(
-                    "Failed to stop partially started API; runtime state preserved for Stop.bat: "
-                    f"{redact_text(str(stop_exc))}"
-                )
-        else:
-            remove_runtime_files(home)
-        raise
-    state_record["status"] = "running"
-    state_record["ready_at"] = _utc_now()
-    write_app_state(home, state_record)
-    log(f"RentMate is running at {url} (health: /healthz ok, database ok, storage ok).")
-    log(f"Logs: {home / 'logs'} | Stop with Stop.bat")
-    if os.environ.get("RENTMATE_NO_BROWSER", "").strip().lower() not in {"1", "true", "yes"}:
+    next_preferred = preferred
+    for attempt in range(START_PORT_ATTEMPTS):
+        port = choose_app_port(next_preferred, identity.db_port)
+        if port != next_preferred:
+            log(
+                f"Port 127.0.0.1:{next_preferred} is occupied by another process; "
+                f"using available port {port} instead (no unknown process was touched)."
+            )
+        elif port != preferred:
+            log(
+                f"Preferred port 127.0.0.1:{preferred} is occupied by another process; "
+                f"using available port {port} instead (no unknown process was touched)."
+            )
+        effective = write_effective_env(home, personal, port)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_handle = log_path.open("a", encoding="utf-8")
+        cmd = [
+            str(venv_python),
+            "-m",
+            "app.production",
+            "--env-file",
+            str(effective),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ]
+        creationflags = 0
+        startupinfo = None
+        if os.name == "nt":
+            # New hidden console + process group so Stop can deliver CTRL_BREAK_EVENT
+            # for a graceful Uvicorn lifespan shutdown.
+            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NEW_CONSOLE
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0  # SW_HIDE
+        log("Starting production API (FastAPI serving built frontend, same origin)...")
         try:
-            webbrowser.open(url)
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(BACKEND_DIR),
+                env=child_env_with_temp(home),
+                stdin=subprocess.DEVNULL,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+                startupinfo=startupinfo,
+                close_fds=True,
+            )
+        finally:
+            log_handle.close()
+        info = get_process_info(proc.pid)
+        if info is None:
+            for _ in range(10):
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+                info = get_process_info(proc.pid)
+                if info is not None:
+                    break
+        if info is None:
+            if proc.poll() is None:
+                force_terminate_verified(proc.pid)
+                wait_process_gone(proc.pid, 5.0)
+            remove_runtime_files(home)
+            raise UserError("production API process could not be verified immediately after startup")
+        url = expected_app_url(port)
+        state_record: dict[str, Any] = {
+            "schema": APP_STATE_SCHEMA,
+            "status": "starting",
+            "home": str(home),
+            "app_root": str(APP_ROOT),
+            "pid": int(proc.pid),
+            "create_time": int(info["create_time"]),
+            "python_path": str(venv_python.resolve()),
+            "port": port,
+            "url": url,
+            "started_at": _utc_now(),
+            "ready_at": None,
+            "alembic_head": head,
+            "log_path": str(log_path),
+        }
+        # Persist process identity before waiting for readiness so an interrupted
+        # Start can be recovered safely on the next invocation.
+        write_app_state(home, state_record)
+        try:
+            wait_for_api(proc, port)
         except Exception:
-            log("Could not open the default browser automatically; open the URL manually.")
-    return 0
+            log(f"API startup readiness failed. Log tail:\n{tail_log(log_path)}")
+            exited = proc.poll() is not None
+            bind_conflict = exited and log_shows_bind_conflict(log_path)
+            if not exited:
+                try:
+                    stop_managed_process(state_record, home, graceful_timeout=5.0, force_timeout=5.0)
+                    remove_runtime_files(home)
+                except Exception as stop_exc:  # noqa: BLE001
+                    log(
+                        "Failed to stop partially started API; runtime state preserved for Stop.bat: "
+                        f"{redact_text(str(stop_exc))}"
+                    )
+                    raise
+            else:
+                remove_runtime_files(home)
+            if bind_conflict and attempt + 1 < START_PORT_ATTEMPTS:
+                log(
+                    f"Port 127.0.0.1:{port} was taken between selection and bind; retrying with "
+                    f"another port (attempt {attempt + 2}/{START_PORT_ATTEMPTS})."
+                )
+                next_preferred = port + 1
+                continue
+            raise
+        state_record["status"] = "running"
+        state_record["ready_at"] = _utc_now()
+        write_app_state(home, state_record)
+        log(f"RentMate is running at {url} (health: /healthz ok, database ok, storage ok).")
+        log(f"Logs: {home / 'logs'} | Stop with Stop.bat")
+        if os.environ.get("RENTMATE_NO_BROWSER", "").strip().lower() not in {"1", "true", "yes"}:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                log("Could not open the default browser automatically; open the URL manually.")
+        return 0
+    raise UserError("production API could not be started on any available port")
 
 
 def cmd_stop() -> int:
@@ -2740,10 +2920,13 @@ def cmd_check() -> int:
             else:
                 print(f"Database volume {identity.db_volume}: present (ownership OK, preserved)")
 
-    db_port_state = "in use" if port_in_use(identity.db_port) else "free"
-    preferred_state = "in use" if port_in_use(identity.app_preferred_port) else "free"
-    print(f"Port 127.0.0.1:{identity.db_port} (database): {db_port_state}")
-    print(f"Port 127.0.0.1:{identity.app_preferred_port} (preferred app): {preferred_state}")
+    for port, role in (
+        (identity.db_port, "database"),
+        (identity.app_preferred_port, "preferred app"),
+    ):
+        probe = probe_port(port)
+        label = PORT_PROBE_LABELS.get(probe.state, probe.state)
+        print(f"Port 127.0.0.1:{port} ({role}): {label} - {probe.detail}")
 
     uploads = home / "uploads"
     try:

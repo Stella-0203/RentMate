@@ -120,6 +120,29 @@ def test_cross_plan_and_duplicate_attachments(tmp_path: Path):
         assert listing.json()["total"] == 0
 
 
+def test_foreign_attachment_material_is_overreach(tmp_path: Path):
+    owner = support.new_user()
+    other = support.new_user()
+    with support.api_client(tmp_path, owner) as owner_client:
+        _owner_plan, owner_property = _seed_context(owner_client, owner)
+        with support.api_client(tmp_path, other) as other_client:
+            _other_plan, other_property = _seed_context(other_client, other, "m06m09-plan-other")
+            other_material = _upload_text(other_client, other_property, "他人材料")
+            created = _create_communication(
+                other_client, other_property, attachment_material_ids=[other_material]
+            )
+            assert created.status_code == 201, created.text
+            foreign = _create_communication(
+                owner_client, owner_property, attachment_material_ids=[other_material]
+            )
+            assert foreign.status_code == 404, foreign.text
+            assert foreign.json()["code"] == "OVERREACH"
+            # Nothing was attached and the owner's communication list is empty.
+            assert owner_client.get(
+                f"/api/v1/properties/{owner_property}/communications"
+            ).json()["total"] == 0
+
+
 def test_cross_user_and_missing_record_are_overreach(tmp_path: Path):
     owner = support.new_user()
     other = support.new_user()

@@ -144,6 +144,12 @@ def _link_attachments(
         material = db.get(Material, material_id)
         if material is None or material.deleted_at is not None:
             raise _overreach()
+        # Ownership first: a material in another user's plan must look missing
+        # (404 OVERREACH), matching the general ownership contract.
+        from app.modules.planning.repo import get_plan
+
+        if get_plan(db, material.plan_id, user_id) is None:
+            raise _overreach()
         # M06 spec §8: 附件材料跨计划 → 422. Materials carry plan_id, not
         # property_id (design checklist C12); same-plan is the usable check
         # until the lead rules on the stricter same-property口径.
