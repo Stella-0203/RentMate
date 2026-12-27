@@ -1,10 +1,5 @@
 import { createRouter, createWebHistory } from "vue-router"
 import AuthPage from "../views/auth/AuthPage.vue"
-import PlansListPage from "../views/plans/PlansListPage.vue"
-import PlanWorkbenchPage from "../views/plans/PlanWorkbenchPage.vue"
-import PropertyWorkbenchPage from "../views/properties/PropertyWorkbenchPage.vue"
-import ComparisonPage from "../views/comparisons/ComparisonPage.vue"
-import AdminPage from "../views/admin/AdminPage.vue"
 import NotFoundPage from "../views/NotFoundPage.vue"
 import ServiceUnavailablePage from "../views/ServiceUnavailablePage.vue"
 import { useAuthStore } from "../stores/auth"
@@ -39,27 +34,27 @@ export const router = createRouter({
     },
     {
       path: "/plans",
-      component: PlansListPage,
+      component: () => import("../views/plans/PlansListPage.vue"),
       meta: { title: "我的计划", requiresAuth: true },
     },
     {
       path: "/plans/:planId",
-      component: PlanWorkbenchPage,
+      component: () => import("../views/plans/PlanWorkbenchPage.vue"),
       meta: { title: "计划工作台", requiresAuth: true },
     },
     {
       path: "/plans/:planId/properties/:pid",
-      component: PropertyWorkbenchPage,
+      component: () => import("../views/properties/PropertyWorkbenchPage.vue"),
       meta: { title: "房源工作台", requiresAuth: true },
     },
     {
       path: "/plans/:planId/comparisons/:cid",
-      component: ComparisonPage,
+      component: () => import("../views/comparisons/ComparisonPage.vue"),
       meta: { title: "比较方案与结果", requiresAuth: true },
     },
     {
       path: "/admin",
-      component: AdminPage,
+      component: () => import("../views/admin/AdminPage.vue"),
       meta: { title: "后台概览", requiresAuth: true, requiresAdmin: true },
     },
     {
