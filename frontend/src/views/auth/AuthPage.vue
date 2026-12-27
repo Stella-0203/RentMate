@@ -19,6 +19,7 @@ import type { FormInstance, FormRules } from "element-plus"
 import { useAuthStore } from "../../stores/auth"
 import { ApiClientError } from "../../api/client"
 import { shouldUseRealApi } from "../../api/endpoint-mode"
+import { getDevDemoAccount } from "../../api/mock-adapter"
 import { useMock } from "../../config"
 import { resolvePostAuthPath, sanitizeRedirectTarget } from "../../utils/post-auth"
 import PrivacyDialog from "../../components/PrivacyDialog.vue"
@@ -30,6 +31,9 @@ const router = useRouter()
 /** 认证接口是否走真实后端（混合 / 全真实模式）：决定是否展示 Mock 演示提示 */
 const loginViaRealApi = shouldUseRealApi("POST", "/auth/login")
 const registerViaRealApi = shouldUseRealApi("POST", "/auth/register")
+
+/** 开发演示账号文案与填充值来自适配器：正式构建返回 null，不进入产物 */
+const demoAccount = getDevDemoAccount()
 
 /** 管理员测试身份仅在开发 + Mock + 显式环境变量下展示；凭据不写入源码 */
 const devAdminEmail =
@@ -99,9 +103,12 @@ async function handleLogin(): Promise<void> {
 }
 
 function fillDemoAccount(): void {
+  if (demoAccount === null) {
+    return
+  }
   // Mock 演示规则：邮箱为 fixture 用户，密码任意非空（见登录提示）
-  loginForm.email = "stella@example.com"
-  loginForm.password = "demo-password"
+  loginForm.email = demoAccount.email
+  loginForm.password = demoAccount.password
 }
 
 function fillAdminTestAccount(): void {
@@ -285,9 +292,9 @@ async function retryInit(): Promise<void> {
 
       <div v-show="mode === 'login'">
         <el-alert v-if="loginError" type="error" :title="loginError" show-icon class="form-alert" />
-        <el-alert v-if="!loginViaRealApi" type="info" :closable="false" class="demo-hint">
+        <el-alert v-if="!loginViaRealApi && demoAccount !== null" type="info" :closable="false" class="demo-hint">
           <template #title>
-            开发演示登录规则：邮箱 stella@example.com，密码任意非空字符串。仅适用于 Mock 演示环境，不代表真实生产环境的认证方式。
+            开发演示登录规则：邮箱 {{ demoAccount?.email }}，密码任意非空字符串。仅适用于 Mock 演示环境，不代表真实生产环境的认证方式。
           </template>
           <div class="demo-actions">
             <el-button link type="primary" size="small" @click="fillDemoAccount">填入演示账号</el-button>

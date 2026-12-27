@@ -99,7 +99,7 @@ Worker 领取任务（租约 + worker_id fencing）并调用已注册处理器
 
 ## 环境变量
 
-后端从仓库根目录 `.env` 以及 `backend/.env`（如存在）读取配置。前端 Vite 的 `envDir` 指向仓库根目录，因此前端读取根目录 `.env`，不读取 `frontend/.env`。
+后端开发入口（`uvicorn app.main:app`）与 Worker 从仓库根目录 `.env` 以及 `backend/.env`（如存在）读取配置；P1.2 正式入口 `python -m app.production` **不读取**上述 `.env`，只使用显式 `--env-file` 与进程环境变量。前端 Vite 的 `envDir` 指向仓库根目录，因此前端读取根目录 `.env`，不读取 `frontend/.env`。
 
 ### 后端与 Worker
 
@@ -109,6 +109,7 @@ Worker 领取任务（租约 + worker_id fencing）并调用已注册处理器
 | `DATABASE_URL` | 必填 | API/Worker 使用的 `rentmate_app` 连接，如 `postgresql+psycopg://rentmate_app:<password>@127.0.0.1:5432/rentmate` |
 | `DATABASE_URL_MIGRATOR` | 迁移与管理脚本需要 | 仅 Alembic 与 `scripts.create_admin` 使用 `rentmate_migrator` 连接；缺失会报错，不回退到应用连接 |
 | `STORAGE_DIR` | `./data/uploads` | 本地文件存储目录；相对路径按仓库根目录解析 |
+| `FRONTEND_DIST_DIR` | `frontend/dist` | P1.2 生产静态目录（构建产物 dist 或独立 web 目录）；相对路径按仓库/发布包根目录解析。正式入口要求其中存在 `index.html` 与非空 `assets/`；开发入口 `uvicorn app.main:app` 保持纯 API 模式 |
 | `MAX_UPLOAD_MB` | `20` | 单文件上传大小上限（MB） |
 | `ALLOW_REGISTER` | `true` | 是否开放基础注册（D-105 默认开放） |
 | `COOKIE_SECURE` | `false` | 本地 HTTP 可关闭；HTTPS 部署应开启 |
@@ -135,7 +136,7 @@ Worker 领取任务（租约 + worker_id fencing）并调用已注册处理器
 | 变量 | 默认值 / 约束 | 说明 |
 |---|---|---|
 | `VITE_API_BASE` | 空 | 真实 API 基址；留空时开发服务器把 `/api` 与 `/healthz` 代理到 `http://127.0.0.1:8000` |
-| `VITE_USE_MOCK` | 未设置时：开发模式 `true`，生产模式 `false` | 显式 `true` / `false` 覆盖默认值；非法值会直接抛错。**本地连接真实后端必须设为 `false`**（或通过 `VITE_REAL_API` 混合模式） |
+| `VITE_USE_MOCK` | 未设置时：开发模式 `true`，生产模式 `false` | 显式 `true` / `false` 覆盖默认值；非法值会直接抛错。**本地连接真实后端必须设为 `false`**（或通过 `VITE_REAL_API` 混合模式）。**正式交付构建拒绝 `VITE_USE_MOCK=true`**，Mock 仅在开发/Vitest 中生效 |
 | `VITE_REAL_API` | 空 | 混合模式清单，逗号分隔的 `"METHOD /path"`（如 `GET /plans`）。认证四接口 `POST /auth/login`、`POST /auth/register`、`GET /auth/me`、`POST /auth/logout` 必须同时配置或同时省略 |
 | `VITE_DEV_ADMIN_EMAIL` / `VITE_DEV_ADMIN_PASSWORD` | 空 | 仅在开发模式 + Mock 且显式设置时用于登录页管理员测试账号填充；真实模式不展示 |
 
@@ -245,6 +246,34 @@ npm run dev
 - 混合模式：`VITE_USE_MOCK` 保持 `true` 并配置 `VITE_REAL_API`（如 `POST /auth/login,POST /auth/register,GET /auth/me,POST /auth/logout,GET /plans`）；认证四接口必须成组配置，否则加载即报错。真实请求失败不会回退为 Mock 成功。
 - 路由守卫：受保护页面需登录；`/admin` 需 `admin` 角色，非管理员重定向回 `/plans`；登录/注册成功后优先使用站内 `redirect`，否则管理员进入 `/admin`、普通用户进入 `/plans`；外部/协议相对 redirect 会被拒绝。
 
+## 生产运行（P1.2：FastAPI 同源托管前端 + API）
+
+目标运行地址为 `http://127.0.0.1:8000`（前端与 API 同源，正式用户运行不需要 Node.js/npm，也不需要 Vite dev 或 `vite preview`）。新入口是 `python -m app.production`，**不会读取仓库根目录或 `backend/.env`**，只读取显式 `--env-file` 与进程环境变量；配置缺失、前端资源缺失或 `LLM_ENABLED=true` 时启动失败，不会静默回退到开发配置或开发服务器。
+
+```powershell
+# 1) 构建前端（开发/构建机执行；交付包只需携带构建产物）
+cd frontend
+npm ci
+npm run build
+# 2) 准备独立生产配置（示例：production.env，勿提交）
+#    APP_ENV=production（入口内部强制）
+#    DATABASE_URL=postgresql+psycopg://rentmate_app:<password>@127.0.0.1:5432/<production-db>
+#    STORAGE_DIR=<独立上传目录>
+#    ALLOWED_ORIGINS=http://127.0.0.1:8000
+#    FRONTEND_DIST_DIR=frontend/dist   # 或独立 web 目录/绝对路径
+#    LLM_ENABLED=false
+# 3) 启动（从不触发 reload、Worker、迁移或 LLM）
+cd ..\backend
+.\.venv\Scripts\python.exe -m app.production --env-file D:\path\to\production.env --host 127.0.0.1 --port 8000
+```
+
+- `FRONTEND_DIST_DIR` 可用 `--web-dir` 覆盖；相对路径按仓库/发布包根目录解析，支持未来 Windows 发布包的独立 `web/` 目录。
+- 静态托管只暴露配置目录中的 `index.html`、`favicon.svg` 和 `assets/*`：`index.html` 与 SPA 回退使用 `Cache-Control: no-cache`（避免升级后引用旧资源），`/assets/*` 使用 `max-age=31536000, immutable` 并显式返回 JS/CSS/SVG 等 MIME 类型；缺失的 `/assets/*` 返回 404 JSON，不回退 HTML。
+- 路由优先级：`/api/*`、`/healthz`、`/livez`、`/docs`、`/redoc`、`/openapi.json` 保持原语义；只有 GET/HEAD 的页面导航（`/`、`/auth`、`/plans...`、`/admin`、`/unavailable` 等非资源路径）回退到 `index.html` 交给 Vue Router（含前端 404 页）。非 GET/HEAD、`/api/*`、`/assets/*` 与带静态扩展名的路径绝不回退。
+- 正式入口默认仅监听 `127.0.0.1:8000`，不启用 reload，不启动 Worker，不执行迁移/重置，不自动开启 LLM；`ALLOWED_ORIGINS` 必须显式包含实际访问来源（如 `http://127.0.0.1:8000`）。
+- 开发模式仍使用 `uvicorn app.main:app --host 127.0.0.1 --port 8000` + `npm run dev`（Vite 5173）；测试模式 `create_app(settings)` 默认 `APP_ENV=local` 为纯 API，不受生产静态校验影响。
+- 生产构建通过 Vite 插件把开发 Mock 适配器替换为 fail-closed 的正式适配器；`VITE_USE_MOCK=true` 时 `npm run build` 直接失败。开发/Vitest 继续使用原有 Mock 与混合模式能力。
+
 ## 测试
 
 ### 后端测试（必须从 `backend/` 目录执行）
@@ -268,15 +297,15 @@ npm run test
 ./node_modules/.bin/vue-tsc --noEmit
 ```
 
-- **2026-12-21 结果**：`npm ci` 成功；`npm run test`（Vitest）**2 个测试文件 / 11 个测试通过**（`post-auth.spec.ts` 8 + `AppShell.spec.ts` 3）；`vue-tsc --noEmit` 通过（来源 `_review/Release/05_前端整合验证报告.md`）。
-- **生产构建未通过**：`npm run build`（先 `vue-tsc --noEmit && vite build`）类型检查阶段通过，但 Vite 转换 1881 个模块后在 `vite:esbuild-transpile` 删除临时文件时报 `Access is denied`（exit 1），详见“当前限制与已知问题”。
+- **2026-12-27 结果（P1.2）**：干净目录 `npm ci` 退出 0；`npm run test`（Vitest）**3 个测试文件 / 12 个测试通过**（`post-auth.spec.ts` 8 + `AppShell.spec.ts` 3 + `mock-adapter.spec.ts` 1）；`vue-tsc --noEmit` 通过；`npm run build` 连续三次退出 0 且产物清单哈希一致；正式构建产物模块图中无开发 Mock 模块与 fixtures（Mock 相关 25 模块 / 231,556 B 已移除）。来源 `_review/Release/21_RentMate_P1.2生产静态托管与运行架构集成报告.md`。
+- 历史记录：2026-12-21 曾记录 `npm ci` 成功、Vitest 11/11、`vue-tsc` 通过（`_review/Release/05_前端整合验证报告.md`），当时 Windows 生产构建失败（报告 05/06/07），已由 P1.1 修复并经报告 19/20 验收关闭。
 
 ## 当前限制与已知问题
 
-1. **前端生产构建未完成（环境问题，不是业务功能缺陷）**：在当前 Windows 环境连续三次执行 `npm run build` 均在 Vite 的 esbuild 临时文件删除阶段失败（`Access is denied`）；进程级 `ESBUILD_BINARY_PATH` 指向同版本本地二进制、进程级 `TEMP`/`TMP` 重定向到可写目录均未解决。`frontend/dist/` 当前仅剩 `favicon.svg`，未产出完整构建产物。**不要把 Vite production build 视为已通过**；需要环境排查后再补构建验收。来源报告：`05`、`06`、`07`。
+1. **前端生产构建（已解决）**：报告 17 的 B-1 构建阻断已由 P1.1 修复并经报告 19/20 外部验收关闭；P1.2 补充生产静态托管入口与 Mock 生产隔离（报告 21）。当前 `frontend/dist/` 在仓库内仍是历史占位（仅 `favicon.svg`）；正式运行前需按“生产运行（P1.2）”先执行 `npm run build`，并通过 `FRONTEND_DIST_DIR`/`--web-dir` 指向构建产物。历史失败详情见报告 `05`、`06`、`07`、`19`。
 2. **真实 LLM 与 Worker 默认关闭**：默认 `LLM_ENABLED=false`、不启动 Worker；未启用时 Agent 任务保持排队，页面只能看到排队状态而不会产生候选内容。真实模型提取质量与完整自动链路不属于默认启动或默认测试范围。
 3. **后台管理与演示重置范围**：M12 按 D-111 为只读运维后台；真实后端仅实现 `GET /api/v1/admin/overview` 与 `GET /api/v1/admin/jobs` 两个只读查询，不提供 `POST /api/v1/admin/demo/reset`、任务 retry/cancel/delete、后台用户管理或审计日志接口。前端“演示数据”页签只在 Mock 开发模式出现且只操作前端内存 Mock 数据，不改变真实数据库。
-4. **Demo 环境不是生产环境**：本地演示库、演示计划、Mock 数据和本地存储仅用于展示；前端默认 Mock 模式使用 `mock/fixtures` 且不连接后端，连接真实后端/本地演示库须设置 `VITE_USE_MOCK=false`。仓库没有生产部署编排、备份恢复 runbook、CI 流水线或正式发布标签。会话 T-1 尚未冻结（`SESSION_*` 默认未设置）；`ALLOWED_ORIGINS` 必须显式配置。
+4. **Demo 环境不是生产环境**：本地演示库、演示计划、Mock 数据和本地存储仅用于展示；前端开发默认 Mock 模式使用 `mock/fixtures` 且不连接后端，连接真实后端/本地演示库须设置 `VITE_USE_MOCK=false`。P1.2 已提供单进程同源运行入口（不启动 Worker/LLM/迁移，不包含一键安装脚本、完整部署编排、备份恢复 runbook 或 CI 流水线）。会话 T-1 尚未冻结（`SESSION_*` 默认未设置）；`ALLOWED_ORIGINS` 必须显式配置。
 5. **依赖审计提示**：`npm ci` 报告 5 个 moderate 漏洞；未执行 `npm audit fix`，未为处理审计提示而升级依赖或修改 `package-lock.json`（lockfile 更新仅来自前端整合引入 Vitest 测试依赖）。来源报告 05。
 6. **历史文档状态**：`docs/development/` 中部分文档是 2026-11 的设计准备或阶段快照，不能作为当前实现状态依据；当前状态以本 README、`CHANGELOG.md` 和 `_review/Release/` 报告为准。
 7. **代码注释残留**：`frontend/src/router/index.ts` 中关于 `requiresAdmin` 的注释仍写“预留，当前无路由设置该标记”，实际 `/admin` 已启用该守卫且行为正常；当前未修改该注释（不影响运行行为）。

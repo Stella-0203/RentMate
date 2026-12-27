@@ -17,7 +17,7 @@
  */
 
 import { isMixedApiMode } from "./endpoint-mode"
-import { clearSession, getSession, setSession } from "./mock/session"
+import { adoptMockSessionUser, clearMockSession } from "./mock-adapter"
 import type { User } from "../types/api"
 
 /**
@@ -28,11 +28,7 @@ export function adoptRealUserIntoMockSession(user: User): void {
   if (!isMixedApiMode()) {
     return
   }
-  const existing = getSession()
-  if (existing !== null && existing.user.id === user.id) {
-    return
-  }
-  setSession(user, crypto.randomUUID())
+  adoptMockSessionUser(user)
 }
 
 /** 真实登出、确定未登录或真实会话失效时清理 Mock 业务会话（仅混合模式生效） */
@@ -40,5 +36,5 @@ export function clearMockSessionForRealAuth(): void {
   if (!isMixedApiMode()) {
     return
   }
-  clearSession()
+  clearMockSession()
 }

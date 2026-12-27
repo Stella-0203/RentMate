@@ -28,8 +28,7 @@
 
 import { apiBase } from "../config"
 import { isMixedApiMode, shouldUseRealApi } from "./endpoint-mode"
-import { dispatchMockRequest } from "./mock/routes"
-import { getCsrfToken } from "./mock/session"
+import { dispatchMockRequest, getMockCsrfToken } from "./mock-adapter"
 import { notifyAuthExpired } from "./session-events"
 import type { ApiError, ErrorCode } from "../types/api"
 
@@ -169,7 +168,7 @@ function resolveCsrfHeaders(
   if (method === "GET" || isCsrfExempt(method, cleanPath)) {
     return headers
   }
-  const token = viaReal ? readCsrfCookie() : getCsrfToken()
+  const token = viaReal ? readCsrfCookie() : getMockCsrfToken()
   if (token === null || token === "") {
     throw clientError(403, "CSRF_INVALID", "请求校验失败，请刷新页面后重试")
   }

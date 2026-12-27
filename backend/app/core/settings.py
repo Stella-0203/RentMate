@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     database_url: str
     database_url_migrator: str | None = None
     storage_dir: str = "./data/uploads"
+    # Built frontend directory (dist or standalone web dir). Relative paths
+    # resolve from the repository/package root, like storage_dir. Production
+    # mode requires index.html and a non-empty assets/ directory here.
+    frontend_dist_dir: str = "frontend/dist"
     max_upload_mb: int = Field(default=20, ge=1)
     allow_register: bool = True
     cookie_secure: bool = False
@@ -84,6 +88,17 @@ class Settings(BaseSettings):
         if not path.is_absolute():
             path = _REPO_ROOT / path
         return path
+
+    @property
+    def frontend_dist_path(self) -> Path:
+        path = Path(self.frontend_dist_dir)
+        if not path.is_absolute():
+            path = _REPO_ROOT / path
+        return path.resolve()
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production"
 
     @property
     def max_upload_bytes(self) -> int:
