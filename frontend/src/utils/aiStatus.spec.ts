@@ -140,6 +140,27 @@ describe("aiStatus 授权状态派生", () => {
     expect(jobPhaseHint("failed", "material", tooLarge, null)).toContain("长度限制")
     const budget = makeJob({ status: "failed", error_code: "model_call_budget_exhausted" })
     expect(jobPhaseHint("failed", "material", budget, null)).toContain("预算")
+    const schemaWithBlockedRepair = makeJob({
+      status: "failed",
+      error_code: "schema",
+      error_message:
+        "schema_invalid:claims[2].locator:model_type;repair_blocked_by=model_call_budget_exhausted",
+    })
+    const schemaHint = jobPhaseHint("failed", "communication", schemaWithBlockedRepair, null)
+    expect(schemaHint).toContain("数据格式")
+    expect(schemaHint).toContain("未自动再次调用模型")
+    expect(schemaHint).not.toContain("预算")
+    const legacyBudgetWithSchemaDetail = makeJob({
+      status: "failed",
+      error_code: "model_call_budget_exhausted",
+      error_message:
+        "schema_invalid:claims[0].locator:model_type;repair_blocked_by=model_call_budget_exhausted",
+    })
+    expect(jobPhaseHint("failed", "communication", legacyBudgetWithSchemaDetail, null)).toContain(
+      "数据格式",
+    )
+    const plainSchema = makeJob({ status: "failed", error_code: "schema" })
+    expect(jobPhaseHint("failed", "viewing", plainSchema, null)).toContain("数据格式")
   })
 
   it("AI 状态与引导文案完整且不含密钥/技术细节", () => {

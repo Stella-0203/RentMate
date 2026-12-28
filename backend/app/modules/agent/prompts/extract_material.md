@@ -33,6 +33,8 @@
 
 `uncertainty_note` 必填；没有不确定信息时填写空字符串 `""`，存在不确定时填写具体原因。
 
+不得输出 `source_observation_id`、用户确认状态、处置决定、数据库关联标识或其他服务端字段；不得新增 `id`、`status` 等额外字段。
+
 ## 字段职责与证据边界
 
 - `value.text` 只写事实本身；`condition_label` 只写该事实成立或适用的条件。不要把 `condition_label` 的内容重复写进 `value.text`，除非原文事实本身就把条件作为值的一部分。

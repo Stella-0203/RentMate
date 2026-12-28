@@ -10,12 +10,21 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
     StringConstraints,
     model_validator,
 )
+
+
+def _require_non_blank(value: str) -> str:
+    """Reject whitespace-only text without altering valid source text."""
+
+    if not value.strip():
+        raise ValueError("must contain non-whitespace characters")
+    return value
 
 _REQUIRED_CODE = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
@@ -123,15 +132,23 @@ class Claim(BaseModel):
     source_observation_id is caller-supplied metadata, not a model decision.
     It is excluded from model serialization so the LLM cannot generate or
     override it; the organize handler injects the trusted observation id.
+    Required semantic fields reject whitespace-only values while preserving
+    the original text (source excerpts must keep their exact characters).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     claim_type: Literal["condition", "commitment", "open_question"]
-    content: str = Field(min_length=1)
-    excerpt: str = Field(min_length=1)
+    content: Annotated[str, AfterValidator(_require_non_blank)] = Field(
+        min_length=1
+    )
+    excerpt: Annotated[str, AfterValidator(_require_non_blank)] = Field(
+        min_length=1
+    )
     locator: CandidateLocator
-    relation_to_existing: str = Field(min_length=1)
+    relation_to_existing: Annotated[
+        str, AfterValidator(_require_non_blank)
+    ] = Field(min_length=1)
     confidence: float
     uncertainty_note: str
     # Optional alignment hints. They are suggestions for later M07 alignment,

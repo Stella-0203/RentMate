@@ -101,6 +101,15 @@ class HandlerResult:
     raw_candidate_count: int | None = None
     schema_candidate_count: int | None = None
     locators_verified: bool = False
+    # Layered, content-free diagnostics carried from AgentResult to the audit.
+    schema_error: str | None = None
+    schema_error_count: int | None = None
+    primary_failure: str | None = None
+    repair_blocked_by: str | None = None
+    repair_blocked_by_budget: bool = False
+    repair_attempted: bool = False
+    json_parse_status: str | None = None
+    schema_validation_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -362,7 +371,7 @@ def _persisted_count(value: object | None) -> int | None:
 def _failure_stage(result: HandlerResult) -> str:
     if result.truncated or result.finish_reason == "length":
         return "output_truncated"
-    if result.error_code == FAILURE_SCHEMA:
+    if result.primary_failure == FAILURE_SCHEMA or result.error_code == FAILURE_SCHEMA:
         return "schema"
     if result.error_code in {
         "model_call_budget_exhausted",
@@ -375,6 +384,30 @@ def _failure_stage(result: HandlerResult) -> str:
     }:
         return "authorization"
     return "model"
+
+
+def failure_detail(result: object, code: str) -> str:
+    """Keep the public failure code stable while recording the provider-output reason.
+
+    A boundary refusal (for example the per-Job call budget blocking a repair
+    call) must not hide the first invalid response. The returned detail is a
+    short, content-free ASCII string built from controlled field paths and
+    error types only.
+    """
+
+    if getattr(result, "truncated", False):
+        return "output_truncated"
+    if getattr(result, "empty_content", False):
+        return "empty_content"
+    blocked = getattr(result, "repair_blocked_by", None)
+    primary = getattr(result, "primary_failure", None)
+    schema_error = getattr(result, "schema_error", None)
+    if blocked and primary == FAILURE_SCHEMA:
+        reason = schema_error or "invalid"
+        return f"schema_invalid:{reason};repair_blocked_by={blocked}"[:400]
+    if code == FAILURE_SCHEMA and schema_error:
+        return f"schema_invalid:{schema_error}"[:400]
+    return code
 
 
 def _output_count(output: ValidatedOutput) -> int | None:
@@ -425,6 +458,18 @@ def _log_audit(
         "latency_ms": result.latency_ms if result is not None else None,
         "raw_candidate_count": result.raw_candidate_count if result is not None else None,
         "schema_candidate_count": schema_count,
+        "schema_error_count": result.schema_error_count if result is not None else None,
+        "schema_error": result.schema_error if result is not None else None,
+        "json_parse_status": result.json_parse_status if result is not None else None,
+        "schema_validation_status": (
+            result.schema_validation_status if result is not None else None
+        ),
+        "primary_failure": result.primary_failure if result is not None else None,
+        "repair_attempted": result.repair_attempted if result is not None else None,
+        "repair_blocked_by": result.repair_blocked_by if result is not None else None,
+        "repair_blocked_by_budget": (
+            result.repair_blocked_by_budget if result is not None else None
+        ),
         "empty_output": (schema_count == 0) if schema_count is not None else None,
         "evidence_input_count": evidence_input,
         "evidence_kept_count": evidence_kept,

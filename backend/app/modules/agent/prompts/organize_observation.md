@@ -15,33 +15,51 @@
 
 ## 输出
 
-输出结构与沟通承诺提取相同，返回 `claims` 列表。每一项只包含：
+只返回一个 JSON 对象，顶层键必须是 `claims`，值为条目数组。返回形状：`{"claims": [ ... ]}`。不要输出 Markdown 代码围栏、解释文字或任何额外顶层键；不要返回裸数组，不要使用 `items`、`candidates`、`data` 等其他顶层键。没有可整理的观察时，返回 `{"claims": []}`。
 
-- `claim_type`：只能是 `condition`、`commitment`、`open_question`。不要使用「信息」或其他新码值。
-- `content`
-- `excerpt`：必须来自给定观察原文。
-- `locator`：定位。未知时留空，不要编造。
-- `relation_to_existing`：必填字符串，只表示与已有值的关系建议。
-- `confidence`：展示用数值。
-- `uncertainty_note`
-- `target_item_code`：可选。仅当调用方输入中的正式事项目录能明确匹配时填写目录代码；无法可靠判断时留空（`null`），不得猜测或编造。
-- `target_item_name`：可选。没有可靠代码、但能明确识别事项名称时填写；否则留空，不得用模糊名称或自造名称猜测。
-- `condition_label`：可选。仅当能明确识别适用条件时填写；否则留空。
+每个条目只使用下列字段，不得新增、改名或省略必填字段：
+
+- `claim_type`：必填字符串，只能是 `condition`、`commitment`、`open_question` 之一；不要使用「信息」或其他新码值。
+- `content`：必填非空字符串，整理后的观察条目内容。
+- `excerpt`：必填非空字符串，必须来自给定观察原文的连续摘录。
+- `locator`：必填对象，字段见下；不得省略，不得用 `null`、空字符串或字符串代替整个对象。
+- `relation_to_existing`：必填非空字符串，只表示与已有值的关系建议。不要另造枚举，也不要写成最终裁决。
+- `confidence`：必填数值（JSON number，不是字符串），取值在 0 到 1 之间。
+- `uncertainty_note`：必填字符串；没有额外不确定点时填写空字符串 `""`，存在不确定时写具体说明。
+- `target_item_code`：可选，字符串或 `null`。仅当调用方输入中的正式事项目录能明确匹配时填写目录代码；无法可靠判断时填 `null`，不得猜测或编造。
+- `target_item_name`：可选，字符串或 `null`。没有可靠代码、但能明确识别事项名称时填写；否则填 `null`，不得用模糊名称或自造名称猜测。
+- `condition_label`：可选，字符串或 `null`。仅当能明确识别适用条件时填写；否则填 `null`。
+
+`locator` 必须是对象，包含 `page`、`char_start`、`char_end` 三个字段；三个字段类型均为整数或 `null`。未知位置不要求估计字符偏移，请统一填写 `{"page": null, "char_start": null, "char_end": null}`；后端会根据 `excerpt` 在匹配到的观察原文中的位置做确定性定位。不得用 `null`、空字符串 `""` 或纯文本代替整个 `locator` 对象，不得猜测定位。
+
+不得输出 `source_observation_id`、用户确认状态、处置决定、数据库关联标识或其他服务端字段；不得新增 `id`、`status` 等额外字段。
+
+### 字段形状示例（仅示意结构，内容为虚构占位，不得照抄）
+
+```json
+{"claims":[{"claim_type":"condition","content":"卧室窗户关闭后仍有轻微漏风","excerpt":"卧室窗户关紧后还能感觉到漏风","locator":{"page":null,"char_start":null,"char_end":null},"relation_to_existing":"已有档案未记录门窗密封情况，建议作为新增待确认信息","confidence":0.82,"uncertainty_note":"漏风原因尚未确认","target_item_code":null,"target_item_name":"门窗密封情况","condition_label":"关窗时"}]}
+```
+
+没有可整理的观察时只返回：
+
+```json
+{"claims":[]}
+```
 
 ## 对齐提示字段边界
 
 - 三个 target/condition 字段只是后续对齐提示，不是已确认事实、最终关联结果或处置决定。
 - 不得自行决定 Claim 关联哪个 `information_item`；目标由用户后续确认。
 - 无法可靠判断时必须留空；不要为了填满字段而猜测、推断或编造。
-- 三个字段为空不影响 Claim 有效性；不得因此省略 Claim。
+- 三个字段为空不影响 Claim 的有效性；不得因此省略 Claim。
 
 ## 不允许模型决定的规则
 
 - 不替用户决定入档、转问题或仅保留。
 - 不把观察写成已经确认的房源事实。
 - 不编造观察原文里没有的摘录或定位。
-- 不使用工具。不输出处置状态。
+- 不使用工具。不输出处置状态或任何服务端字段。
 
 ## 不确定信息
 
-一条观察可能对应条件、承诺或待确认事项。无法区分时选择最接近的 `claim_type`，并在 `uncertainty_note` 说明。没有可整理的观察时，返回空的 `claims`。
+一条观察可能对应条件、承诺或待确认事项。无法区分时选择最接近的 `claim_type`，并在 `uncertainty_note` 说明。没有可整理的观察时，返回 `{"claims": []}`。

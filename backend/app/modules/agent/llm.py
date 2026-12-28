@@ -28,6 +28,22 @@ FAILURE_BUDGET = "model_call_budget_exhausted"
 FAILURE_BUDGET_UNAVAILABLE = "model_call_budget_unavailable"
 FAILURE_INPUT_TOO_LARGE = "input_too_large"
 
+# Safe, provider-content-free labels for the JSON/Schema boundary. They are
+# written to AgentResult / audit logs so a failed validation can be attributed
+# without persisting any model-generated text.
+SCHEMA_INVALID_JSON = "invalid_json"
+SCHEMA_NOT_OBJECT = "json_not_object"
+SCHEMA_EMPTY_CONTENT = "empty_content"
+SCHEMA_OUTPUT_TRUNCATED = "output_truncated"
+
+# Safe status vocabulary for audit fields (never model text).
+PARSE_OK = "ok"
+PARSE_NOT_ATTEMPTED = "not_attempted"
+PARSE_FAILED = "failed"
+VALIDATION_PASSED = "passed"
+VALIDATION_FAILED = "failed"
+VALIDATION_NOT_RUN = "not_run"
+
 # Stable classification. Schema failure is a failed result and stays retryable
 # for the job policy in stage 2 §6.5.5; this module does not write job status.
 RETRYABLE = {
@@ -109,6 +125,20 @@ class AgentResult:
     # distinguish a small model response from schema or evidence filtering.
     raw_candidate_count: int | None = None
     schema_candidate_count: int | None = None
+    # Layered failure diagnostics. ``schema_error`` is a bounded summary of
+    # field paths and error types (never model text). When an invalid first
+    # response needs a repair call that a hard boundary refuses (for example
+    # the per-Job call budget), ``failure`` stays the boundary code while
+    # ``primary_failure`` and ``repair_blocked_by`` keep both layers visible.
+    schema_error: str | None = None
+    primary_failure: str | None = None
+    repair_blocked_by: str | None = None
+    # Explicit JSON/Schema boundary status for safe audit records.
+    json_parse_status: str | None = None
+    schema_validation_status: str | None = None
+    schema_error_count: int | None = None
+    repair_attempted: bool = False
+    repair_blocked_by_budget: bool = False
 
 
 class ModelCallError(Exception):
@@ -130,6 +160,7 @@ class ModelCallError(Exception):
         truncated: bool = False,
         empty_content: bool = False,
         finish_reason: str | None = None,
+        schema_error: str | None = None,
     ) -> None:
         super().__init__(code)
         self.code = code
@@ -139,6 +170,7 @@ class ModelCallError(Exception):
         self.truncated = truncated
         self.empty_content = empty_content
         self.finish_reason = finish_reason
+        self.schema_error = schema_error
 
 
 class LlmPort(Protocol):

@@ -5,10 +5,12 @@ claim jobs, write candidates, or read stored materials. Excerpt checks live in
 ``evidence`` and are not applied here.
 """
 
+import re
 import time
+import types
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Annotated, Any, Union, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
@@ -20,13 +22,25 @@ from app.modules.agent.budget import (
 )
 from app.modules.agent.llm import (
     CALL_TIMEOUT_SECONDS,
+    FAILURE_BUDGET,
+    FAILURE_BUDGET_UNAVAILABLE,
     FAILURE_CONFIG,
     FAILURE_INPUT_TOO_LARGE,
     FAILURE_SCHEMA,
     FAILURE_SERVER,
     FAILURE_UNSUPPORTED,
     MAX_CONTEXT_CHARS,
+    PARSE_FAILED,
+    PARSE_NOT_ATTEMPTED,
+    PARSE_OK,
     RETRYABLE,
+    SCHEMA_EMPTY_CONTENT,
+    SCHEMA_INVALID_JSON,
+    SCHEMA_NOT_OBJECT,
+    SCHEMA_OUTPUT_TRUNCATED,
+    VALIDATION_FAILED,
+    VALIDATION_NOT_RUN,
+    VALIDATION_PASSED,
     AgentContext,
     AgentResult,
     ModelCallError,
@@ -104,11 +118,17 @@ class AgentGateway:
             # repaired once, and the repair itself must pass the same budget.
             if raw.failure != FAILURE_SCHEMA or not raw.retryable:
                 return raw
+            primary_failure = raw
             raw = self._complete(
                 context, _JSON_REPAIR_NOTE, renew, audits, budget, job=job
             )
             if isinstance(raw, AgentResult):
-                return raw
+                if raw.failure == FAILURE_SCHEMA:
+                    # The repair call itself returned invalid JSON/empty
+                    # output. The schema failure is the last attempt, not a
+                    # refused repair.
+                    return replace(raw, repair_attempted=True)
+                return _with_primary_failure(raw, primary_failure)
             return self._validate(
                 context,
                 model,
@@ -149,22 +169,41 @@ class AgentGateway:
         budget: CallBudget,
         job: Any | None = None,
     ) -> AgentResult:
-        raw_count = _raw_candidate_count(context.task_type, raw)
+        payload = _normalize_claim_payload(context.task_type, raw)
+        raw_count = _raw_candidate_count(context.task_type, payload)
         try:
-            parsed = model.model_validate(raw)
+            parsed = model.model_validate(payload)
         except ValidationError as exc:
+            schema_error, schema_error_count = _validation_details(exc, model)
+            failure = _schema_failure(
+                audits,
+                raw_count,
+                schema_error=schema_error,
+                schema_error_count=schema_error_count,
+                repair_attempted=repaired,
+            )
             if repaired:
-                return _schema_failure(audits, raw_count)
+                return failure
             raw = self._complete(
-                context, _schema_note(exc), renew, audits, budget, job=job
+                context, _schema_note(exc, model), renew, audits, budget, job=job
             )
             if isinstance(raw, AgentResult):
-                return raw
-            raw_count = _raw_candidate_count(context.task_type, raw)
+                if raw.failure == FAILURE_SCHEMA:
+                    return replace(raw, repair_attempted=True)
+                return _with_primary_failure(raw, failure)
+            payload = _normalize_claim_payload(context.task_type, raw)
+            raw_count = _raw_candidate_count(context.task_type, payload)
             try:
-                parsed = model.model_validate(raw)
-            except ValidationError:
-                return _schema_failure(audits, raw_count)
+                parsed = model.model_validate(payload)
+            except ValidationError as retry_exc:
+                schema_error, schema_error_count = _validation_details(retry_exc, model)
+                return _schema_failure(
+                    audits,
+                    raw_count,
+                    schema_error=schema_error,
+                    schema_error_count=schema_error_count,
+                    repair_attempted=True,
+                )
         return _accepted(parsed, audits, raw_count)
 
     def _blocked(self, context: AgentContext) -> AgentResult | None:
@@ -270,6 +309,14 @@ class AgentGateway:
                         truncated=exc.truncated,
                     )
                 )
+            parse_status = (
+                _parse_status(exc.schema_error)
+                if code == FAILURE_SCHEMA
+                else PARSE_NOT_ATTEMPTED
+            )
+            validation_status = (
+                VALIDATION_NOT_RUN if code == FAILURE_SCHEMA else None
+            )
             return AgentResult(
                 ok=False,
                 retryable=retryable,
@@ -279,6 +326,9 @@ class AgentGateway:
                 truncated=exc.truncated,
                 empty_content=exc.empty_content,
                 finish_reason=exc.finish_reason,
+                schema_error=exc.schema_error,
+                json_parse_status=parse_status,
+                schema_validation_status=validation_status,
                 **_metadata(audits, self._settings.llm_model),
             )
         except Exception:
@@ -292,6 +342,7 @@ class AgentGateway:
                 model=self._settings.llm_model,
                 prompt_version=PROMPT_VERSION,
                 latency_ms=latency,
+                json_parse_status=PARSE_NOT_ATTEMPTED,
             )
         latency = _elapsed_ms(started)
         audits.append(
@@ -387,6 +438,9 @@ def _accepted(
             truncated=truncated,
             raw_candidate_count=raw_candidate_count,
             schema_candidate_count=schema_candidate_count,
+            json_parse_status=PARSE_OK,
+            schema_validation_status=VALIDATION_PASSED,
+            schema_error_count=0,
             **metadata,
         )
     if isinstance(parsed, (Claims, ContractItems)):
@@ -400,6 +454,9 @@ def _accepted(
             truncated=truncated,
             raw_candidate_count=raw_candidate_count,
             schema_candidate_count=schema_candidate_count,
+            json_parse_status=PARSE_OK,
+            schema_validation_status=VALIDATION_PASSED,
+            schema_error_count=0,
             **metadata,
         )
     return _schema_failure(audits, raw_candidate_count)
@@ -408,6 +465,10 @@ def _accepted(
 def _schema_failure(
     audits: Sequence[_Audit] = (),
     raw_candidate_count: int | None = None,
+    *,
+    schema_error: str | None = None,
+    schema_error_count: int | None = None,
+    repair_attempted: bool = False,
 ) -> AgentResult:
     return AgentResult(
         ok=False,
@@ -419,8 +480,227 @@ def _schema_failure(
         truncated=any(item.truncated for item in audits),
         raw_candidate_count=raw_candidate_count,
         schema_candidate_count=None,
+        schema_error=schema_error,
+        schema_error_count=schema_error_count,
+        repair_attempted=repair_attempted,
+        json_parse_status=PARSE_OK,
+        schema_validation_status=VALIDATION_FAILED,
         **_metadata(audits, None),
     )
+
+
+def _with_primary_failure(blocked: AgentResult, primary: AgentResult) -> AgentResult:
+    """Keep the first invalid response visible when its repair was refused.
+
+    A hard boundary (normally the per-Job call budget) prevents the repair
+    call. The provider was never called again. When the boundary is the call
+    budget, the primary failure (invalid JSON / Schema) becomes the terminal
+    code and the boundary is recorded in ``repair_blocked_by``. Other
+    boundaries (authorization, transport) keep their own terminal code, but the
+    primary failure is still attached for diagnosis.
+    """
+
+    budget_blocked = blocked.failure in {FAILURE_BUDGET, FAILURE_BUDGET_UNAVAILABLE}
+    return AgentResult(
+        ok=False,
+        retryable=False if budget_blocked else blocked.retryable,
+        failure=primary.failure if budget_blocked else blocked.failure,
+        candidates=(),
+        output=None,
+        model=blocked.model or primary.model,
+        prompt_version=blocked.prompt_version or primary.prompt_version,
+        tokens_in=blocked.tokens_in,
+        tokens_out=blocked.tokens_out,
+        latency_ms=blocked.latency_ms,
+        truncated=primary.truncated or blocked.truncated,
+        empty_content=primary.empty_content or blocked.empty_content,
+        finish_reason=(
+            primary.finish_reason
+            if primary.finish_reason is not None
+            else blocked.finish_reason
+        ),
+        raw_candidate_count=primary.raw_candidate_count,
+        schema_candidate_count=None,
+        schema_error=primary.schema_error,
+        primary_failure=primary.failure,
+        repair_blocked_by=blocked.failure,
+        json_parse_status=primary.json_parse_status,
+        schema_validation_status=primary.schema_validation_status,
+        schema_error_count=primary.schema_error_count,
+        repair_attempted=True,
+        repair_blocked_by_budget=budget_blocked,
+    )
+
+
+_EMPTY_LOCATOR: dict[str, None] = {"page": None, "char_start": None, "char_end": None}
+_CLAIM_TASKS = frozenset({"extract_commitments", "organize_observation"})
+
+
+def _normalize_claim_payload(task_type: str, raw: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Normalize lossless structural empties for Claim payloads only.
+
+    The Claim prompt asks for a locator object with ``page``/``char_start``/
+    ``char_end``. A model that has no location may omit the key or send
+    ``null``/``""``/``{}``. Those four forms all mean "no location known" and
+    become the same all-``null`` CandidateLocator. The hash/offset is still
+    recomputed deterministically from the excerpt by ``evidence``; the model
+    never gains a way to assert a position. No other field is coerced:
+    ``claim_type``, ``content``, ``excerpt`` and every other value stay strict,
+    and unknown extra keys remain rejected by ``extra="forbid"``.
+    """
+
+    if task_type not in _CLAIM_TASKS:
+        return raw
+    claims = raw.get("claims")
+    if not isinstance(claims, list):
+        return raw
+    changed = False
+    normalized: list[Any] = []
+    for item in claims:
+        if isinstance(item, Mapping):
+            entry = dict(item)
+            if "locator" not in entry or entry.get("locator") in (None, "", {}):
+                entry["locator"] = dict(_EMPTY_LOCATOR)
+                changed = True
+            if "uncertainty_note" in entry and entry.get("uncertainty_note") is None:
+                entry["uncertainty_note"] = ""
+                changed = True
+            normalized.append(entry)
+        else:
+            normalized.append(item)
+    if not changed:
+        return raw
+    result = dict(raw)
+    result["claims"] = normalized
+    return result
+
+
+_MAX_VALIDATION_PATHS = 5
+_MAX_SCHEMA_ERROR_CHARS = 240
+_UNKNOWN_FIELD = "<unknown_field>"
+_ERROR_TYPE_SAFE = re.compile(r"[^a-z0-9_]")
+
+
+def _strip_annotation(annotation: Any) -> Any:
+    """Remove Optional/Annotated wrappers while keeping the inner type."""
+
+    while True:
+        origin = get_origin(annotation)
+        if origin is Annotated:
+            annotation = get_args(annotation)[0]
+            continue
+        if origin is Union or origin is types.UnionType:
+            options = [arg for arg in get_args(annotation) if arg is not type(None)]
+            if len(options) == 1:
+                annotation = options[0]
+                continue
+        return annotation
+
+
+def _model_from_annotation(annotation: Any) -> type[BaseModel] | None:
+    inner = _strip_annotation(annotation)
+    if isinstance(inner, type) and issubclass(inner, BaseModel):
+        return inner
+    return None
+
+
+def _sequence_item_annotation(annotation: Any) -> Any | None:
+    inner = _strip_annotation(annotation)
+    origin = get_origin(inner)
+    if inner in (list, tuple, set, frozenset, Sequence) or origin in (
+        list,
+        tuple,
+        set,
+        frozenset,
+        Sequence,
+    ):
+        args = get_args(inner)
+        return args[0] if args else Any
+    return None
+
+
+def _sanitize_loc(
+    loc: Sequence[Any], model: type[BaseModel] | None
+) -> list[str | int]:
+    """Keep only field names that exist in the validated Pydantic schema.
+
+    Pydantic puts an unknown extra key directly into ``loc`` for an
+    ``extra_forbidden`` error. Those names can come from model output or user
+    material, so anything not declared in the schema is replaced with a fixed
+    placeholder. Array indexes are preserved at their original positions.
+    When no schema is supplied, only indexes are kept.
+    """
+
+    sanitized: list[str | int] = []
+    current: Any = model
+    for part in loc:
+        if isinstance(part, int) and not isinstance(part, bool):
+            sanitized.append(part)
+            item = _sequence_item_annotation(current) if current is not None else None
+            current = item if item is not None else None
+            continue
+        current_model = _model_from_annotation(current)
+        if (
+            isinstance(part, str)
+            and current_model is not None
+            and part in current_model.model_fields
+        ):
+            sanitized.append(part)
+            current = current_model.model_fields[part].annotation
+            continue
+        sanitized.append(_UNKNOWN_FIELD)
+        current = None
+    return sanitized
+
+
+def _format_loc(loc: Sequence[Any]) -> str:
+    text = ""
+    for part in loc:
+        if isinstance(part, int) and not isinstance(part, bool):
+            text += f"[{part}]"
+        elif isinstance(part, str) and part:
+            text += f".{part}" if text else part
+        else:
+            text += f".{_UNKNOWN_FIELD}" if text else _UNKNOWN_FIELD
+    return text or "(root)"
+
+
+def _safe_error_type(value: Any) -> str:
+    return _ERROR_TYPE_SAFE.sub("_", str(value or "invalid").lower()) or "invalid"
+
+
+def _validation_details(
+    exc: ValidationError, model: type[BaseModel] | None = None
+) -> tuple[str, int]:
+    """Controlled field paths and Pydantic error types only; never input values.
+
+    ``model`` scopes the path allowlist to the actual output schema. Unknown
+    extra keys are reduced to ``<unknown_field>`` so arbitrary model-generated
+    names cannot enter diagnostics or audit logs.
+    """
+
+    errors = exc.errors()
+    parts: list[str] = []
+    for item in errors[:_MAX_VALIDATION_PATHS]:
+        loc = _format_loc(_sanitize_loc(item.get("loc", ()), model))
+        error_type = _safe_error_type(item.get("type"))
+        parts.append(f"{loc}:{error_type}")
+    summary = "; ".join(parts)
+    remaining = len(errors) - _MAX_VALIDATION_PATHS
+    if remaining > 0:
+        summary += f"; +{remaining} more"
+    return summary[:_MAX_SCHEMA_ERROR_CHARS], len(errors)
+
+
+def _parse_status(schema_error: str | None) -> str:
+    if schema_error in {
+        SCHEMA_INVALID_JSON,
+        SCHEMA_NOT_OBJECT,
+        SCHEMA_EMPTY_CONTENT,
+        SCHEMA_OUTPUT_TRUNCATED,
+    }:
+        return schema_error
+    return PARSE_FAILED
 
 
 def _config_failure(model: str | None = None) -> AgentResult:
@@ -459,12 +739,18 @@ def _budget_failure(code: str, audits: Sequence[_Audit]) -> AgentResult:
     )
 
 
-def _schema_note(exc: ValidationError) -> str:
-    parts: list[str] = []
-    for item in exc.errors():
-        loc = ".".join(str(part) for part in item.get("loc", ()))
-        parts.append(f"{loc}: {item.get('msg', 'invalid')}")
-    return "; ".join(parts)
+def _schema_note(
+    exc: ValidationError, model: type[BaseModel] | None = None
+) -> str:
+    """Content-free repair hint: sanitized schema paths and fixed error types.
+
+    Raw Pydantic messages can embed input values for some validators, and raw
+    ``loc`` parts include unknown extra field names. The repair prompt uses
+    only the same allowlisted summary as the audit record.
+    """
+
+    summary, _count = _validation_details(exc, model)
+    return f"schema_validation_failed: {summary}"[:_MAX_SCHEMA_ERROR_CHARS]
 
 
 _RAW_CANDIDATE_KEYS = {

@@ -15,18 +15,36 @@
 
 ## 输出
 
-返回 `claims` 列表。每一项只包含这些字段：
+只返回一个 JSON 对象，顶层键必须是 `claims`，值为条目数组。返回形状：`{"claims": [ ... ]}`。不要输出 Markdown 代码围栏、解释文字或任何额外顶层键；不要返回裸数组，不要使用 `items`、`candidates`、`data` 等其他顶层键。没有可提取条目时，返回 `{"claims": []}`。
 
-- `claim_type`：只能是 `condition`、`commitment`、`open_question`。
-- `content`：该条条件、承诺或待确认事项的内容。
-- `excerpt`：来自该版本全文的摘录。
-- `locator`：定位。页码或字符区间未知时留空，不要编造。
-- `relation_to_existing`：必填字符串，表示与房源已有值的关系建议。不要另造枚举，也不要把它写成最终裁决。
-- `confidence`：展示用数值。
-- `uncertainty_note`：不确定时的说明。没有额外不确定点时给空字符串。
-- `target_item_code`：可选。仅当调用方输入中的正式事项目录能明确匹配时填写目录代码；无法可靠判断时留空（`null`）。不得猜测或编造代码。
-- `target_item_name`：可选。没有可靠代码、但能明确识别事项名称时填写；无法可靠判断时留空。不得用模糊名称、近义词或自造名称猜测。
-- `condition_label`：可选。仅当能明确识别适用条件时填写；否则留空。条件不明确时不要猜测。
+每个条目只使用下列字段，不得新增、改名或省略必填字段：
+
+- `claim_type`：必填字符串，只能是 `condition`、`commitment`、`open_question` 之一；不得使用其他值或空值。
+- `content`：必填非空字符串，该条条件、承诺或待确认事项的内容。
+- `excerpt`：必填非空字符串，必须来自该版本全文的连续摘录。
+- `locator`：必填对象，字段见下；不得省略，不得用 `null`、空字符串或字符串代替整个对象。
+- `relation_to_existing`：必填非空字符串，表示与房源已有值的关系建议。不要另造枚举，也不要把它写成最终裁决。
+- `confidence`：必填数值（JSON number，不是字符串），取值在 0 到 1 之间。
+- `uncertainty_note`：必填字符串；没有额外不确定点时填写空字符串 `""`，存在不确定时写具体说明。
+- `target_item_code`：可选，字符串或 `null`。仅当调用方输入中的正式事项目录能明确匹配时填写目录代码；无法可靠判断时填 `null`。不得猜测或编造代码。
+- `target_item_name`：可选，字符串或 `null`。没有可靠代码、但能明确识别事项名称时填写；无法可靠判断时填 `null`。不得用模糊名称、近义词或自造名称猜测。
+- `condition_label`：可选，字符串或 `null`。仅当能明确识别适用条件时填写；否则填 `null`。
+
+`locator` 必须是对象，包含 `page`、`char_start`、`char_end` 三个字段；三个字段类型均为整数或 `null`。未知位置不要求估计字符偏移，请统一填写 `{"page": null, "char_start": null, "char_end": null}`；后端会根据 `excerpt` 在原文中的位置做确定性定位。不得用 `null`、空字符串 `""` 或纯文本代替整个 `locator` 对象，不得猜测定位。
+
+不得输出 `source_observation_id`、用户确认状态、处置决定、数据库关联标识或其他服务端字段；不得新增 `id`、`status` 等额外字段。
+
+### 字段形状示例（仅示意结构，内容为虚构占位，不得照抄）
+
+```json
+{"claims":[{"claim_type":"commitment","content":"出租方将在交房前完成厨房灶具检修","excerpt":"厨房灶具我会在交房前安排检修","locator":{"page":null,"char_start":null,"char_end":null},"relation_to_existing":"与现有档案无对应值，建议作为新增待确认信息","confidence":0.86,"uncertainty_note":"","target_item_code":null,"target_item_name":"厨房灶具状态","condition_label":"交房前"}]}
+```
+
+没有可提取条目时只返回：
+
+```json
+{"claims":[]}
+```
 
 ## 对齐提示字段边界
 
@@ -40,8 +58,8 @@
 - 不把沟通中的单方陈述写成已经确认的事实或已经落实的约定。
 - 不替用户选择处置。入档、修改后入档、仅保留、创建或关联问题、忽略，都由用户事后决定。
 - 不编造该版本全文中不存在的摘录或定位。
-- 不使用工具。不输出确认状态。
+- 不使用工具。不输出确认状态或任何服务端字段。
 
 ## 不确定信息
 
-看不清是条件、承诺还是待确认事项时，选择最接近的 `claim_type`，并在 `uncertainty_note` 说明原因。与已有值的关系无法判断时，把原因写入 `uncertainty_note`，不要编造摘录来凑成确定关系。该版本没有可提取条目时，返回空的 `claims`。
+看不清是条件、承诺还是待确认事项时，选择最接近的 `claim_type`，并在 `uncertainty_note` 说明原因。与已有值的关系无法判断时，把原因写入 `uncertainty_note`，不要编造摘录来凑成确定关系。该版本没有可提取条目时，返回 `{"claims": []}`。

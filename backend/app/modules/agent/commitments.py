@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.modules.agent.execution import HandlerResult, Renew
+from app.modules.agent.execution import HandlerResult, Renew, failure_detail
 from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.jobs import ClaimedJob
 from app.modules.agent.llm import AgentContext
@@ -36,6 +36,19 @@ def _audit(result: object) -> dict[str, object]:
         "tokens_in": getattr(result, "tokens_in", None),
         "tokens_out": getattr(result, "tokens_out", None),
         "latency_ms": getattr(result, "latency_ms", None),
+        "finish_reason": getattr(result, "finish_reason", None),
+        "truncated": getattr(result, "truncated", False),
+        "empty_content": getattr(result, "empty_content", False),
+        "raw_candidate_count": getattr(result, "raw_candidate_count", None),
+        "schema_candidate_count": getattr(result, "schema_candidate_count", None),
+        "schema_error": getattr(result, "schema_error", None),
+        "schema_error_count": getattr(result, "schema_error_count", None),
+        "primary_failure": getattr(result, "primary_failure", None),
+        "repair_blocked_by": getattr(result, "repair_blocked_by", None),
+        "repair_blocked_by_budget": getattr(result, "repair_blocked_by_budget", False),
+        "repair_attempted": getattr(result, "repair_attempted", False),
+        "json_parse_status": getattr(result, "json_parse_status", None),
+        "schema_validation_status": getattr(result, "schema_validation_status", None),
     }
 _VERSION_KEY = "communication_version_id"
 
@@ -194,7 +207,7 @@ def make_extract_commitments_handler(source: CommunicationSource, gateway: Agent
             return HandlerResult(
                 action="failure",
                 error_code=code,
-                last_error=code,
+                last_error=failure_detail(result, code),
                 retryable=result.retryable,
                 **_audit(result),
             )

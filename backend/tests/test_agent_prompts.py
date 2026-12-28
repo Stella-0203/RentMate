@@ -43,7 +43,7 @@ def test_each_registered_task_loads_its_own_prompt() -> None:
 
 def test_prompt_version_is_readable() -> None:
     assert isinstance(PROMPT_VERSION, str)
-    assert PROMPT_VERSION == "agent4.5"
+    assert PROMPT_VERSION == "agent4.6"
 
 
 def test_compose_places_prompt_before_caller_text() -> None:

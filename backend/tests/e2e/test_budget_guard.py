@@ -19,6 +19,7 @@ from app.modules.agent.llm import (
     FAILURE_BUDGET,
     FAILURE_CONFIG,
     FAILURE_FORBIDDEN,
+    FAILURE_SCHEMA,
     FAILURE_TIMEOUT,
     FAILURE_UNAUTHORIZED,
     AgentContext,
@@ -291,7 +292,17 @@ def test_schema_failure_does_not_trigger_a_second_real_request() -> None:
     result = gateway.execute(_context(), renew=lambda: True)
 
     assert result.ok is False
-    assert result.failure == FAILURE_BUDGET
+    # The invalid JSON stays the primary reason; the exhausted per-job budget
+    # is recorded as the boundary that blocked the repair call. No second
+    # request may reach the provider.
+    assert result.failure == FAILURE_SCHEMA
+    assert result.primary_failure == FAILURE_SCHEMA
+    assert result.repair_blocked_by == FAILURE_BUDGET
+    assert result.repair_blocked_by_budget is True
+    # The fixture passes a bare string as the provider response, so the
+    # adapter sees no assistant content and classifies it as empty_content.
+    assert result.json_parse_status == "empty_content"
+    assert result.empty_content is True
     assert len(inner.chat.completions.calls) == 1
     assert state.requests_used == 1
 

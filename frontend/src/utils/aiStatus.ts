@@ -276,7 +276,22 @@ function failureHint(job: Job | null | undefined, context: AiJobContext): string
     return "输入内容超过长度限制，无法进行智能识别；请缩短材料或合同内容后重试。"
   }
   if (code === "model_call_budget_exhausted" || code === "model_call_budget_unavailable") {
+    const message = (job?.error_message ?? "").trim()
+    if (
+      message.startsWith("schema_invalid:") ||
+      message.startsWith("output_truncated") ||
+      message.startsWith("empty_content")
+    ) {
+      return "本次智能识别返回的数据格式不符合要求，未能生成有效结果。为避免额外费用，系统未自动再次调用模型。"
+    }
     return "本次任务的模型调用预算已用尽或不可用，请稍后重新发起任务。"
+  }
+  if (code === "schema") {
+    const message = (job?.error_message ?? "").trim()
+    if (message.includes("repair_blocked_by=")) {
+      return "本次智能识别返回的数据格式不符合要求，未能生成有效结果。为避免额外费用，系统未自动再次调用模型。"
+    }
+    return "本次智能识别返回的数据格式不符合要求，未能生成有效结果。如需重试，请重新发起任务并授权。"
   }
   switch (context) {
     case "material":

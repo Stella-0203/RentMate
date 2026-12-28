@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.modules.agent.execution import HandlerResult, Renew
+from app.modules.agent.execution import HandlerResult, Renew, failure_detail
 from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.jobs import ClaimedJob, load_job_payload
 from app.modules.agent.llm import AgentContext
@@ -38,6 +38,14 @@ def _audit(result: object) -> dict[str, object]:
         "empty_content": getattr(result, "empty_content", False),
         "raw_candidate_count": getattr(result, "raw_candidate_count", None),
         "schema_candidate_count": getattr(result, "schema_candidate_count", None),
+        "schema_error": getattr(result, "schema_error", None),
+        "schema_error_count": getattr(result, "schema_error_count", None),
+        "primary_failure": getattr(result, "primary_failure", None),
+        "repair_blocked_by": getattr(result, "repair_blocked_by", None),
+        "repair_blocked_by_budget": getattr(result, "repair_blocked_by_budget", False),
+        "repair_attempted": getattr(result, "repair_attempted", False),
+        "json_parse_status": getattr(result, "json_parse_status", None),
+        "schema_validation_status": getattr(result, "schema_validation_status", None),
     }
 
 
@@ -90,18 +98,9 @@ def make_extract_material_handler(
 
 
 def _failure_detail(result: object, code: str) -> str:
-    """Keep the public code stable while recording the provider-output reason.
+    """Backward-compatible wrapper around the shared content-free detail."""
 
-    ``error_code`` stays in the existing public set (``schema`` for an output
-    that is empty, truncated or not valid JSON). ``error_message`` carries the
-    specific reason so a truncated response is not mistaken for a JSON bug.
-    """
-
-    if getattr(result, "truncated", False):
-        return "output_truncated"
-    if getattr(result, "empty_content", False):
-        return "empty_content"
-    return code
+    return failure_detail(result, code)
 
 
 def caller_text(context: ExtractContext) -> str:

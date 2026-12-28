@@ -6,7 +6,7 @@ model, read materials, or touch the database.
 
 from pathlib import Path
 
-PROMPT_VERSION = "agent4.5"
+PROMPT_VERSION = "agent4.6"
 
 _CALLER_HEADING = "【调用方输入】"
 # Hard cap for the caller-supplied part of one model request. Individual

@@ -24,6 +24,10 @@ from app.modules.agent.llm import (
     FAILURE_UNAUTHORIZED,
     ModelCallError,
     ModelOutput,
+    SCHEMA_EMPTY_CONTENT,
+    SCHEMA_INVALID_JSON,
+    SCHEMA_NOT_OBJECT,
+    SCHEMA_OUTPUT_TRUNCATED,
 )
 from app.shared.ai_store import (
     DEFAULT_BASE_URL,
@@ -92,6 +96,7 @@ class DeepSeekCompletion:
                 truncated=exc.truncated,
                 empty_content=exc.empty_content,
                 finish_reason=exc.finish_reason,
+                schema_error=exc.schema_error,
             ) from exc
         latency_ms = _elapsed_ms(started)
         tokens_in, tokens_out = _usage(response)
@@ -110,6 +115,7 @@ class DeepSeekCompletion:
                 truncated=True,
                 empty_content=not (content and content.strip()),
                 finish_reason=finish_reason,
+                schema_error=SCHEMA_OUTPUT_TRUNCATED,
             )
         if content is None or not content.strip():
             raise ModelCallError(
@@ -119,6 +125,7 @@ class DeepSeekCompletion:
                 latency_ms=latency_ms,
                 empty_content=True,
                 finish_reason=finish_reason,
+                schema_error=SCHEMA_EMPTY_CONTENT,
             )
         try:
             payload = _json_object(content)
@@ -129,6 +136,7 @@ class DeepSeekCompletion:
                 tokens_out=tokens_out,
                 latency_ms=latency_ms,
                 finish_reason=finish_reason,
+                schema_error=exc.schema_error,
             ) from exc
         return ModelOutput(
             payload,
@@ -250,9 +258,9 @@ def _json_object(content: str) -> dict[str, Any]:
     try:
         payload = json.loads(text)
     except (TypeError, ValueError) as exc:
-        raise ModelCallError(FAILURE_SCHEMA) from exc
+        raise ModelCallError(FAILURE_SCHEMA, schema_error=SCHEMA_INVALID_JSON) from exc
     if not isinstance(payload, dict):
-        raise ModelCallError(FAILURE_SCHEMA)
+        raise ModelCallError(FAILURE_SCHEMA, schema_error=SCHEMA_NOT_OBJECT)
     return payload
 
 

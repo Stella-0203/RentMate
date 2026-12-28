@@ -370,7 +370,7 @@ def test_handler_writes_job_audit_metadata(db: sessionmaker[Session]) -> None:
     )
     assert (model_name, prompt_version, tokens_in, tokens_out) == (
         "provider-model",
-        "agent4.5",
+        "agent4.6",
         5,
         6,
     )
@@ -403,7 +403,7 @@ def test_truncated_output_is_terminal_and_records_usage_and_detail(
     assert job["status"] == "failed"
     assert job["error_code"] == FAILURE_SCHEMA
     assert job["last_error"] == "output_truncated"
-    assert _job_audit(db, job_id) == ("fake", "agent4.5", 1245, 2048, 7000)
+    assert _job_audit(db, job_id) == ("fake", "agent4.6", 1245, 2048, 7000)
     assert _material(db, material_id)["parse_status"] == "extraction_failed"
     assert _assertions(db, material_id) == []
 
@@ -440,7 +440,7 @@ def test_empty_content_failure_records_detail_and_usage(
     assert job["status"] == "queued"
     assert job["error_code"] == FAILURE_SCHEMA
     assert job["last_error"] == "empty_content"
-    assert _job_audit(db, job_id) == ("fake", "agent4.5", 22, 4, 55)
+    assert _job_audit(db, job_id) == ("fake", "agent4.6", 22, 4, 55)
 
 
 def test_invalid_json_failure_keeps_usage_and_generic_detail(
@@ -473,7 +473,7 @@ def test_invalid_json_failure_keeps_usage_and_generic_detail(
     assert job["status"] == "queued"
     assert job["error_code"] == FAILURE_SCHEMA
     assert job["last_error"] == FAILURE_SCHEMA
-    assert _job_audit(db, job_id) == ("fake", "agent4.5", 18, 22, 70)
+    assert _job_audit(db, job_id) == ("fake", "agent4.6", 18, 22, 70)
 
 
 def test_pre_call_config_failure_leaves_audit_unknown(
@@ -489,7 +489,7 @@ def test_pre_call_config_failure_leaves_audit_unknown(
     assert job["status"] == "failed"
     assert job["error_code"] == FAILURE_CONFIG
     assert job["last_error"] == FAILURE_CONFIG
-    assert _job_audit(db, job_id) == ("fake", "agent4.5", None, None, None)
+    assert _job_audit(db, job_id) == ("fake", "agent4.6", None, None, None)
 
 
 @pytest.mark.parametrize(

@@ -55,8 +55,14 @@ def test_default_gateway_budget_is_one_and_blocks_schema_repair() -> None:
 
     result = gateway.execute(_context())
 
+    # The first invalid response stays the primary reason; the budget refusal
+    # is recorded as the boundary that prevented the automatic repair call.
     assert result.ok is False
-    assert result.failure == FAILURE_BUDGET
+    assert result.failure == FAILURE_SCHEMA
+    assert result.primary_failure == FAILURE_SCHEMA
+    assert result.repair_blocked_by == FAILURE_BUDGET
+    assert result.repair_blocked_by_budget is True
+    assert result.repair_attempted is True
     assert result.retryable is False
     assert result.tokens_in is None
     assert len(model.calls) == 1

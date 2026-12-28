@@ -1,10 +1,15 @@
 """extract_commitments handler. Communication rows stay in the fake source."""
 
+import http.server
+import json
+import logging
 import os
+import threading
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -12,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.settings import Settings
 from app.db.session import create_db_engine
+from app.modules.agent.budget import PostgresJobCallBudget
 from app.modules.agent.commitments import (
     CommunicationLocator,
     CommunicationValueSummary,
@@ -20,6 +26,7 @@ from app.modules.agent.commitments import (
     make_extract_commitments_handler,
     save_commitment_result,
 )
+from app.modules.agent.deepseek import DeepSeekCompletion
 from app.modules.agent.execution import execute_claimed
 from app.modules.agent.gateway import AgentGateway, FakeMaterialModel
 from app.modules.agent.jobs import ClaimedJob, enqueue, register_handler
@@ -180,7 +187,7 @@ def test_context_uses_the_prompt_and_evidence_is_only_the_version(
     assert status is not None and status.outcome == "succeeded" and status.dropped == 2
     sent = model.texts[0]
     caller = sent.split("【调用方输入】\n", maxsplit=1)[1]
-    assert sent.startswith("prompt_version: agent4.5\n")
+    assert sent.startswith("prompt_version: agent4.6\n")
     assert "沟通承诺提取" in sent
     assert _VERSION in caller
     assert f"detail={_LOCATOR}" in caller
@@ -689,3 +696,307 @@ def _job_row(factory: sessionmaker[Session], job_id: uuid.UUID) -> dict[str, obj
 
 def _result(factory: sessionmaker[Session], job_id: uuid.UUID) -> object:
     return _job_row(factory, job_id)["result_json"]
+
+
+# --- P3.2-B-R2: real Worker + local mock OpenAI-compatible provider + isolated DB ---
+
+_MOCK_TOKENS_IN = 731
+_MOCK_TOKENS_OUT = 219
+_MOCK_SENTINEL = "MODEL_TEXT_SENTINEL_DO_NOT_PERSIST"
+
+
+class _MockLLMServer(http.server.ThreadingHTTPServer):
+    requests: list[dict[str, Any]]
+    contents: list[str]
+
+
+class _MockLLMHandler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        server: _MockLLMServer = self.server  # type: ignore[assignment]
+        server.requests.append(body)
+        content = server.contents.pop(0)
+        response = {
+            "id": "chatcmpl-p32br2-local",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "mock-deepseek",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": _MOCK_TOKENS_IN,
+                "completion_tokens": _MOCK_TOKENS_OUT,
+                "total_tokens": _MOCK_TOKENS_IN + _MOCK_TOKENS_OUT,
+            },
+        }
+        encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+
+@contextmanager
+def _local_mock_llm(contents: list[str]) -> Iterator[tuple[str, _MockLLMServer]]:
+    server = _MockLLMServer(("127.0.0.1", 0), _MockLLMHandler)
+    server.requests = []
+    server.contents = list(contents)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address[:2]
+        # validate_base_url accepts only the local origin (no path); the
+        # OpenAI-compatible SDK posts to /chat/completions below it.
+        yield f"http://{host}:{port}", server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _register_real_worker_gateway(
+    factory: sessionmaker[Session],
+    version_id: uuid.UUID,
+    base_url: str,
+    *,
+    max_calls: int = 1,
+) -> None:
+    """Real DeepSeekCompletion over HTTP to 127.0.0.1 + real Postgres budget."""
+
+    settings = Settings(
+        _env_file=None,
+        database_url=os.environ["DATABASE_URL"],
+        llm_enabled=True,
+        llm_api_key="sk-synthetic-p32br2-local",
+        llm_model="mock-deepseek",
+        llm_base_url=base_url,
+        llm_max_calls_per_job=max_calls,
+    )
+    completion = DeepSeekCompletion(settings, allow_mock_base_url=True)
+    gateway = AgentGateway(
+        settings,
+        completion,
+        budget_factory=lambda job: PostgresJobCallBudget(factory, job, max_calls),
+        allow_mock_base_url=True,
+    )
+    register_extract_commitments_handler(_source(version_id), gateway)
+
+
+def _run_real_worker(factory: sessionmaker[Session]):
+    now = datetime.now(timezone.utc)
+    scope = active_scope_or_none(factory, ("extract_commitments",))
+    return run_commitments_iteration(
+        factory,
+        _WORKER,
+        now,
+        clock=lambda: now,
+        authorized_user_id=scope[0] if scope else None,
+        authorization_generation=scope[1] if scope else None,
+    )
+
+
+def _full_job_row(factory: sessionmaker[Session], job_id: uuid.UUID) -> dict[str, Any]:
+    session = factory()
+    try:
+        row = session.execute(
+            text(
+                """
+                SELECT status, attempt, error_code, last_error, payload, result_json,
+                       tokens_in, tokens_out, latency_ms, model, prompt_version,
+                       finished_at
+                FROM agent_jobs WHERE id = :id
+                """
+            ),
+            {"id": job_id},
+        ).mappings().one()
+    finally:
+        session.close()
+    return dict(row)
+
+
+def _audit_records(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for record in caplog.records:
+        message = record.getMessage()
+        if record.name == "rentmate.agent.execution" and message.startswith("agent_audit "):
+            records.append(json.loads(message.split("agent_audit ", 1)[1]))
+    return records
+
+
+def test_r2_real_worker_schema_failure_keeps_primary_reason_and_stops_at_one_call(
+    db: sessionmaker[Session],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    version_id, job_id = _job(db, match_version=True)
+    invalid_claim = _claim(_EXCERPT, content=f"{_MOCK_SENTINEL} 承诺内容")
+    invalid_claim["locator"] = "第1段"
+    with _local_mock_llm([json.dumps({"claims": [invalid_claim]}, ensure_ascii=False)]) as (
+        base_url,
+        server,
+    ):
+        _register_real_worker_gateway(db, version_id, base_url, max_calls=1)
+        with caplog.at_level(logging.INFO, logger="rentmate.agent.execution"):
+            status = _run_real_worker(db)
+
+    assert status is not None and status.outcome == "failed"
+    # No automatic repair request reached the provider under LLM_MAX_CALLS_PER_JOB=1.
+    assert len(server.requests) == 1
+    row = _full_job_row(db, job_id)
+    assert row["status"] == "failed"
+    assert row["attempt"] == 1
+    # Primary reason is the format failure, not the budget boundary.
+    assert row["error_code"] == "schema"
+    assert row["last_error"] == (
+        "schema_invalid:claims[0].locator:model_type;"
+        "repair_blocked_by=model_call_budget_exhausted"
+    )
+    assert row["payload"]["_model_calls"] == 1
+    assert row["tokens_in"] == _MOCK_TOKENS_IN
+    assert row["tokens_out"] == _MOCK_TOKENS_OUT
+    assert row["latency_ms"] is not None and row["latency_ms"] >= 0
+    assert row["model"] == "mock-deepseek"
+    assert row["prompt_version"] == "agent4.6"
+    assert row["finished_at"] is not None
+
+    audits = _audit_records(caplog)
+    assert len(audits) == 1
+    audit = audits[0]
+    assert audit["stage"] == "schema"
+    assert audit["error_code"] == "schema"
+    assert audit["task_type"] == "extract_commitments"
+    assert audit["prompt_version"] == "agent4.6"
+    assert audit["finish_reason"] == "stop"
+    assert audit["tokens_in"] == _MOCK_TOKENS_IN
+    assert audit["tokens_out"] == _MOCK_TOKENS_OUT
+    assert isinstance(audit["latency_ms"], int) and audit["latency_ms"] >= 0
+    assert audit["truncated"] is False
+    assert audit["empty_content"] is False
+    assert audit["json_parse_status"] == "ok"
+    assert audit["schema_validation_status"] == "failed"
+    assert audit["schema_error_count"] == 1
+    assert audit["schema_error"] == "claims[0].locator:model_type"
+    assert audit["raw_candidate_count"] == 1
+    assert audit["schema_candidate_count"] is None
+    assert audit["primary_failure"] == "schema"
+    assert audit["repair_attempted"] is True
+    assert audit["repair_blocked_by"] == "model_call_budget_exhausted"
+    assert audit["repair_blocked_by_budget"] is True
+    # Audit entries carry controlled field paths/statuses only, never model text.
+    serialized = json.dumps(audit, ensure_ascii=False)
+    assert _MOCK_SENTINEL not in serialized
+    assert _VERSION not in serialized
+    assert _MOCK_SENTINEL not in str(row["last_error"])
+
+
+def test_r2_real_worker_invalid_json_is_classified_before_the_budget_boundary(
+    db: sessionmaker[Session],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    version_id, job_id = _job(db, match_version=True)
+    with _local_mock_llm([f"not json {_MOCK_SENTINEL} {{"]) as (base_url, server):
+        _register_real_worker_gateway(db, version_id, base_url, max_calls=1)
+        with caplog.at_level(logging.INFO, logger="rentmate.agent.execution"):
+            status = _run_real_worker(db)
+
+    assert status is not None and status.outcome == "failed"
+    assert len(server.requests) == 1
+    row = _full_job_row(db, job_id)
+    assert row["error_code"] == "schema"
+    assert row["last_error"] == (
+        "schema_invalid:invalid_json;repair_blocked_by=model_call_budget_exhausted"
+    )
+    assert row["payload"]["_model_calls"] == 1
+    assert row["tokens_in"] == _MOCK_TOKENS_IN
+    assert row["tokens_out"] == _MOCK_TOKENS_OUT
+
+    audit = _audit_records(caplog)[0]
+    assert audit["stage"] == "schema"
+    assert audit["json_parse_status"] == "invalid_json"
+    assert audit["schema_validation_status"] == "not_run"
+    assert audit["schema_error"] == "invalid_json"
+    assert audit["schema_error_count"] is None
+    assert audit["raw_candidate_count"] is None
+    assert audit["schema_candidate_count"] is None
+    assert audit["finish_reason"] == "stop"
+    assert audit["primary_failure"] == "schema"
+    assert audit["repair_attempted"] is True
+    assert audit["repair_blocked_by"] == "model_call_budget_exhausted"
+    assert audit["repair_blocked_by_budget"] is True
+    assert _MOCK_SENTINEL not in json.dumps(audit, ensure_ascii=False)
+
+
+def test_r2_real_worker_accepts_null_locator_and_recomputes_it_from_excerpt(
+    db: sessionmaker[Session],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    version_id, job_id = _job(db, match_version=True)
+    claim = _claim(_EXCERPT)
+    claim["locator"] = None
+    claim["uncertainty_note"] = None
+    with _local_mock_llm([json.dumps({"claims": [claim]}, ensure_ascii=False)]) as (
+        base_url,
+        server,
+    ):
+        _register_real_worker_gateway(db, version_id, base_url, max_calls=1)
+        with caplog.at_level(logging.INFO, logger="rentmate.agent.execution"):
+            status = _run_real_worker(db)
+
+    assert status is not None and status.outcome == "succeeded"
+    assert len(server.requests) == 1
+    row = _full_job_row(db, job_id)
+    assert row["status"] == "succeeded"
+    assert row["error_code"] is None
+    assert row["payload"]["_model_calls"] == 1
+    assert row["result_json"] == {"claims": [_stored_claim(_EXCERPT)]}
+
+    audit = _audit_records(caplog)[0]
+    assert audit["stage"] == "completed"
+    assert audit["json_parse_status"] == "ok"
+    assert audit["schema_validation_status"] == "passed"
+    assert audit["schema_error_count"] == 0
+    assert audit["raw_candidate_count"] == 1
+    assert audit["schema_candidate_count"] == 1
+    assert audit["repair_attempted"] is False
+    assert audit["repair_blocked_by_budget"] is False
+
+
+def test_r2_real_worker_pre_call_budget_exhaustion_keeps_original_budget_semantics(
+    db: sessionmaker[Session],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    version_id, job_id = _job(
+        db,
+        payload={"material_id": str(uuid.uuid4()), "_model_calls": 1},
+        match_version=True,
+    )
+    with _local_mock_llm([json.dumps({"claims": [_claim(_EXCERPT)]})]) as (base_url, server):
+        _register_real_worker_gateway(db, version_id, base_url, max_calls=1)
+        with caplog.at_level(logging.INFO, logger="rentmate.agent.execution"):
+            status = _run_real_worker(db)
+
+    assert status is not None and status.outcome == "failed"
+    assert server.requests == []
+    row = _full_job_row(db, job_id)
+    assert row["status"] == "failed"
+    assert row["error_code"] == "model_call_budget_exhausted"
+    assert row["last_error"] == "model_call_budget_exhausted"
+    assert row["payload"]["_model_calls"] == 1
+
+    audit = _audit_records(caplog)[0]
+    assert audit["stage"] == "budget"
+    assert audit["error_code"] == "model_call_budget_exhausted"
+    assert audit["primary_failure"] is None
+    assert audit["repair_attempted"] is False
+    assert audit["repair_blocked_by"] is None
+    assert audit["repair_blocked_by_budget"] is False
+    assert audit["json_parse_status"] is None

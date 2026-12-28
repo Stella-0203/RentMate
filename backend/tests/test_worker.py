@@ -37,14 +37,14 @@ def test_worker_reports_idle_without_inventing_session_ttl() -> None:
     assert "llm_enabled=False" in text
     assert "session_absolute_ttl_seconds=unset" in text
     assert "session_idle_ttl_seconds=unset" in text
-    assert "prompt_version=agent4.5" in text
+    assert "prompt_version=agent4.6" in text
     assert "llm_max_calls_per_job=1" in text
 
 
 def test_worker_prompt_version_is_agent45() -> None:
     from app.modules.agent.prompting import PROMPT_VERSION
 
-    assert PROMPT_VERSION == "agent4.5"
+    assert PROMPT_VERSION == "agent4.6"
     described = describe_worker(
         Settings(
             _env_file=None,
@@ -52,7 +52,7 @@ def test_worker_prompt_version_is_agent45() -> None:
             llm_enabled=False,
         )
     )
-    assert "prompt_version=agent4.5" in described
+    assert "prompt_version=agent4.6" in described
     assert "prompt_version=agent4.2" not in described
 
 
