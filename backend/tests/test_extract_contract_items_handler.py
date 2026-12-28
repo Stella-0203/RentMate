@@ -135,7 +135,7 @@ def test_context_keeps_hints_out_of_contract_evidence(db: sessionmaker[Session])
     rows = seen["items"]
     assert isinstance(rows, list) and len(rows) == 10
     assert [code for code, *_rest in rows] == [item.item_code for item in FORMAL_CONTRACT_DEFINITIONS]
-    assert rows[0] == ("rent", True, "每月租金4500元", {"page": 1, "char_start": None, "char_end": None}, "4500")
+    assert rows[0] == ("rent", True, "每月租金4500元", {"page": 1, "char_start": 0, "char_end": 9}, "4500")
     assert rows[1] == ("deposit", False, None, None, None)
     assert seen["target_id"] == task_id
     assert _status(db, job_id) == "succeeded"

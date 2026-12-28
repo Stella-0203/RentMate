@@ -100,6 +100,7 @@ class HandlerResult:
     empty_content: bool = False
     raw_candidate_count: int | None = None
     schema_candidate_count: int | None = None
+    locators_verified: bool = False
 
 
 @dataclass(frozen=True)
@@ -270,7 +271,11 @@ def execute_claimed(
         _log_audit(claimed, result, outcome, _failure_stage(result))
         return ExecutionStatus(outcome)
     source = source_text if result.evidence_text is None else result.evidence_text
-    checked = filter_evidence(result.output, source)
+    checked = filter_evidence(
+        result.output,
+        source,
+        preserve_locators=result.locators_verified,
+    )
     outcome, persisted_count = _commit_callback(
         factory,
         claimed,

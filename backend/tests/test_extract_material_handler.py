@@ -91,8 +91,8 @@ def test_minimal_schema_output_persists(db: sessionmaker[Session]) -> None:
     assert rows[0]["condition_label"] is None
     assert rows[0]["locator"] == {
         "page": None,
-        "char_start": None,
-        "char_end": None,
+        "char_start": 4,
+        "char_end": 12,
     }
 
 
@@ -112,7 +112,7 @@ def test_full_schema_output_persists(db: sessionmaker[Session]) -> None:
     assert rows[0]["unit"] == "元/月"
     assert rows[0]["condition_label"] == "月付"
     assert rows[0]["excerpt"] == "月租金4500元"
-    assert rows[0]["locator"] == {"page": 1, "char_start": 0, "char_end": 8}
+    assert rows[0]["locator"] == {"page": 1, "char_start": 4, "char_end": 12}
 
 
 def test_text_only_schema_output_persists(db: sessionmaker[Session]) -> None:

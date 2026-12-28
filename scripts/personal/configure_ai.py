@@ -258,15 +258,18 @@ class ConfigureAIApp:
         self.secrets_file = store.secrets_path(self.config_dir)
         self.settings: Any = None
         self.secrets_blob: dict[str, Any] | None = None
+        self.secrets_state = "missing"
         self.settings_error: str | None = None
+        self.secrets_error: str | None = None
         self._net_results: "queue.Queue[tuple[str, str, Any]]" = queue.Queue()
         self._busy = False
         self._closed = False
+        self._poll_id: str | None = None
         self._buttons: list[Any] = []
         self._build_variables()
         self._build_ui()
         self._load_state()
-        self.root.after(100, self._poll_network)
+        self._poll_id = self.root.after(100, self._poll_network)
 
     # ------------------------------------------------------------------
     # State helpers
@@ -284,22 +287,43 @@ class ConfigureAIApp:
         self.status_var = tk.StringVar(value="")
 
     def _load_state(self) -> None:
+        self.settings = None
+        self.secrets_blob = None
+        self.secrets_state = "missing"
+        self.settings_error = None
+        self.secrets_error = None
         try:
             self.settings = store.read_ai_settings(self.config_dir)
         except Exception as exc:  # noqa: BLE001
             self.settings = None
             self.settings_error = getattr(exc, "code", type(exc).__name__)
-            self.key_status_var.set("配置状态：智能识别配置文件损坏，请重新保存配置")
-            self.status_var.set("智能识别配置文件损坏，请重新保存 API Key 或恢复备份。")
-            self.notice_var.set("配置不可用")
+            self.key_status_var.set("配置状态：智能识别配置文件损坏，请恢复备份；不会自动覆盖原配置")
+            self.status_var.set(
+                "智能识别配置文件损坏，未修改原有配置、安装身份及绑定信息；请恢复备份或联系管理员。"
+            )
+            self.notice_var.set("配置损坏")
             return
-        self.secrets_blob = self._load_secret_blob_lenient()
+        self.secrets_state, self.secrets_blob, self.secrets_error = self._secret_state()
         if self.settings is None:
+            if self.secrets_state != "missing":
+                # An identity/credential file exists without settings: never treat
+                # this as a blank first initialization or overwrite it silently.
+                self.enabled_var.set(False)
+                self.model_var.set(store.DEFAULT_MODEL)
+                self.key_status_var.set("配置状态：检测到本地密钥/安装凭据，但配置文件缺失")
+                self.bound_status_var.set("当前绑定账号：恢复配置后可见")
+                self.status_var.set(
+                    "检测到不完整的智能识别配置；为避免覆盖安装身份与绑定信息，未自动初始化。请恢复配置文件或联系管理员。"
+                )
+                self.notice_var.set("配置不完整")
+                return
             self.enabled_var.set(False)
             self.model_var.set(store.DEFAULT_MODEL)
             self.key_status_var.set("密钥状态：未配置")
             self.bound_status_var.set("当前绑定账号：尚未绑定")
-            self.status_var.set("尚未配置智能识别；可填写 API Key 并保存，然后绑定 RentMate 账号。")
+            self.status_var.set(
+                "尚未配置智能识别；请填写 API Key 并点击「保存配置」，然后绑定 RentMate 账号。"
+            )
             self.notice_var.set("未配置")
             return
         self.enabled_var.set(bool(self.settings.enabled))
@@ -307,17 +331,42 @@ class ConfigureAIApp:
         self.notice_var.set("已启用" if self.settings.enabled else "已关闭")
         self._refresh_key_status()
         self._refresh_bound_status()
-        if not self.settings.enabled:
+        if self.secrets_state == "corrupt":
+            self.status_var.set(
+                "配置已加载，但密钥数据损坏或无法读取；请填写新 API Key 并保存（将要求确认重建安装身份与账号绑定）。"
+            )
+        elif self.settings.key_configured and self.secrets_state == "missing":
+            self.status_var.set("配置已加载，但密钥文件缺失；请重新保存 API Key。")
+        elif not self.settings.key_configured:
+            self.status_var.set("配置已加载；尚未保存 API Key，请填写并点击「保存配置」。")
+        elif not self.settings.bound_user_id:
+            self.status_var.set("配置已加载；尚未绑定 RentMate 账号，绑定前不会执行智能识别。")
+        elif not self.settings.enabled:
             self.status_var.set("智能识别当前已关闭；保存或其他配置变化不会自动执行历史任务。")
         else:
             self.status_var.set("配置已加载。")
+
+    def _secret_state(self) -> tuple[str, dict[str, Any] | None, str | None]:
+        """Classify local secrets as missing, readable, or corrupt/unreadable."""
+
+        if not self.secrets_file.is_file():
+            return "missing", None, None
+        try:
+            return "ok", store.load_secrets(self.secrets_file), None
+        except Exception as exc:  # noqa: BLE001
+            return "corrupt", None, getattr(exc, "code", type(exc).__name__)
 
     def _refresh_key_status(self) -> None:
         if self.settings is None:
             self.key_status_var.set("密钥状态：未配置")
             return
         if not self.settings.key_configured:
-            self.key_status_var.set("密钥状态：未配置")
+            if self.secrets_error is not None:
+                self.key_status_var.set(
+                    f"密钥状态：密钥数据损坏或不可读取（{self.secrets_error}），请重新保存 API Key"
+                )
+            else:
+                self.key_status_var.set("密钥状态：未配置")
             return
         try:
             if not self.secrets_file.is_file():
@@ -347,14 +396,6 @@ class ConfigureAIApp:
 
         return hashlib.sha256(self.secrets_file.read_bytes()).hexdigest()
 
-    def _load_secret_blob_lenient(self) -> dict[str, Any] | None:
-        if not self.secrets_file.is_file():
-            return None
-        try:
-            return store.load_secrets(self.secrets_file)
-        except Exception:  # noqa: BLE001
-            return None
-
     def _fresh_identity(
         self,
         *,
@@ -363,23 +404,76 @@ class ConfigureAIApp:
         api_key: str | None,
         base_url: str | None = None,
     ) -> None:
+        _ = base_url
+        key_text = api_key.strip() if isinstance(api_key, str) else ""
+        key_value = key_text or None
         settings = store.new_ai_settings(
             enabled=enabled,
             model=model,
-            key_configured=api_key is not None,
+            key_configured=key_value is not None,
             base_url=store.DEFAULT_BASE_URL,
         )
-        secrets_blob = store.new_secrets_blob(api_key=api_key)
+        secrets_blob = store.new_secrets_blob(api_key=key_value)
         store.save_secrets(self.secrets_file, secrets_blob)
         settings = store.AiSettings(
             **{
                 **settings.to_dict(),
-                "secrets_digest": self._digest_secrets() if api_key is not None else None,
+                "secrets_digest": self._digest_secrets() if key_value is not None else None,
             }
         )
         store.write_ai_settings(self.config_dir, settings)
         self.settings = settings
         self.secrets_blob = secrets_blob
+        self.settings_error = None
+        self.secrets_error = None
+        self.secrets_state = "ok"
+
+    def _identity_reset_reason(self, new_key: str | None) -> str | None:
+        """Describe a pending destructive recovery when secrets are damaged/lost."""
+
+        if self.settings is None:
+            return None
+        key_text = new_key.strip() if isinstance(new_key, str) else ""
+        if not key_text:
+            return None
+        state, blob, _error = self._secret_state()
+        if state == "corrupt":
+            return "密钥数据损坏或无法读取，重建安装身份并解除当前账号绑定后才能保存新密钥"
+        if blob is None and self.settings.bound_user_id:
+            return "绑定账号的本机密钥文件缺失，重建安装身份并解除当前账号绑定后才能保存新密钥"
+        return None
+
+    def _confirm_identity_reset(self, reason: str) -> bool:
+        try:
+            from tkinter import messagebox
+
+            return bool(
+                messagebox.askyesno(
+                    self.TITLE,
+                    f"{reason}。\n是否继续？继续将重建本机安装身份并解除当前账号绑定。",
+                    parent=self.root,
+                )
+            )
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _save_success_message(self, kind: str) -> str:
+        if kind == "reset_corrupt_secrets":
+            return "密钥存储已损坏，已重置安装身份并解除账号绑定；下一步：请重新绑定 RentMate 账号。"
+        if kind == "reset_missing_bound":
+            return "密钥文件缺失，已重置安装身份并解除账号绑定；下一步：请重新绑定 RentMate 账号。"
+        if self.settings is None:
+            return "配置已保存。"
+        if not self.settings.key_configured:
+            return "配置已保存；下一步：请填写 API Key 并点击「保存配置」。"
+        if not self.settings.bound_user_id:
+            return (
+                "配置已保存；下一步：请在网页生成绑定码并填写到「RentMate 账号绑定」，"
+                "点击「绑定账号」（绑定前不会执行智能识别）。"
+            )
+        if not self.settings.enabled:
+            return "配置已保存，账号已绑定；当前智能识别为关闭状态，勾选启用并保存后可按任务授权。"
+        return "配置已保存，账号已绑定；下一步：可在业务页面选择任务并显式确认授权后调用模型。"
 
     def _save_secrets_and_settings(
         self,
@@ -388,66 +482,64 @@ class ConfigureAIApp:
         model: str,
         new_key: str | None,
         keep_key: bool,
-    ) -> None:
+        confirm_identity_reset: bool = False,
+    ) -> str:
+        key_text = new_key.strip() if isinstance(new_key, str) else ""
+        requested_key = key_text or None
         if self.settings is None:
-            raise RuntimeError("智能识别配置文件损坏，请重新保存配置")
-        blob = self._load_secret_blob_lenient()
-        identity_reset = False
-        if blob is None:
+            if (
+                self.settings_error is not None
+                or store.settings_path(self.config_dir).is_file()
+            ):
+                raise RuntimeError(
+                    "智能识别配置文件损坏，未覆盖原有配置、安装身份及绑定信息；请恢复备份或联系管理员"
+                )
             if self.secrets_file.is_file():
-                # Existing secrets file is corrupt/unreadable. Only recover with a
-                # fresh key and a new installation identity, then rebind.
-                if new_key is None:
-                    raise RuntimeError("密钥数据损坏或无法读取，请输入新 API Key 后重试")
-                self._fresh_identity(
-                    enabled=False,
-                    model=model,
-                    api_key=new_key,
+                raise RuntimeError(
+                    "检测到已有本地密钥或安装凭据但配置文件缺失，为避免覆盖安装身份与绑定信息，未保存；请恢复配置文件或联系管理员"
                 )
-                self.status_var.set(
-                    "密钥存储已损坏，已重置配置与账号绑定；请重新绑定 RentMate 账号。"
-                )
-                return
-            if new_key is not None and self.settings.bound_user_id:
-                # Secrets vanished while an account binding exists: old installation
-                # secret is unrecoverable, so reset identity and require rebinding.
-                self._fresh_identity(
-                    enabled=False,
-                    model=model,
-                    api_key=new_key,
-                )
-                self.status_var.set(
-                    "密钥文件缺失，已重置配置与账号绑定；请重新绑定 RentMate 账号。"
-                )
-                return
-            if keep_key or (self.settings.key_configured and new_key is None):
-                raise RuntimeError("密钥数据缺失，请输入新 API Key 后重试")
+            if requested_key is None:
+                raise RuntimeError("请输入 API Key")
+            self._fresh_identity(enabled=enabled, model=model, api_key=requested_key)
+            return "first_saved"
+        secret_state, blob, _secret_error = self._secret_state()
+        if secret_state == "corrupt":
+            if requested_key is None:
+                raise RuntimeError("密钥数据损坏或无法读取，请输入新 API Key 后重试")
+            if not confirm_identity_reset:
+                raise RuntimeError("密钥数据损坏；重建安装身份与账号绑定需要明确确认")
+            self._fresh_identity(enabled=False, model=model, api_key=requested_key)
+            return "reset_corrupt_secrets"
+        if blob is None:
+            if self.settings.bound_user_id:
+                if requested_key is None:
+                    raise RuntimeError("绑定账号的本机密钥文件缺失，请输入新 API Key 后重新绑定账号")
+                if not confirm_identity_reset:
+                    raise RuntimeError("密钥文件缺失；重建安装身份与账号绑定需要明确确认")
+                self._fresh_identity(enabled=False, model=model, api_key=requested_key)
+                return "reset_missing_bound"
+            if requested_key is None:
+                if keep_key or self.settings.key_configured:
+                    raise RuntimeError("密钥数据缺失，请输入新 API Key 后重试")
+                raise RuntimeError("请输入 API Key")
             blob = store.new_secrets_blob(api_key=None)
         api_key = blob.get("api_key")
-        if new_key is not None:
-            api_key = new_key
-        if self.settings.key_configured and not keep_key and new_key is None and api_key is None:
-            raise RuntimeError("请输入 API Key")
-        if api_key is None and not self.settings.key_configured:
+        if requested_key is not None:
+            api_key = requested_key
+        api_key_text = api_key.strip() if isinstance(api_key, str) else ""
+        if not api_key_text:
             raise RuntimeError("请输入 API Key")
         blob = {
             **blob,
-            "api_key": api_key,
+            "api_key": api_key_text,
             "updated_at": _now_iso(),
         }
         store.save_secrets(self.secrets_file, blob)
-        digest = self._digest_secrets() if isinstance(api_key, str) and api_key.strip() else None
+        digest = self._digest_secrets()
         base = self.settings.to_dict()
-        if identity_reset:
-            base["installation_id"] = str(uuid.uuid4())
-            base["bound_user_id"] = None
-            base["bound_email"] = None
-            base["bound_display_name"] = None
-            base["bound_at"] = None
-            base["enabled"] = False
         base.update(
             {
-                "enabled": enabled if not identity_reset else False,
+                "enabled": bool(enabled),
                 "provider": store.DEFAULT_PROVIDER,
                 "model": model,
                 "base_url": store.DEFAULT_BASE_URL,
@@ -455,7 +547,7 @@ class ConfigureAIApp:
                     int(base.get("max_calls_per_job", store.DEFAULT_MAX_CALLS_PER_JOB)),
                     store.DEFAULT_MAX_CALLS_PER_JOB,
                 ),
-                "key_configured": bool(isinstance(api_key, str) and api_key.strip()),
+                "key_configured": True,
                 "secrets_digest": digest,
                 "config_generation": str(uuid.uuid4()),
                 "updated_at": _now_iso(),
@@ -464,12 +556,11 @@ class ConfigureAIApp:
         settings = store.AiSettings.from_dict(base)
         store.write_ai_settings(self.config_dir, settings)
         self.settings = settings
-        self.secrets_blob = target_blob = {
-            **blob,
-            "api_key": api_key,
-        }
-        _ = target_blob
+        self.secrets_blob = {**blob, "api_key": api_key_text}
         self.settings_error = None
+        self.secrets_error = None
+        self.secrets_state = "ok"
+        return "saved"
 
     # ------------------------------------------------------------------
     # UI
@@ -692,53 +783,114 @@ class ConfigureAIApp:
         if not model:
             self._error("请填写模型名称")
             return
+        if self.settings is None and (
+            self.settings_error is not None
+            or store.settings_path(self.config_dir).is_file()
+        ):
+            self._error(
+                "智能识别配置文件损坏，未覆盖原有配置、安装身份及绑定信息；请恢复备份或联系管理员"
+            )
+            return
+        if self.settings is None and self.secrets_file.is_file():
+            self._error(
+                "检测到已有本地密钥或安装凭据但配置文件缺失，为避免覆盖安装身份与绑定信息，未保存；请恢复配置文件或联系管理员"
+            )
+            return
         key_text = self.key_var.get().strip()
         new_key = key_text or None
         keep_key = self.settings is not None and self.settings.key_configured
         if new_key is None and not keep_key:
             self._error("请输入 API Key")
             return
+        confirm_reset = False
+        reason = self._identity_reset_reason(new_key)
+        if reason is not None:
+            if not self._confirm_identity_reset(reason):
+                self.status_var.set("已取消保存；原有配置、安装身份及绑定信息未修改。")
+                return
+            confirm_reset = True
         try:
-            self._save_secrets_and_settings(
+            kind = self._save_secrets_and_settings(
                 enabled=bool(self.enabled_var.get()),
                 model=model,
                 new_key=new_key,
                 keep_key=keep_key,
+                confirm_identity_reset=confirm_reset,
             )
         except Exception as exc:  # noqa: BLE001
             self._error(str(exc) if isinstance(exc, RuntimeError) else _safe_feedback_error(exc))
             return
         self.key_var.set("")
         self._sync_after_change()
-        if self.settings is not None and self.settings.enabled and not self.settings.bound_user_id:
-            self.status_var.set("配置已保存；尚未绑定 RentMate 账号，绑定前不会执行智能识别。")
-        else:
-            self.status_var.set("配置已保存。")
+        self.status_var.set(self._save_success_message(kind))
 
     def _on_update_key_clicked(self) -> None:
         if self._busy:
+            return
+        if self.settings is None and (
+            self.settings_error is not None
+            or store.settings_path(self.config_dir).is_file()
+        ):
+            self._error(
+                "智能识别配置文件损坏，未覆盖原有配置、安装身份及绑定信息；请恢复备份或联系管理员"
+            )
+            return
+        if self.settings is None and self.secrets_file.is_file():
+            self._error(
+                "检测到已有本地密钥或安装凭据但配置文件缺失，为避免覆盖安装身份与绑定信息，未保存；请恢复配置文件或联系管理员"
+            )
             return
         key_text = self.key_var.get().strip()
         if not key_text:
             self._error("请在 API Key 输入框填写新的密钥")
             return
         model = self.model_var.get().strip() or store.DEFAULT_MODEL
+        confirm_reset = False
+        reason = self._identity_reset_reason(key_text)
+        if reason is not None:
+            if not self._confirm_identity_reset(reason):
+                self.status_var.set("已取消保存；原有配置、安装身份及绑定信息未修改。")
+                return
+            confirm_reset = True
         try:
-            self._save_secrets_and_settings(
+            kind = self._save_secrets_and_settings(
                 enabled=bool(self.enabled_var.get()),
                 model=model,
                 new_key=key_text,
                 keep_key=False,
+                confirm_identity_reset=confirm_reset,
             )
         except Exception as exc:  # noqa: BLE001
             self._error(str(exc) if isinstance(exc, RuntimeError) else _safe_feedback_error(exc))
             return
         self.key_var.set("")
         self._sync_after_change()
-        self.status_var.set("API Key 已更新；旧的任务授权已失效，如需识别请重新授权。")
+        if kind in {"first_saved", "reset_corrupt_secrets", "reset_missing_bound"}:
+            self.status_var.set(self._save_success_message(kind))
+        elif self.settings is not None and not self.settings.bound_user_id:
+            self.status_var.set(
+                "API Key 已更新；旧的任务授权已失效。下一步：请绑定 RentMate 账号（绑定前不会执行智能识别）。"
+            )
+        else:
+            self.status_var.set("API Key 已更新；旧的任务授权已失效，如需识别请重新授权。")
 
     def _on_clear_key_clicked(self) -> None:
         if self._busy:
+            return
+        if self.settings is None:
+            if (
+                self.settings_error is not None
+                or store.settings_path(self.config_dir).is_file()
+            ):
+                self._error(
+                    "智能识别配置文件损坏，未修改或清除原有配置、安装身份及绑定信息；请恢复备份或联系管理员"
+                )
+            elif self.secrets_file.is_file():
+                self._error(
+                    "检测到已有本地密钥或安装凭据但配置文件缺失，未清除或覆盖；请恢复配置文件后重试"
+                )
+            else:
+                self.status_var.set("当前没有已保存的密钥。")
             return
         from tkinter import messagebox
 
@@ -748,35 +900,60 @@ class ConfigureAIApp:
             parent=self.root,
         ):
             return
-        if self.settings is None:
-            self.status_var.set("当前没有已保存的密钥。")
-            return
-        blob = self._load_secret_blob_lenient()
-        if blob is None:
-            blob = store.new_secrets_blob(api_key=None)
-        else:
-            blob = {**blob, "api_key": None}
-        blob["updated_at"] = _now_iso()
-        try:
-            store.save_secrets(self.secrets_file, blob)
-            digest = self._digest_secrets()
-            base = self.settings.to_dict()
-            base.update(
-                {
-                    "enabled": False,
-                    "key_configured": False,
-                    "secrets_digest": digest,
-                    "config_generation": str(uuid.uuid4()),
-                    "updated_at": _now_iso(),
-                }
+        secret_state, blob, _secret_error = self._secret_state()
+        if secret_state == "corrupt":
+            self._error(
+                "密钥数据损坏或无法读取，未清除密钥；请先输入新 API Key 并保存以恢复配置。"
             )
-            settings = store.AiSettings.from_dict(base)
-            store.write_ai_settings(self.config_dir, settings)
-            self.settings = settings
-            self.secrets_blob = blob
-        except Exception as exc:  # noqa: BLE001
-            self._error(_safe_feedback_error(exc))
             return
+        if blob is None:
+            if not self.settings.key_configured:
+                self.status_var.set("当前没有已保存的密钥。")
+                return
+            try:
+                base = self.settings.to_dict()
+                base.update(
+                    {
+                        "enabled": False,
+                        "key_configured": False,
+                        "secrets_digest": None,
+                        "config_generation": str(uuid.uuid4()),
+                        "updated_at": _now_iso(),
+                    }
+                )
+                settings = store.AiSettings.from_dict(base)
+                store.write_ai_settings(self.config_dir, settings)
+                self.settings = settings
+                self.secrets_blob = None
+                self.secrets_state = "missing"
+                self.secrets_error = None
+            except Exception as exc:  # noqa: BLE001
+                self._error(_safe_feedback_error(exc))
+                return
+        else:
+            blob = {**blob, "api_key": None, "updated_at": _now_iso()}
+            try:
+                store.save_secrets(self.secrets_file, blob)
+                digest = self._digest_secrets()
+                base = self.settings.to_dict()
+                base.update(
+                    {
+                        "enabled": False,
+                        "key_configured": False,
+                        "secrets_digest": digest,
+                        "config_generation": str(uuid.uuid4()),
+                        "updated_at": _now_iso(),
+                    }
+                )
+                settings = store.AiSettings.from_dict(base)
+                store.write_ai_settings(self.config_dir, settings)
+                self.settings = settings
+                self.secrets_blob = blob
+                self.secrets_state = "ok"
+                self.secrets_error = None
+            except Exception as exc:  # noqa: BLE001
+                self._error(_safe_feedback_error(exc))
+                return
         self.enabled_var.set(False)
         self._sync_after_change()
         self.status_var.set("API Key 已清除，智能识别已关闭；基础功能可继续使用。")
@@ -874,6 +1051,20 @@ class ConfigureAIApp:
         if error is not None:
             self._error(error)
             return
+        if self.settings is None:
+            if (
+                self.settings_error is not None
+                or store.settings_path(self.config_dir).is_file()
+            ):
+                self._error(
+                    "智能识别配置文件损坏，未覆盖原有配置、安装身份及绑定信息；请恢复备份或联系管理员"
+                )
+                return
+            if self.secrets_file.is_file():
+                self._error(
+                    "检测到已有本地密钥或安装凭据但配置文件缺失，为避免覆盖安装身份与绑定信息，未绑定；请恢复配置文件或联系管理员"
+                )
+                return
         if self.secrets_blob is None and self.settings is not None:
             if self.settings_error is not None or self.secrets_file.is_file():
                 self._error("智能识别配置或密钥数据损坏，请先保存配置/更新密钥后再绑定账号")
@@ -887,6 +1078,8 @@ class ConfigureAIApp:
                 blob = store.new_secrets_blob(api_key=None)
                 store.save_secrets(self.secrets_file, blob)
                 self.secrets_blob = blob
+                self.secrets_state = "ok"
+                self.secrets_error = None
             except Exception as exc:  # noqa: BLE001
                 self._error(_safe_feedback_error(exc))
                 return
@@ -1039,8 +1232,16 @@ class ConfigureAIApp:
             return
         self.bind_code_var.set("")
         self._set_busy(False)
+        self._refresh_key_status()
         self._refresh_bound_status()
-        self.status_var.set("账号绑定成功。旧的任务授权已失效，可在业务页面逐任务确认执行。")
+        if self.settings.key_configured:
+            self.status_var.set(
+                "账号绑定成功。旧的任务授权已失效，可在业务页面逐任务确认执行。"
+            )
+        else:
+            self.status_var.set(
+                "账号绑定成功；下一步：请填写 API Key 并点击「保存配置」完成密钥设置（未保存密钥前不会执行智能识别）。"
+            )
 
     def _sync_after_change(self) -> None:
         self._refresh_key_status()
@@ -1070,7 +1271,7 @@ class ConfigureAIApp:
         except queue.Empty:
             pass
         if not self._closed:
-            self.root.after(100, self._poll_network)
+            self._poll_id = self.root.after(100, self._poll_network)
 
     def _error(self, message: str, *, status_keep: bool = False) -> None:
         if not status_keep:
@@ -1084,6 +1285,12 @@ class ConfigureAIApp:
 
     def _on_close(self) -> None:
         self._closed = True
+        if self._poll_id is not None:
+            try:
+                self.root.after_cancel(self._poll_id)
+            except Exception:  # noqa: BLE001
+                pass
+            self._poll_id = None
         try:
             self.root.destroy()
         except Exception:  # noqa: BLE001

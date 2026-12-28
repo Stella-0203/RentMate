@@ -7,11 +7,12 @@ from typing import Any, Protocol
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.modules.agent.execution import HandlerResult, Renew
+from app.modules.agent.evidence import resolve_locator
 from app.modules.agent.gateway import AgentGateway
 from app.modules.agent.jobs import ClaimedJob
 from app.modules.agent.llm import AgentContext
 from app.modules.agent.prompting import compose_context_text
-from app.modules.agent.schemas import Claims
+from app.modules.agent.schemas import CandidateLocator, Claims
 from app.domain.constants import FORMAL_ITEM_CATALOG
 from app.modules.archive.item_schemas import EffectiveValueView
 from app.modules.archive.items_service import effective_values
@@ -85,6 +86,7 @@ def make_organize_observation_handler(
             action="success",
             output=_with_observation_sources(record, result.output),
             evidence_text=evidence,
+            locators_verified=True,
             **_audit(result),
         )
 
@@ -102,12 +104,32 @@ def _with_observation_sources(record: ViewingDTO, claims: Claims) -> Claims:
     for claim in claims.claims:
         excerpt = claim.excerpt.strip()
         matches = [
-            observation.id
+            observation
             for observation in record.observations
             if excerpt and excerpt in observation.content
         ]
-        source_id = matches[0] if len(matches) == 1 else None
-        attached.append(claim.model_copy(update={"source_observation_id": source_id}))
+        if len(matches) == 1:
+            observation = matches[0]
+            attached.append(
+                claim.model_copy(
+                    update={
+                        "source_observation_id": observation.id,
+                        "locator": resolve_locator(
+                            claim.locator, observation.content, claim.excerpt
+                        ),
+                    }
+                )
+            )
+        else:
+            # No reliable single observation source: never keep model offsets.
+            attached.append(
+                claim.model_copy(
+                    update={
+                        "source_observation_id": None,
+                        "locator": CandidateLocator(page=claim.locator.page),
+                    }
+                )
+            )
     return Claims(claims=attached)
 
 

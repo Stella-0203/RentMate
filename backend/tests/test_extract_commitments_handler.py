@@ -540,7 +540,11 @@ def _stored_claim(excerpt: str, content: str = "可谈到4200") -> dict[str, obj
         "claim_type": "commitment",
         "content": content,
         "excerpt": excerpt,
-        "locator": {"page": None, "char_start": 0, "char_end": len(excerpt)},
+        "locator": {
+            "page": None,
+            "char_start": _VERSION.index(excerpt),
+            "char_end": _VERSION.index(excerpt) + len(excerpt),
+        },
         "relation_to_existing": "可能低于现有租金",
         "confidence": 0.4,
         "uncertainty_note": "",
