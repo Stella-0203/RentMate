@@ -26,10 +26,24 @@ export interface MockRouteResult<T = unknown> {
 export interface DevDemoAccount {
   email: string
   password: string
+  hint: string
+  fillLabel: string
+}
+
+export interface DevAdminAccount {
+  email: string
+  password: string
+  buttonText: string
+  hintText: string
 }
 
 /** No development demo account exists in production builds. */
 export function getDevDemoAccount(): DevDemoAccount | null {
+  return null
+}
+
+/** No development admin test account exists in production builds. */
+export function getDevAdminAccount(): DevAdminAccount | null {
   return null
 }
 

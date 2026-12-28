@@ -1318,8 +1318,9 @@ def main(argv: list[str] | None = None) -> int:
         import tkinter as tk
     except Exception as exc:  # noqa: BLE001
         print(
-            "[RentMate] ConfigureAI requires Python 3.12 with Tkinter/Tcl installed "
-            f"({type(exc).__name__}). Core RentMate can still run without AI configuration.",
+            "[RentMate] 当前 Python 3.12 缺少 Tkinter/Tcl，无法打开 ConfigureAI 智能识别设置窗口 "
+            f"({type(exc).__name__})。基础 RentMate 功能仍可正常使用；"
+            "如需配置智能识别，请重新安装 Python 3.12 x64 并勾选 tcl/tk and IDLE 后重试。",
             file=sys.stderr,
         )
         return 2
@@ -1328,7 +1329,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         root = tk.Tk()
     except Exception as exc:  # noqa: BLE001
-        print(f"[RentMate] Unable to open the configuration window ({type(exc).__name__}).", file=sys.stderr)
+        print(
+            f"[RentMate] 无法打开智能识别设置窗口（{type(exc).__name__}）。"
+            "请确认当前 Windows 会话有可用桌面环境；基础 RentMate 功能不受影响。",
+            file=sys.stderr,
+        )
         return 2
     app = ConfigureAIApp(root, home)
     _ = app

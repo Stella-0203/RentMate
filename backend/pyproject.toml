@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rentmate-backend"
-version = "0.1.0"
+version = "1.0.0"
 description = "RentMate API and worker foundation"
 requires-python = ">=3.12"
 dependencies = [

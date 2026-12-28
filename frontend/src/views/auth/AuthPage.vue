@@ -19,7 +19,7 @@ import type { FormInstance, FormRules } from "element-plus"
 import { useAuthStore } from "../../stores/auth"
 import { ApiClientError } from "../../api/client"
 import { shouldUseRealApi } from "../../api/endpoint-mode"
-import { getDevDemoAccount } from "../../api/mock-adapter"
+import { getDevAdminAccount, getDevDemoAccount } from "../../api/mock-adapter"
 import { useMock } from "../../config"
 import { resolvePostAuthPath, sanitizeRedirectTarget } from "../../utils/post-auth"
 import PrivacyDialog from "../../components/PrivacyDialog.vue"
@@ -35,17 +35,12 @@ const registerViaRealApi = shouldUseRealApi("POST", "/auth/register")
 /** 开发演示账号文案与填充值来自适配器：正式构建返回 null，不进入产物 */
 const demoAccount = getDevDemoAccount()
 
-/** 管理员测试身份仅在开发 + Mock + 显式环境变量下展示；凭据不写入源码 */
-const devAdminEmail =
-  import.meta.env.DEV && typeof import.meta.env.VITE_DEV_ADMIN_EMAIL === "string"
-    ? import.meta.env.VITE_DEV_ADMIN_EMAIL.trim()
-    : ""
-const devAdminPassword =
-  import.meta.env.DEV && typeof import.meta.env.VITE_DEV_ADMIN_PASSWORD === "string"
-    ? import.meta.env.VITE_DEV_ADMIN_PASSWORD
-    : ""
-const showAdminTestAccount =
-  useMock && devAdminEmail !== "" && devAdminPassword !== ""
+/**
+ * 管理员测试身份仅在开发 + Mock + 显式环境变量下由开发适配器提供；
+ * 生产构建适配器恒返回 null，相关文案不进入生产产物。
+ */
+const devAdminAccount = getDevAdminAccount()
+const showAdminTestAccount = useMock && devAdminAccount !== null
 
 const mode = ref<"login" | "register">("login")
 const privacyVisible = ref(false)
@@ -112,9 +107,11 @@ function fillDemoAccount(): void {
 }
 
 function fillAdminTestAccount(): void {
-  // 仅开发 Mock：凭据来自 VITE_DEV_ADMIN_EMAIL / VITE_DEV_ADMIN_PASSWORD
-  loginForm.email = devAdminEmail
-  loginForm.password = devAdminPassword
+  if (devAdminAccount === null) {
+    return
+  }
+  loginForm.email = devAdminAccount.email
+  loginForm.password = devAdminAccount.password
 }
 
 /* ---------------------------------------------------------------------------
@@ -294,10 +291,10 @@ async function retryInit(): Promise<void> {
         <el-alert v-if="loginError" type="error" :title="loginError" show-icon class="form-alert" />
         <el-alert v-if="!loginViaRealApi && demoAccount !== null" type="info" :closable="false" class="demo-hint">
           <template #title>
-            开发演示登录规则：邮箱 {{ demoAccount?.email }}，密码任意非空字符串。仅适用于 Mock 演示环境，不代表真实生产环境的认证方式。
+            {{ demoAccount?.hint }}
           </template>
           <div class="demo-actions">
-            <el-button link type="primary" size="small" @click="fillDemoAccount">填入演示账号</el-button>
+            <el-button link type="primary" size="small" @click="fillDemoAccount">{{ demoAccount?.fillLabel }}</el-button>
             <el-button
               v-if="showAdminTestAccount"
               link
@@ -305,12 +302,11 @@ async function retryInit(): Promise<void> {
               size="small"
               @click="fillAdminTestAccount"
             >
-              填入管理员测试账号（仅开发 Mock）
+              {{ devAdminAccount?.buttonText }}
             </el-button>
           </div>
           <p v-if="showAdminTestAccount" class="admin-test-hint">
-            管理员测试账号由开发环境变量 VITE_DEV_ADMIN_EMAIL / VITE_DEV_ADMIN_PASSWORD 提供；
-            仅用于开发环境验证后台页与演示数据重置，不会进入生产构建，也不会改变普通用户角色。
+            {{ devAdminAccount?.hintText }}
           </p>
         </el-alert>
 

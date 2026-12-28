@@ -407,11 +407,14 @@ def validate_python_runtime(version_info: tuple[int, int] | None = None, bits: i
     bits = bits if bits is not None else struct.calcsize("P") * 8
     if version_info != (3, 12):
         raise UserError(
-            f"Python 3.12 is required (found {version_info[0]}.{version_info[1]}). "
-            "Install Python 3.12 x64 and rerun the script."
+            f"需要 Python 3.12（64-bit），但当前为 Python {version_info[0]}.{version_info[1]}。"
+            "请到 https://www.python.org/downloads/windows/ 安装 Python 3.12 x64 后重新运行。"
         )
     if bits != 64:
-        raise UserError(f"64-bit Python 3.12 is required (found {bits}-bit).")
+        raise UserError(
+            f"需要 64-bit 的 Python 3.12，但当前为 {bits}-bit。"
+            "请安装 Python 3.12（64-bit）版后重新运行。"
+        )
 
 
 def validate_profile(profile: str) -> str:
@@ -693,24 +696,24 @@ def render_compose_env(identity: Identity, admin_password: str) -> dict[str, str
 def validate_static_assets(dist_dir: Path) -> list[str]:
     problems: list[str] = []
     if not dist_dir.is_dir():
-        return [f"frontend dist directory does not exist: {dist_dir}"]
+        return [f"生产前端静态资源目录不存在：{dist_dir}"]
     index = dist_dir / "index.html"
     if not index.is_file():
-        problems.append(f"missing index.html in {dist_dir}")
+        problems.append(f"目录中缺少 index.html：{dist_dir}")
     assets = dist_dir / "assets"
     if not assets.is_dir():
-        problems.append(f"missing assets/ directory in {dist_dir}")
+        problems.append(f"目录中缺少 assets/：{dist_dir}")
     elif not any(child.is_file() for child in assets.iterdir()):
-        problems.append(f"assets/ directory is empty in {dist_dir}")
+        problems.append(f"assets/ 目录为空：{dist_dir}")
     if index.is_file():
         try:
             html = index.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
-            problems.append(f"cannot read index.html: {exc}")
+            problems.append(f"无法读取 index.html：{exc}")
             html = ""
         for match in sorted(set(re.findall(r'(?:src|href)="/(assets/[^"?#]+)"', html))):
             if not (dist_dir / match).is_file():
-                problems.append(f"index.html references missing asset: /{match}")
+                problems.append(f"missing asset: index.html 引用的资源不存在：/{match}")
     return problems
 
 
@@ -1056,7 +1059,9 @@ def check_docker() -> None:
     docker = shutil.which("docker")
     if not docker:
         raise UserError(
-            "Docker CLI was not found. Install Docker Desktop, start it, and ensure 'docker' is on PATH."
+            "未找到 Docker（docker 命令不可用）。请先安装并启动 Docker Desktop："
+            "https://www.docker.com/products/docker-desktop/ ，"
+            "安装后重新打开命令窗口或重启电脑，再重新运行本工具。"
         )
     for args in (["--version"], ["compose", "version"]):
         try:
@@ -1070,11 +1075,11 @@ def check_docker() -> None:
                 timeout=20,
             )
         except OSError as exc:
-            raise UserError(f"Docker CLI could not be executed: {exc}") from exc
+            raise UserError(f"无法执行 Docker 命令：{exc}。请修复或重新安装 Docker Desktop。") from exc
         if result.returncode != 0:
             raise UserError(
-                "Docker Compose is not available. Install/repair Docker Desktop and retry. "
-                f"({redact_text((result.stderr or result.stdout).strip())})"
+                "Docker Compose 不可用。请确认已安装 Docker Desktop（含 Docker Compose）并重新启动 Docker Desktop 后重试。"
+                f"（{redact_text((result.stderr or result.stdout).strip())}）"
             )
     try:
         info = subprocess.run(
@@ -1087,11 +1092,13 @@ def check_docker() -> None:
             timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
-        raise UserError("Docker Engine did not respond. Start Docker Desktop and retry.") from exc
+        raise UserError(
+            "Docker Engine 无响应。请启动 Docker Desktop，等待右下角状态显示运行中（Running）后再重试。"
+        ) from exc
     if info.returncode != 0 or not info.stdout.strip():
         raise UserError(
-            "Docker Engine is not available. Start Docker Desktop, wait until it reports running, "
-            "and rerun the script."
+            "Docker Engine 未就绪。请先启动 Docker Desktop，等待其完全启动（显示 Running）后再重新运行本工具；"
+            "如果尚未安装 Docker Desktop，请访问 https://www.docker.com/products/docker-desktop/ 。"
         )
 
 
@@ -1634,7 +1641,8 @@ def ensure_venv_and_deps(home: Path) -> str:
         )
         if result.returncode != 0 or not venv_python.is_file():
             raise CommandError(
-                "failed to create the personal Python virtual environment",
+                "创建个人 Python 虚拟环境失败。请确认 Python 3.12（64 位）安装完整、"
+                "当前用户目录可写，然后重新运行 Install.bat。",
                 tail=redact_text(((result.stdout or "") + "\n" + (result.stderr or "")).strip()[-500:]),
             )
     lock_hash = hashlib.sha256(RUNTIME_LOCK.read_bytes()).hexdigest()
@@ -1678,11 +1686,15 @@ def ensure_venv_and_deps(home: Path) -> str:
                 (((result.stdout or "") + "\n" + (result.stderr or "")).strip()).splitlines()[-12:]
             )
             raise CommandError(
-                "failed to install pinned runtime dependencies",
+                "安装 Python 依赖失败。Install.bat 需要访问 https://pypi.org/simple 下载锁定版本的依赖包；"
+                "请检查网络连接或代理设置后重新运行 Install.bat。",
                 tail=redact_text(tail),
             )
         if not verify_venv_pins(venv_python):
-            raise UserError("pinned runtime dependencies were not installed correctly")
+            raise UserError(
+                "Python 依赖安装后版本校验未通过。请检查网络/代理后重新运行 Install.bat；"
+                "不要手工修改 backend/requirements-runtime.lock.txt。"
+            )
         marker.write_text(
             json.dumps({"lock_sha256": lock_hash, "updated_at": _utc_now()}, indent=2) + "\n",
             encoding="utf-8",
@@ -1698,7 +1710,10 @@ def ensure_venv_and_deps(home: Path) -> str:
         timeout=120,
     )
     if check.returncode != 0:
-        raise CommandError("pip check failed in the personal virtual environment", tail=redact_text((check.stdout or check.stderr).strip()))
+        raise CommandError(
+            "个人虚拟环境的依赖一致性检查（pip check）未通过。请重新运行 Install.bat 修复依赖。",
+            tail=redact_text((check.stdout or check.stderr).strip()),
+        )
     pip_version = subprocess.run(
         [str(venv_python), "-m", "pip", "--version"],
         cwd=temp_cwd,
@@ -1721,11 +1736,19 @@ def up_database(identity: Identity, compose_env: Path) -> None:
                 "stop that process or configure a different isolated port. No existing resource was killed."
             )
     log(f"Starting personal PostgreSQL container {identity.db_container} (127.0.0.1:{identity.db_port})...")
-    result = run_command(
-        compose_args(identity, compose_env, "up", "-d", "db"),
-        timeout=300,
-        context="docker compose up",
-    )
+    try:
+        result = run_command(
+            compose_args(identity, compose_env, "up", "-d", "db"),
+            timeout=300,
+            context="docker compose up",
+        )
+    except CommandError as exc:
+        raise CommandError(
+            "启动个人数据库失败。首次安装需要从 Docker Hub 下载 PostgreSQL 16 官方镜像（postgres:16-alpine）"
+            "并初始化数据库；请确认 Docker Desktop 已启动且网络可访问 Docker Hub"
+            "（如果网络较慢或使用了代理/镜像，请调整 Docker Desktop 的网络设置），然后重新运行 Install.bat。",
+            tail=exc.tail,
+        ) from exc
     if result.stderr and "warning" in result.stderr.lower():
         log(redact_text(result.stderr.strip().splitlines()[-1]))
     wait_for_database(identity)
@@ -2671,11 +2694,13 @@ def cmd_install() -> int:
         )
     gui_ok, gui_detail = check_configure_gui_available()
     if gui_ok:
-        print(f"[RentMate] AI configuration GUI: available ({gui_detail})")
+        print(f"[RentMate] 智能识别设置工具（Tkinter/Tcl）：可用（{gui_detail}）")
     else:
         print(
-            "[RentMate] WARNING: ConfigureAI.bat requires Python 3.12 with Tkinter "
-            f"({gui_detail}); core RentMate still works without AI configuration."
+            "[RentMate] 提示：当前 Python 未检测到可用的 Tkinter/Tcl"
+            f"（{gui_detail}），ConfigureAI.bat 智能识别设置窗口将无法使用；"
+            "基础 RentMate 功能不受影响。如需配置智能识别，请重新安装 Python 3.12 x64 并勾选 "
+            "tcl/tk and IDLE。"
         )
     check_docker()
     home = resolve_home()
@@ -2697,6 +2722,60 @@ def _write_fresh_credentials(home: Path, identity: Identity) -> tuple[dict[str, 
     return personal_values, compose_values
 
 
+def _relocate_program_root(home: Path, identity: Identity, state: dict[str, Any]) -> dict[str, Any]:
+    """Safely update non-secret path metadata after the runtime folder was moved.
+
+    Only the frontend static directory and recorded program paths change; the
+    profile/ports/volumes/database identity, credentials, uploads and user data
+    are validated and preserved. Any unexpected config difference fails closed.
+    """
+
+    recorded_root = str(state.get("app_root") or "")
+    if not recorded_root or _same_windows_path(recorded_root, str(APP_ROOT)):
+        return state
+    personal_file = personal_env_path(home)
+    compose_file = compose_env_path(home)
+    if not personal_file.is_file() or not compose_file.is_file():
+        raise UserError(
+            "检测到运行包目录已变更，但个人配置文件（config\\personal.env 或 config\\compose.env）缺失；"
+            "为避免覆盖数据，未执行自动迁移。请先恢复个人配置备份，再在新目录运行 Install.bat。"
+        )
+    personal = parse_env_file(personal_file)
+    compose = parse_env_file(compose_file)
+    validate_compose_config(compose, identity)
+    recorded_dist = str(state.get("frontend_dist") or "")
+    old_dist = personal.get("FRONTEND_DIST_DIR", "")
+    if recorded_dist:
+        try:
+            matches_record = bool(old_dist) and _same_windows_path(old_dist, recorded_dist)
+        except OSError:
+            matches_record = False
+        if not matches_record:
+            raise UserError(
+                "检测到运行包目录已变更，但配置中的 FRONTEND_DIST_DIR 与安装记录不一致；"
+                "为避免误改配置，未执行自动迁移。请检查 config\\personal.env 后重试。"
+            )
+    new_dist = FRONTEND_DIST.resolve().as_posix()
+    candidate_env = dict(personal)
+    candidate_env["FRONTEND_DIST_DIR"] = new_dist
+    validate_config(candidate_env, identity, home)
+    updated_personal = dict(personal)
+    updated_personal["FRONTEND_DIST_DIR"] = new_dist
+    write_text_atomic(personal_file, render_env(updated_personal, list(updated_personal)))
+    updated_state = dict(state)
+    updated_state["app_root"] = str(APP_ROOT)
+    updated_state["frontend_dist"] = str(FRONTEND_DIST)
+    write_text_atomic(
+        install_state_path(home),
+        json.dumps(updated_state, indent=2, ensure_ascii=False) + "\n",
+    )
+    log(
+        "检测到运行包目录已变更；已校验原配置、数据库身份与静态资源后，仅更新前端路径与安装目录记录；"
+        "数据库凭据、个人数据、上传文件与智能识别配置保持不变。"
+    )
+    return updated_state
+
+
 def _cmd_install_locked(home: Path) -> int:
     current_docker = docker_identity()
     existing_state = load_install_state(home)
@@ -2706,6 +2785,14 @@ def _cmd_install_locked(home: Path) -> int:
         check_identity_environment_overrides(identity)
         check_recorded_docker_identity(existing_state, current_docker)
         ensure_home_dirs(home)
+        recorded_root = str(existing_state.get("app_root") or "")
+        if (
+            recorded_root
+            and not _same_windows_path(recorded_root, str(APP_ROOT))
+            and personal_env_path(home).is_file()
+            and compose_env_path(home).is_file()
+        ):
+            existing_state = _relocate_program_root(home, identity, existing_state)
         try:
             personal, compose = load_and_validate_configs(home, identity)
         except UserError as config_exc:
@@ -2821,23 +2908,34 @@ def _cmd_install_locked(home: Path) -> int:
         f"Database verified: head={state['head']} tables={state['table_count']} "
         f"index=ok app_privileges={state['privileges']}"
     )
-    log("Installation complete. Start the personal runtime with Start.bat.")
-    log(f"Home/config/logs: {home} | logs: {home / 'logs'} | uploads: {home / 'uploads'}")
+    log("安装完成。下一步：双击 Start.bat 启动 RentMate。")
+    log(f"个人数据目录：{home}；日志：{home / 'logs'}；上传材料：{home / 'uploads'}")
     return 0
 
 
 def validate_program_files() -> None:
+    prompts_dir = BACKEND_DIR / "app" / "modules" / "agent" / "prompts"
     required = [
         BACKEND_DIR / "app" / "production.py",
         BACKEND_DIR / "app" / "application.py",
+        BACKEND_DIR / "app" / "worker_main.py",
+        BACKEND_DIR / "app" / "shared" / "ai_store.py",
         BACKEND_DIR / "alembic" / "env.py",
         BACKEND_DIR / "alembic.ini",
         RUNTIME_LOCK,
         COMPOSE_FILE,
+        prompts_dir / "extract_material.md",
+        prompts_dir / "extract_commitments.md",
+        prompts_dir / "organize_observation.md",
+        prompts_dir / "extract_contract_items.md",
     ]
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
-        raise UserError("program package is incomplete; missing files: " + ", ".join(missing))
+        raise UserError(
+            "运行包文件不完整，缺少以下文件："
+            + ", ".join(missing)
+            + "。请重新完整解压 ZIP 交付包后再运行。"
+        )
 
 
 def cmd_start() -> int:
@@ -2850,24 +2948,33 @@ def cmd_start() -> int:
 def _cmd_start_locked(home: Path) -> int:
     state = load_install_state(home)
     if state is None:
-        raise UserError(f"RentMate personal runtime is not installed in {home}. Run Install.bat first.")
+        raise UserError(
+            f"当前个人目录 {home} 尚未安装 RentMate。请先双击 Install.bat 完成安装，再运行 Start.bat。"
+        )
     identity = identity_from_state(state)
     check_identity_environment_overrides(identity)
     inst_status = install_status(state)
     if inst_status == "installing":
         raise UserError(
-            "RentMate personal installation is not complete (status=installing). Run Install.bat first."
+            "RentMate 个人安装尚未完成（status=installing）。请先重新运行 Install.bat 完成安装，再运行 Start.bat。"
+        )
+    recorded_root = str(state.get("app_root") or "")
+    if recorded_root and not _same_windows_path(recorded_root, str(APP_ROOT)):
+        raise UserError(
+            f"检测到 RentMate 运行包目录已变更（安装记录：{recorded_root}，当前目录：{APP_ROOT}）。"
+            "为保护个人数据安全，请在当前目录重新运行 Install.bat 更新运行路径后再启动；"
+            "该操作不会生成新凭据或覆盖个人数据、上传文件。"
         )
     if inst_status == "legacy":
-        log("Legacy P2 installation metadata detected; verifying managed resources before start.")
+        log("检测到旧版个人安装元数据；启动前将校验受管资源。")
     validate_program_files()
     problems = validate_static_assets(FRONTEND_DIST)
     if problems:
-        raise UserError("frontend static assets are invalid: " + "; ".join(problems))
+        raise UserError("生产前端静态资源不完整：" + "；".join(problems))
     personal, compose = load_and_validate_configs(home, identity)
     venv_python = venv_python_path(home)
     if not venv_python.is_file() or not verify_venv_pins(venv_python):
-        raise UserError("personal virtual environment is missing or incomplete. Run Install.bat first.")
+        raise UserError("个人 Python 虚拟环境缺失或不完整。请先运行 Install.bat 完成/修复安装。")
     check_docker()
     current_docker = docker_identity()
     check_recorded_docker_identity(state, current_docker)
@@ -2886,21 +2993,21 @@ def _cmd_start_locked(home: Path) -> int:
                     write_app_state(home, existing_state)
                 ensure_worker_running(home, personal, venv_python)
                 log(
-                    f"RentMate is already running at {expected_app_url(port)} "
-                    "(healthy; single instance; not starting another)."
+                    f"RentMate 已在运行，请在浏览器访问：{expected_app_url(port)} "
+                    "（健康；单实例，不会重复启动第二个实例）。"
                 )
                 return 0
             if probe["state"] == "degraded":
                 log(
-                    f"RentMate managed process (PID {pid}) is live at {expected_app_url(port)} but "
-                    f"/healthz is degraded ({probe.get('detail')}). Runtime state preserved; not starting "
-                    "a second instance. Run Check.bat or Stop.bat."
+                    f"RentMate 受管进程（PID {pid}）仍在运行：{expected_app_url(port)}，"
+                    f"但 /healthz 处于降级状态（{probe.get('detail')}）。已保留运行状态，不会启动第二实例；"
+                    "请运行 Check.bat 诊断，或运行 Stop.bat 后重新启动。"
                 )
                 return 1
             log(
-                f"RentMate managed process (PID {pid}) exists but /livez did not respond after bounded "
-                f"retries ({probe.get('detail')}). Runtime state preserved; refusing to start a second "
-                "instance. Use Stop.bat or inspect logs."
+                f"RentMate 受管进程（PID {pid}）存在，但 /livez 在有限重试后仍无响应"
+                f"（{probe.get('detail')}）。已保留运行状态，拒绝启动第二实例；"
+                "请运行 Check.bat 查看日志，必要时运行 Stop.bat 后重新启动。"
             )
             return 1
         if status in {"mismatch", "corrupt"}:
@@ -3072,25 +3179,26 @@ def _cmd_start_locked(home: Path) -> int:
         try:
             ensure_worker_running(home, personal, venv_python)
         except Exception:
-            log("Worker startup failed; stopping the API to avoid a partially started runtime...")
+            log("Worker 启动失败；正在停止已启动的 API，避免留下半启动状态……")
             try:
                 stop_managed_process(state_record, home, graceful_timeout=5.0, force_timeout=5.0)
                 remove_runtime_files(home)
             except Exception as stop_exc:  # noqa: BLE001
                 log(
-                    "Failed to stop partially started API; runtime state preserved for Stop.bat: "
+                    "停止半启动的 API 失败；已保留运行状态供 Stop.bat 使用："
                     f"{redact_text(str(stop_exc))}"
                 )
             raise
-        log(f"RentMate is running at {url} (health: /healthz ok, database ok, storage ok).")
-        log(f"Logs: {home / 'logs'} | Stop with Stop.bat")
+        log(f"RentMate 已启动，请在浏览器访问：{url}")
+        log("健康检查通过：/healthz 正常、数据库正常、文件存储正常、受管 Worker 已启动。")
+        log(f"日志目录：{home / 'logs'}；使用 Stop.bat 停止（不会删除个人数据）。")
         if os.environ.get("RENTMATE_NO_BROWSER", "").strip().lower() not in {"1", "true", "yes"}:
             try:
                 webbrowser.open(url)
             except Exception:
-                log("Could not open the default browser automatically; open the URL manually.")
+                log("无法自动打开默认浏览器，请手动复制上面的访问地址到浏览器打开。")
         return 0
-    raise UserError("production API could not be started on any available port")
+    raise UserError("生产 API 在可用端口范围内均未能启动，请运行 Check.bat 查看详细诊断。")
 
 
 def cmd_stop() -> int:
@@ -3102,7 +3210,7 @@ def cmd_stop() -> int:
 def _cmd_stop_locked(home: Path) -> int:
     state = load_install_state(home)
     if state is None:
-        log(f"RentMate personal runtime is not installed in {home}; nothing to stop.")
+        log(f"当前个人目录 {home} 尚未安装 RentMate，无需停止。")
         return 0
     identity = identity_from_state(state)
     check_identity_environment_overrides(identity)
@@ -3112,11 +3220,11 @@ def _cmd_stop_locked(home: Path) -> int:
         if wstatus == "running":
             wresult = stop_worker_process(worker_state, home)
             if wresult == "graceful":
-                log("Managed Worker process stopped gracefully.")
+                log("受管 Worker 已优雅停止。")
             elif wresult == "forced":
-                log("Managed Worker stopped via verified forced termination after graceful timeout.")
+                log("受管 Worker 优雅停止超时，已在校验进程身份后强制终止。")
             else:
-                log(f"Managed Worker process already stopped ({wdetail}).")
+                log(f"受管 Worker 已处于停止状态（{wdetail}）。")
             remove_worker_runtime_files(home)
         elif wstatus == "mismatch":
             raise UserError(
@@ -3132,18 +3240,18 @@ def _cmd_stop_locked(home: Path) -> int:
             log(f"Recorded Worker process is already stopped ({wdetail}).")
             remove_worker_runtime_files(home)
     else:
-        log("No running Worker state record found.")
+        log("没有正在运行的 Worker 状态记录。")
     app_state = read_app_state_strict(home)
     if app_state is not None:
         status, detail = verify_app_state(app_state, home)
         if status == "running":
             result = stop_managed_process(app_state, home)
             if result == "graceful":
-                log("Managed API process stopped gracefully; port released.")
+                log("受管 API 进程已优雅停止，端口已释放。")
             elif result == "forced":
-                log("Managed API process stopped via verified forced termination after graceful timeout; port released.")
+                log("受管 API 优雅停止超时，已在校验进程身份后强制终止，端口已释放。")
             else:
-                log(f"Managed API process already stopped ({detail}).")
+                log(f"受管 API 已处于停止状态（{detail}）。")
             remove_runtime_files(home)
         elif status == "mismatch":
             raise UserError(
@@ -3159,7 +3267,7 @@ def _cmd_stop_locked(home: Path) -> int:
             log(f"Recorded API process is already stopped ({detail}).")
             remove_runtime_files(home)
     else:
-        log("No running API state record found.")
+        log("没有正在运行的 API 状态记录。")
         try:
             if effective_env_path(home).exists():
                 effective_env_path(home).unlink()
@@ -3167,13 +3275,13 @@ def _cmd_stop_locked(home: Path) -> int:
             pass
 
     if not shutil.which("docker"):
-        log("Docker CLI not available; database container was not checked.")
+        log("未找到 Docker 命令，未检查数据库容器；应用与 Worker 已停止，个人数据未删除。")
         return 0
     current_docker = docker_identity()
     check_recorded_docker_identity(state, current_docker)
     container = inspect_container(identity.db_container)
     if container is None:
-        log(f"Personal database container {identity.db_container!r} does not exist; nothing to stop.")
+        log(f"个人数据库容器 {identity.db_container!r} 不存在，无需停止；个人数据文件与上传目录保持不变。")
         return 0
     if not labels_match(container, identity, "container"):
         raise UserError(
@@ -3186,16 +3294,16 @@ def _cmd_stop_locked(home: Path) -> int:
             f"exactly at {EXPECTED_VOLUME_DESTINATION}; refusing to stop it."
         )
     if container["status"] == "running":
-        log(f"Stopping personal database container {identity.db_container} (volume preserved)...")
+        log(f"正在停止个人数据库容器 {identity.db_container}（保留数据卷与上传文件）……")
         run_command(
             [shutil.which("docker") or "docker", "stop", "-t", "15", identity.db_container],
             timeout=60,
             context="docker stop",
         )
-        log("Personal database container stopped; all volumes and uploads are preserved.")
+        log("个人数据库容器已停止；数据卷与上传文件均已保留。")
     else:
-        log(f"Personal database container is already {container['status']}; volume preserved.")
-    log("Stop complete.")
+        log(f"个人数据库容器已处于 {container['status']} 状态；数据卷已保留。")
+    log("停止完成。个人数据、上传材料、配置与智能识别密钥均已保留，可随时再次 Start.bat。")
     return 0
 
 
@@ -3219,109 +3327,45 @@ def load_ai_store_module() -> Any:
     return module
 
 
-def check_ai_and_worker_diagnostics(
+def _print_section(title: str) -> None:
+    print()
+    print(f"===== {title} =====")
+
+
+def _print_section_status(label: str, failures: list[str], warnings: list[str], extra: str = "") -> None:
+    if failures:
+        state = "存在问题"
+    elif warnings:
+        state = "正常（有警告）"
+    else:
+        state = "正常"
+    suffix = f"（{extra}）" if extra else ""
+    print(f"{label}状态：{state}{suffix}")
+
+
+def check_worker_diagnostics(
     home: Path,
     identity: Identity,
     failures: list[str],
     db_running: bool,
-) -> None:
-    """Print safe AI config/key/binding/Worker/queue diagnostics (status only)."""
+) -> tuple[bool, str | None, str | None]:
+    """Print Worker/cleanup/queue diagnostics; returns (running, ai_state, mode)."""
 
-    try:
-        store = load_ai_store_module()
-    except Exception as exc:  # noqa: BLE001
-        print(f"AI configuration: FAIL - AI storage module unavailable ({type(exc).__name__})")
-        failures.append("AI storage module unavailable")
-        return
-    config_dir = store.config_dir_from_home(home)
-    settings_obj = None
-    settings_error = False
-    try:
-        settings_obj = store.read_ai_settings(config_dir)
-    except Exception as exc:  # noqa: BLE001
-        settings_error = True
-        code = getattr(exc, "code", type(exc).__name__)
-        print(f"AI configuration: FAIL - settings unreadable or corrupt ({code})")
-        failures.append("AI settings unreadable or corrupt")
-
-    if settings_obj is None:
-        if not settings_error:
-            print("AI configuration: not configured (run ConfigureAI.bat)")
-    else:
-        print(
-            f"AI configuration: {'enabled' if settings_obj.enabled else 'disabled'} "
-            f"(provider={settings_obj.provider}, model={settings_obj.model}, "
-            f"max_calls_per_job={settings_obj.max_calls_per_job})"
-        )
-        if settings_obj.key_configured:
-            secrets_file = store.secrets_path(config_dir)
-            try:
-                if not secrets_file.is_file():
-                    raise store.AiStoreError("secrets_missing")
-                digest = hashlib.sha256(secrets_file.read_bytes()).hexdigest()
-                if settings_obj.secrets_digest is None or digest != settings_obj.secrets_digest:
-                    raise store.AiStoreError("secrets_digest_mismatch")
-                key = store.read_api_key(secrets_file)
-                if key is None:
-                    raise store.AiStoreError("secrets_unreadable")
-                print("AI key: stored and readable (DPAPI current-user)")
-            except Exception as exc:  # noqa: BLE001
-                code = getattr(exc, "code", type(exc).__name__)
-                print(f"AI key: FAIL - {code}; run ConfigureAI.bat to update the key")
-                failures.append("AI key missing or unreadable")
-        else:
-            print("AI key: not configured")
-
-        if db_running:
-            try:
-                row = psql_optional_scalar(
-                    identity,
-                    identity.db_name,
-                    "SELECT u.role || '|' || u.status || '|' || i.user_id::text "
-                    "FROM ai_installations i JOIN users u ON u.id = i.user_id "
-                    "WHERE i.installation_id = "
-                    + sql_literal(str(settings_obj.installation_id))
-                    + ";",
-                )
-            except Exception as exc:  # noqa: BLE001
-                print(f"AI account binding: not checked ({type(exc).__name__})")
-            else:
-                if row is None:
-                    print("AI account binding: NOT BOUND (use a binding code in ConfigureAI.bat)")
-                else:
-                    parts = row.split("|")
-                    if len(parts) != 3:
-                        print("AI account binding: FAIL - unexpected database result")
-                        failures.append("AI account binding query failed")
-                    else:
-                        role, status, db_user = parts
-                        local_bound = settings_obj.bound_user_id
-                        if local_bound is None:
-                            print(
-                                "AI account binding: NOT BOUND locally (use a binding code in ConfigureAI.bat)"
-                            )
-                        elif local_bound != db_user:
-                            print("AI account binding: FAIL - local binding does not match database")
-                            failures.append("AI account binding mismatch")
-                        elif role != "user" or status != "active":
-                            print(
-                                "AI account binding: FAIL - bound account is not an active normal user"
-                            )
-                            failures.append("AI account binding account invalid")
-                        else:
-                            print("AI account binding: OK (bound to an active normal user)")
-        else:
-            print("AI account binding: not checked (database stopped)")
-
+    worker_running = False
+    ai_state: str | None = None
+    mode: str | None = None
+    worker_state = None
+    state_corrupt = False
     try:
         worker_state = read_worker_state_strict(home)
     except UserError as exc:
-        print(f"Worker: FAIL - {redact_text(str(exc))}")
+        state_corrupt = True
+        print(f"Worker：FAIL - {redact_text(str(exc))}")
         failures.append("Worker runtime state corrupt")
-    else:
+    if not state_corrupt:
         if worker_state is None:
-            print("Worker: not running (cleanup and model tasks wait in queue)")
-            print("Cleanup worker: not running")
+            print("Worker：未运行（尚未启动；清理与模型任务会等待在队列中）")
+            print("清理任务执行器：未运行")
         else:
             status, detail = verify_worker_state(worker_state, home)
             if status == "running":
@@ -3333,27 +3377,28 @@ def check_ai_and_worker_diagnostics(
                 if hb_status == "running":
                     mode = (payload or {}).get("mode") or "unknown"
                     ai_state = (payload or {}).get("ai_state") or "unknown"
+                    worker_running = True
                     print(
-                        f"Worker: running PID={worker_state['pid']} heartbeat=healthy "
+                        f"Worker：运行中 PID={worker_state['pid']} 心跳正常 "
                         f"mode={mode} ai_state={ai_state}"
                     )
-                    print("Cleanup worker: active")
+                    print("清理任务执行器：运行中")
                 else:
                     print(
-                        f"Worker: FAIL - PID={worker_state['pid']} running but heartbeat "
-                        f"{hb_status} ({hb_detail})"
+                        f"Worker：FAIL - PID={worker_state['pid']} 正在运行但心跳异常"
+                        f"（{hb_status}: {hb_detail}）"
                     )
                     failures.append("Worker heartbeat unhealthy")
-                    print("Cleanup worker: unavailable")
+                    print("清理任务执行器：不可用")
             elif status == "mismatch":
-                print(f"Worker: FAIL - {detail}")
+                print(f"Worker：FAIL - {detail}")
                 failures.append("Worker runtime identity mismatch")
             elif status == "corrupt":
-                print(f"Worker: FAIL - {detail}")
+                print(f"Worker：FAIL - {detail}")
                 failures.append("Worker runtime state corrupt")
             else:
-                print(f"Worker: not running ({detail})")
-                print("Cleanup worker: not running")
+                print(f"Worker：未运行（{detail}）")
+                print("清理任务执行器：未运行")
 
     if db_running:
         try:
@@ -3373,53 +3418,328 @@ FROM agent_jobs;""",
             parts = lines[-1].split("|") if lines else []
             if len(parts) == 6:
                 print(
-                    "Task queue: "
+                    "任务队列："
                     f"cleanup_queued={parts[0]}, model_unauthorized_queued={parts[1]}, "
                     f"model_authorized_queued={parts[2]}, running={parts[3]}, "
                     f"failed={parts[4]}, needs_manual={parts[5]}"
                 )
         except Exception as exc:  # noqa: BLE001
-            print(f"Task queue: not checked ({type(exc).__name__})")
+            print(f"任务队列：未检查（{type(exc).__name__}）")
+    else:
+        print("任务队列：未检查（数据库未运行）")
+    return worker_running, ai_state, mode
+
+
+def check_ai_diagnostics(
+    home: Path,
+    identity: Identity,
+    failures: list[str],
+    warnings: list[str],
+    db_running: bool,
+    worker_running: bool,
+    worker_ai_state: str | None,
+    worker_mode: str | None,
+) -> str:
+    """Print optional AI diagnostics; returns a short state label for summary."""
+
+    _ = worker_mode
+    try:
+        store = load_ai_store_module()
+    except Exception as exc:  # noqa: BLE001
+        print(f"智能识别：FAIL - AI 存储模块不可用（{type(exc).__name__}）")
+        failures.append("AI storage module unavailable")
+        return "不可用"
+    config_dir = store.config_dir_from_home(home)
+    settings_obj = None
+    settings_error = False
+    try:
+        settings_obj = store.read_ai_settings(config_dir)
+    except Exception as exc:  # noqa: BLE001
+        settings_error = True
+        code = getattr(exc, "code", type(exc).__name__)
+        print(f"智能识别配置：FAIL - 配置文件无法读取或已损坏（{code}）")
+        failures.append("AI settings unreadable or corrupt")
+
+    if settings_obj is None:
+        if not settings_error:
+            print("可选智能识别：未启用（尚未配置 API Key；可选功能，不影响基础应用）")
+            print("如需使用：请运行 ConfigureAI.bat 配置 DeepSeek API Key 并绑定普通用户账号。")
+        else:
+            print("可选智能识别：配置损坏（请运行 ConfigureAI.bat 或恢复配置备份）")
+        if worker_ai_state:
+            print(f"Worker 智能识别状态：{worker_ai_state}（未启用智能识别时不执行模型任务）")
+        return "未启用" if not settings_error else "配置损坏"
+
+    enabled = bool(settings_obj.enabled)
+    state_text = "已启用" if enabled else "未启用（已关闭；可选功能，不影响基础应用）"
+    print(
+        f"智能识别配置：provider={settings_obj.provider}, model={settings_obj.model}, "
+        f"max_calls_per_job={settings_obj.max_calls_per_job}, 状态={'启用' if enabled else '关闭'}"
+    )
+    if settings_obj.key_configured:
+        secrets_file = store.secrets_path(config_dir)
+        try:
+            if not secrets_file.is_file():
+                raise store.AiStoreError("secrets_missing")
+            digest = hashlib.sha256(secrets_file.read_bytes()).hexdigest()
+            if settings_obj.secrets_digest is None or digest != settings_obj.secrets_digest:
+                raise store.AiStoreError("secrets_digest_mismatch")
+            key = store.read_api_key(secrets_file)
+            if key is None:
+                raise store.AiStoreError("secrets_unreadable")
+            print("API Key：已保存且可读取（Windows 当前用户 DPAPI，不显示内容）")
+        except Exception as exc:  # noqa: BLE001
+            code = getattr(exc, "code", type(exc).__name__)
+            if enabled:
+                print(f"API Key：FAIL - {code}；请运行 ConfigureAI.bat 更新密钥")
+                failures.append("AI key missing or unreadable")
+            else:
+                print(
+                    f"API Key：WARN - {code}（智能识别已关闭，不影响基础应用；"
+                    "如需重新启用请运行 ConfigureAI.bat 更新密钥）"
+                )
+                warnings.append("已关闭的智能识别密钥不可读取；如需重新启用请运行 ConfigureAI.bat 更新密钥")
+    else:
+        print("API Key：未配置")
+        if enabled:
+            warnings.append("智能识别已启用但尚未配置 API Key，模型任务不会执行；请运行 ConfigureAI.bat 保存 API Key")
+
+    if db_running:
+        try:
+            row = psql_optional_scalar(
+                identity,
+                identity.db_name,
+                "SELECT u.role || '|' || u.status || '|' || i.user_id::text "
+                "FROM ai_installations i JOIN users u ON u.id = i.user_id "
+                "WHERE i.installation_id = "
+                + sql_literal(str(settings_obj.installation_id))
+                + ";",
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"账号绑定：未检查（{type(exc).__name__}）")
+        else:
+            if row is None:
+                print("账号绑定：未绑定（请在网页右上角「智能识别绑定」生成绑定码，并在 ConfigureAI.bat 中绑定）")
+                if enabled:
+                    warnings.append("智能识别已启用但尚未绑定 RentMate 普通账号；请生成绑定码并在 ConfigureAI.bat 中完成绑定")
+            else:
+                parts = row.split("|")
+                if len(parts) != 3:
+                    print("账号绑定：FAIL - 数据库查询结果异常")
+                    failures.append("AI account binding query failed")
+                else:
+                    role, status, db_user = parts
+                    local_bound = settings_obj.bound_user_id
+                    if local_bound is None:
+                        print("账号绑定：本机未记录绑定用户（请在 ConfigureAI.bat 中完成绑定）")
+                        if enabled:
+                            warnings.append("智能识别已启用但本机未记录绑定账号；请重新生成绑定码并完成绑定")
+                    elif local_bound != db_user:
+                        print("账号绑定：FAIL - 本机绑定与数据库记录不一致")
+                        if enabled:
+                            failures.append("AI account binding mismatch")
+                        else:
+                            warnings.append("已关闭的智能识别本机绑定与数据库不一致；重新启用前请重新绑定账号")
+                    elif role != "user" or status != "active":
+                        print("账号绑定：FAIL - 绑定账号不是 active 普通用户")
+                        if enabled:
+                            failures.append("AI account binding account invalid")
+                        else:
+                            warnings.append("已关闭的智能识别绑定账号不是有效普通用户；重新启用前请重新绑定")
+                    else:
+                        print("账号绑定：正常（已绑定一个 active 普通用户，不显示账号标识）")
+    else:
+        print("账号绑定：未检查（数据库未运行）")
+
+    if enabled:
+        if not worker_running:
+            print("Worker 智能识别状态：未运行（已启用智能识别但 Worker 未启动，模型任务不会执行）")
+            warnings.append("智能识别已启用但受管 Worker 未运行；请运行 Start.bat 启动 RentMate")
+        elif worker_ai_state == "ready":
+            print("Worker 智能识别状态：ready（模型任务仍需用户逐任务授权）")
+        else:
+            code = worker_ai_state or "unknown"
+            advice_map = {
+                "binding_invalid": "请打开 ConfigureAI.bat 重新保存/清除密钥并重新绑定当前普通用户账号（或核对是否更换过账号/恢复过数据）。",
+                "config_invalid": "请打开 ConfigureAI.bat 检查模型配置并重新保存配置。",
+                "key_unreadable": "请打开 ConfigureAI.bat 重新保存或更新 API Key。",
+                "unconfigured": "请在 ConfigureAI.bat 中保存 API Key 并重新绑定账号。",
+                "disabled": "智能识别配置已关闭；如需使用请在 ConfigureAI.bat 中重新启用并保存。",
+            }
+            advice = advice_map.get(code, "请运行 ConfigureAI.bat 检查配置，必要时重新保存并绑定账号。")
+            print(f"Worker 智能识别状态：WARN - {code}（基础应用正常，模型任务不会执行）")
+            print(f"处理建议：{advice}")
+            warnings.append(f"智能识别已启用但 Worker 状态异常（{code}）：{advice}")
+    else:
+        print(
+            f"Worker 智能识别状态：未启用（{worker_ai_state or ('未运行' if not worker_running else 'unknown')}；"
+            "不执行模型任务）"
+        )
+    return state_text
 
 
 def cmd_check() -> int:
     home = resolve_home()
-    failures: list[str] = []
-    print("RentMate personal runtime check")
+    basic_failures: list[str] = []
+    db_failures: list[str] = []
+    storage_failures: list[str] = []
+    worker_failures: list[str] = []
+    ai_failures: list[str] = []
+    warnings: list[str] = []
+
+    print("RentMate 个人运行环境诊断")
     print("================================")
-    print(f"Python (launcher): {sys.version.split()[0]} ({struct.calcsize('P')*8}-bit)")
-    print(f"Program root: {APP_ROOT}")
-    print(f"Personal home: {home}")
-    print(f"Config: {personal_env_path(home)}")
-    print(f"Logs: {home / 'logs'} | Uploads: {home / 'uploads'} | Backups: {home / 'backups'}")
+    print(f"Python（启动器）：{sys.version.split()[0]}（{struct.calcsize('P')*8}-bit）")
+    print(f"程序目录：{APP_ROOT}")
+    print(f"个人数据目录：{home}")
+    print(f"配置：{personal_env_path(home)}")
+    print(f"日志：{home / 'logs'} | 上传材料：{home / 'uploads'} | 备份：{home / 'backups'}")
+
+    _print_section("基础应用")
     try:
         validate_python_runtime()
-        print("Python 3.12 x64: OK")
+        print("Python 3.12 x64：正常")
     except UserError as exc:
-        failures.append(str(exc))
-        print(f"Python 3.12 x64: FAIL - {exc}")
+        basic_failures.append(str(exc))
+        print(f"Python 3.12 x64：FAIL - {exc}")
 
     gui_ok, gui_detail = check_configure_gui_available()
     if gui_ok:
-        print(f"Configure AI GUI: OK ({gui_detail})")
+        print(f"智能识别设置工具：正常（{gui_detail}）")
     else:
         print(
-            f"Configure AI GUI: WARN - unavailable ({gui_detail}); core RentMate still works"
+            f"智能识别设置工具：WARN - 不可用（{gui_detail}）；基础应用仍可正常运行。"
+            "如需使用，请重新安装 Python 3.12 x64 并勾选 tcl/tk and IDLE。"
         )
 
     static_problems = validate_static_assets(FRONTEND_DIST)
     if static_problems:
-        failures.append("frontend static assets invalid")
-        print("Frontend static assets: FAIL - " + "; ".join(static_problems))
+        basic_failures.append("frontend static assets invalid")
+        print("生产前端静态资源：FAIL - " + "；".join(static_problems))
     else:
-        print(f"Frontend static assets: OK ({FRONTEND_DIST})")
+        print(f"生产前端静态资源：正常（{FRONTEND_DIST}）")
 
+    state = None
+    try:
+        state = load_install_state(home)
+    except UserError as exc:
+        basic_failures.append(str(exc))
+        print(f"安装元数据：FAIL - {exc}")
+    if state is None:
+        print("安装状态：尚未安装（请先运行 Install.bat）")
+        print("Overall: NOT INSTALLED")
+        return 1
+    identity = identity_from_state(state)
+    try:
+        state_status = install_status(state)
+    except UserError as exc:
+        state_status = "invalid"
+        basic_failures.append(str(exc))
+    print(
+        f"安装状态：{state_status}（profile={identity.profile}, project={identity.compose_project}, "
+        f"container={identity.db_container}, volume={identity.db_volume}, "
+        f"db={identity.db_name}, db_port=127.0.0.1:{identity.db_port}）"
+    )
+    if state_status == "installing":
+        basic_failures.append("installation is incomplete")
+    recorded_root = str(state.get("app_root") or "")
+    if recorded_root and not _same_windows_path(recorded_root, str(APP_ROOT)):
+        msg = (
+            f"运行包目录与安装记录不一致（记录：{recorded_root}，当前：{APP_ROOT}）；"
+            "请在本目录运行 Install.bat 更新路径（会保留数据与凭据）"
+        )
+        print(f"运行目录：WARN - {msg}")
+        warnings.append(msg)
+    try:
+        check_identity_environment_overrides(identity)
+    except UserError as exc:
+        basic_failures.append(str(exc))
+        print(f"环境变量覆盖检查：FAIL - {exc}")
+
+    personal = None
+    try:
+        personal, _ = load_and_validate_configs(home, identity)
+        print("个人配置：正常（APP_ENV=production, LLM_ENABLED=false, ALLOW_REGISTER=true, COOKIE_SECURE=false）")
+    except UserError as exc:
+        basic_failures.append(str(exc))
+        print(f"个人配置：FAIL - {exc}")
+
+    try:
+        (home / "temp").mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    check_env = child_env_with_temp(home)
+    venv_py = venv_python_path(home)
+    if not venv_py.is_file():
+        basic_failures.append("personal venv missing")
+        print("个人虚拟环境：FAIL - 缺失（请运行 Install.bat）")
+    else:
+        ver = subprocess.run(
+            [str(venv_py), "--version"],
+            capture_output=True,
+            text=True,
+            env=check_env,
+            timeout=20,
+        )
+        pip_check = subprocess.run(
+            [str(venv_py), "-m", "pip", "check"],
+            capture_output=True,
+            text=True,
+            env=check_env,
+            timeout=60,
+        )
+        pins_ok = verify_venv_pins(venv_py)
+        print(f"个人虚拟环境：{venv_py}（{ver.stdout.strip() or '版本未知'}）")
+        print(
+            f"依赖版本锁定：{'正常' if pins_ok else 'FAIL'} | pip check："
+            f"{'正常' if pip_check.returncode == 0 else 'FAIL'}"
+        )
+        if not pins_ok or pip_check.returncode != 0:
+            basic_failures.append("virtual environment dependency check failed")
+
+    try:
+        app_state = read_app_state_strict(home)
+    except UserError as exc:
+        basic_failures.append(str(exc))
+        print(f"API 运行状态：FAIL - {exc}")
+        app_state = None
+        app_state_invalid = True
+    else:
+        app_state_invalid = False
+    if app_state_invalid:
+        pass
+    elif app_state is None:
+        print("API 实例：未运行（尚未启动或已停止）")
+    else:
+        status, detail = verify_app_state(app_state, home)
+        if status == "running":
+            port = int(app_state["port"])
+            url = expected_app_url(port)
+            probe = probe_instance_health(port, livez_attempts=1, healthz_attempts=1)
+            print(f"API 实例：运行中 PID={app_state.get('pid')} status={app_state.get('status', 'running')} URL={url}")
+            print(
+                f"API 健康检查：{probe['state']} /livez={probe.get('livez')} "
+                f"/healthz={probe.get('healthz')} checks={probe.get('checks')}"
+            )
+            if probe["state"] != "healthy":
+                basic_failures.append("API health check failed or degraded")
+        elif status == "mismatch":
+            basic_failures.append("API runtime state does not match a managed process")
+            print(f"API 实例：{status}（{detail}）")
+        elif status == "corrupt":
+            basic_failures.append("API runtime state is corrupt")
+            print(f"API 实例：{status}（{detail}）")
+        else:
+            print(f"API 实例：{status}（{detail}）")
+    _print_section_status("基础应用", basic_failures, [])
+
+    _print_section("数据库")
     docker_ok = True
     docker_bin = shutil.which("docker")
     if not docker_bin:
         docker_ok = False
-        failures.append("docker CLI missing")
-        print("Docker CLI: FAIL - not found")
+        db_failures.append("docker CLI missing")
+        print("Docker CLI：FAIL - 未找到（请安装并启动 Docker Desktop）")
     else:
         v = subprocess.run(
             [docker_bin, "--version"],
@@ -3442,141 +3762,78 @@ def cmd_check() -> int:
             env=clean_child_env(),
             timeout=30,
         )
-        print(f"Docker CLI: {v.stdout.strip() or 'FAIL'}")
-        print(f"Docker Compose: {c.stdout.strip() or 'FAIL'}")
+        print(f"Docker CLI：{v.stdout.strip() or 'FAIL'}")
+        print(f"Docker Compose：{c.stdout.strip() or 'FAIL'}")
         if i.returncode != 0 or not i.stdout.strip():
             docker_ok = False
-            failures.append("Docker Engine unavailable")
-            print("Docker Engine: FAIL - start Docker Desktop")
+            db_failures.append("Docker Engine unavailable")
+            print("Docker Engine：FAIL - 请启动 Docker Desktop 并等待其显示运行中（Running）")
         else:
-            print(f"Docker Engine: OK ({i.stdout.strip()})")
+            print(f"Docker Engine：正常（{i.stdout.strip()}）")
 
-    state = None
-    try:
-        state = load_install_state(home)
-    except UserError as exc:
-        failures.append(str(exc))
-        print(f"Install metadata: FAIL - {exc}")
-    if state is None:
-        print("Installation: NOT INSTALLED (run Install.bat)")
-        print("Overall: NOT INSTALLED")
-        return 1
-    identity = identity_from_state(state)
-    try:
-        state_status = install_status(state)
-    except UserError as exc:
-        state_status = "invalid"
-        failures.append(str(exc))
-    print(
-        f"Installation: {state_status} (profile={identity.profile}, project={identity.compose_project}, "
-        f"container={identity.db_container}, volume={identity.db_volume}, "
-        f"db={identity.db_name}, db_port=127.0.0.1:{identity.db_port})"
-    )
-    if state_status == "installing":
-        failures.append("installation is incomplete")
+    if personal is not None:
+        app_db = parse_db_url(personal["DATABASE_URL"], expected_user="rentmate_app")
+        print(
+            "数据库目标："
+            f"postgresql://{app_db['username']}@127.0.0.1:{app_db['port']}/{app_db['database']}（密码已隐藏）"
+        )
     if docker_ok:
         if state.get("docker_engine_id") or state.get("docker_context"):
             try:
                 check_recorded_docker_identity(state)
-                print("Docker identity: matches recorded installation metadata")
+                print("Docker 身份：与安装记录一致")
             except UserError as exc:
-                failures.append(str(exc))
-                print(f"Docker identity: FAIL - {exc}")
+                db_failures.append(str(exc))
+                print(f"Docker 身份：FAIL - {exc}")
         else:
-            print("Docker identity: not recorded (legacy installation metadata)")
+            print("Docker 身份：未记录（旧版安装元数据）")
 
-    try:
-        check_identity_environment_overrides(identity)
-    except UserError as exc:
-        failures.append(str(exc))
-        print(f"Identity overrides: FAIL - {exc}")
-
-    personal = None
-    try:
-        personal, _ = load_and_validate_configs(home, identity)
-        print("Configuration: OK (APP_ENV=production, LLM_ENABLED=false, ALLOW_REGISTER=true, COOKIE_SECURE=false)")
-        app_db = parse_db_url(personal["DATABASE_URL"], expected_user="rentmate_app")
-        print(
-            "Database target: "
-            f"postgresql://{app_db['username']}@127.0.0.1:{app_db['port']}/{app_db['database']} (password hidden)"
-        )
-        print("AI configuration and Worker diagnostics: see below")
-    except UserError as exc:
-        failures.append(str(exc))
-        print(f"Configuration: FAIL - {exc}")
-
-    try:
-        (home / "temp").mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
-    check_env = child_env_with_temp(home)
-    venv_py = venv_python_path(home)
-    if not venv_py.is_file():
-        failures.append("personal venv missing")
-        print("Virtual environment: FAIL - missing (run Install.bat)")
-    else:
-        ver = subprocess.run(
-            [str(venv_py), "--version"],
-            capture_output=True,
-            text=True,
-            env=check_env,
-            timeout=20,
-        )
-        pip_check = subprocess.run(
-            [str(venv_py), "-m", "pip", "check"],
-            capture_output=True,
-            text=True,
-            env=check_env,
-            timeout=60,
-        )
-        pins_ok = verify_venv_pins(venv_py)
-        print(f"Virtual environment: {venv_py} ({ver.stdout.strip() or 'version unknown'})")
-        print(f"Runtime dependency pins: {'OK' if pins_ok else 'FAIL'} | pip check: {'OK' if pip_check.returncode == 0 else 'FAIL'}")
-        if not pins_ok or pip_check.returncode != 0:
-            failures.append("virtual environment dependency check failed")
-
+    db_running_now = False
     if docker_ok:
-        container = inspect_container(identity.db_container)
+        container = None
         try:
             container = inspect_container(identity.db_container)
             volume = inspect_volume(identity.db_volume)
         except UserError as exc:
-            failures.append(str(exc))
-            print(f"Docker resources: FAIL - {exc}")
+            db_failures.append(str(exc))
+            print(f"Docker 资源：FAIL - {exc}")
+            docker_resources_checked = False
             container = None
             volume = None
-            docker_resources_checked = False
         else:
             docker_resources_checked = True
         if docker_resources_checked:
             if container is None:
-                failures.append("database container missing")
-                print(f"Database container {identity.db_container}: MISSING")
+                db_failures.append("database container missing")
+                print(f"数据库容器 {identity.db_container}：不存在")
             elif not labels_match(container, identity, "container"):
-                failures.append("database container ownership mismatch")
-                print(f"Database container {identity.db_container}: OWNERSHIP MISMATCH")
+                db_failures.append("database container ownership mismatch")
+                print(f"数据库容器 {identity.db_container}：归属标识不匹配")
             elif not has_expected_volume_mount(container, identity):
-                failures.append("database container mount mismatch")
-                print(f"Database container {identity.db_container}: MOUNT MISMATCH")
+                db_failures.append("database container mount mismatch")
+                print(f"数据库容器 {identity.db_container}：数据卷挂载不匹配")
             else:
-                print(f"Database container {identity.db_container}: {container['status']} (ownership/mount OK)")
-                if container["status"] == "running":
+                print(f"数据库容器 {identity.db_container}：{container['status']}（归属与挂载正常）")
+                db_running_now = container["status"] == "running"
+                if db_running_now:
                     try:
                         head = ensure_database_head(identity)
-                        print(f"Database migration head: {head}")
+                        print(f"数据库迁移版本：{head}")
                     except UserError as exc:
-                        failures.append(str(exc))
-                        print(f"Database migration head: FAIL - {exc}")
+                        db_failures.append(str(exc))
+                        print(f"数据库迁移版本：FAIL - {exc}")
                 else:
-                    print("Database migration head: not checked (container stopped)")
+                    print("数据库迁移版本：未检查（容器未运行）")
             if volume is None:
-                failures.append("database volume missing")
-                print(f"Database volume {identity.db_volume}: MISSING")
+                db_failures.append("database volume missing")
+                print(f"数据库数据卷 {identity.db_volume}：不存在")
             elif not labels_match(volume, identity, "volume"):
-                failures.append("database volume ownership mismatch")
-                print(f"Database volume {identity.db_volume}: OWNERSHIP MISMATCH")
+                db_failures.append("database volume ownership mismatch")
+                print(f"数据库数据卷 {identity.db_volume}：归属标识不匹配")
             else:
-                print(f"Database volume {identity.db_volume}: present (ownership OK, preserved)")
+                print(f"数据库数据卷 {identity.db_volume}：存在（归属正常，已保留）")
+    else:
+        db_running_now = False
 
     for port, role in (
         (identity.db_port, "database"),
@@ -3584,70 +3841,66 @@ def cmd_check() -> int:
     ):
         probe = probe_port(port)
         label = PORT_PROBE_LABELS.get(probe.state, probe.state)
-        print(f"Port 127.0.0.1:{port} ({role}): {label} - {probe.detail}")
+        print(f"端口 127.0.0.1:{port}（{role}）：{label} - {probe.detail}")
+    _print_section_status("数据库", db_failures, [])
 
+    _print_section("文件存储")
+    if personal is not None:
+        print(f"上传材料目录：{personal['STORAGE_DIR']}")
     uploads = home / "uploads"
     try:
         uploads.mkdir(parents=True, exist_ok=True)
         probe = uploads / ".write_probe"
         probe.write_text("ok", encoding="utf-8")
         probe.unlink()
-        print("Uploads directory writable: OK")
+        print("上传目录可写：正常")
     except OSError as exc:
-        failures.append("uploads directory not writable")
-        print(f"Uploads directory writable: FAIL - {exc}")
+        storage_failures.append("uploads directory not writable")
+        print(f"上传目录可写：FAIL - {exc}")
+    print(f"日志目录：{home / 'logs'} | 手动备份目录：{home / 'backups'}")
+    _print_section_status("文件存储", storage_failures, [])
 
-    try:
-        app_state = read_app_state_strict(home)
-    except UserError as exc:
-        failures.append(str(exc))
-        print(f"API runtime state: FAIL - {exc}")
-        app_state = None
-        app_state_invalid = True
-    else:
-        app_state_invalid = False
-    if app_state_invalid:
-        pass
-    elif app_state is None:
-        print("API instance: not running (no runtime/app-state.json)")
-    else:
-        status, detail = verify_app_state(app_state, home)
-        if status == "running":
-            port = int(app_state["port"])
-            url = expected_app_url(port)
-            probe = probe_instance_health(port, livez_attempts=1, healthz_attempts=1)
-            print(f"API instance: running PID={app_state.get('pid')} status={app_state.get('status', 'running')} URL={url}")
-            print(
-                f"API health: {probe['state']} /livez={probe.get('livez')} "
-                f"/healthz={probe.get('healthz')} checks={probe.get('checks')}"
-            )
-            if probe["state"] != "healthy":
-                failures.append("API health check failed or degraded")
-        elif status == "mismatch":
-            failures.append("API runtime state does not match a managed process")
-            print(f"API instance: {status} ({detail})")
-        elif status == "corrupt":
-            failures.append("API runtime state is corrupt")
-            print(f"API instance: {status} ({detail})")
-        else:
-            print(f"API instance: {status} ({detail})")
+    _print_section("Worker")
+    worker_running, worker_ai_state, worker_mode = check_worker_diagnostics(
+        home, identity, worker_failures, db_running_now
+    )
+    _print_section_status("Worker", worker_failures, [])
 
-    db_running_now = False
-    if docker_ok:
-        try:
-            current_container = inspect_container(identity.db_container)
-            db_running_now = (
-                current_container is not None and current_container["status"] == "running"
-            )
-        except UserError:
-            db_running_now = False
-    check_ai_and_worker_diagnostics(home, identity, failures, db_running_now)
+    _print_section("可选智能识别")
+    ai_warnings: list[str] = []
+    ai_summary = check_ai_diagnostics(
+        home,
+        identity,
+        ai_failures,
+        ai_warnings,
+        db_running_now,
+        worker_running,
+        worker_ai_state,
+        worker_mode,
+    )
+    _print_section_status("可选智能识别", ai_failures, ai_warnings, extra=ai_summary)
+    warnings.extend(ai_warnings)
 
+    failures = basic_failures + db_failures + storage_failures + worker_failures + ai_failures
     if failures:
+        print()
         print("Overall: ISSUES FOUND")
+        print("需要处理的问题：")
         for item in failures:
             print(f"  - {item}")
+        if warnings:
+            print("警告（不影响基础应用）：")
+            for item in warnings:
+                print(f"  - {item}")
         return 1
+    if warnings:
+        print()
+        print("Overall: OK (with warnings)")
+        print("警告（基础应用正常）：")
+        for item in warnings:
+            print(f"  - {item}")
+        return 0
+    print()
     print("Overall: OK")
     return 0
 

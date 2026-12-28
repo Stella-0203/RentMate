@@ -19,11 +19,48 @@ export type { MockRequest, MockRouteResult }
 export interface DevDemoAccount {
   email: string
   password: string
+  hint: string
+  fillLabel: string
+}
+
+export interface DevAdminAccount {
+  email: string
+  password: string
+  buttonText: string
+  hintText: string
 }
 
 /** Development-only demo account hint; production adapter returns null. */
 export function getDevDemoAccount(): DevDemoAccount | null {
-  return { email: "stella@example.com", password: "demo-password" }
+  const email = "stella@example.com"
+  return {
+    email,
+    password: "demo-password",
+    hint: `开发演示登录规则：邮箱 ${email}，密码任意非空字符串。仅适用于 Mock 演示环境，不代表真实生产环境的认证方式。`,
+    fillLabel: "填入演示账号",
+  }
+}
+
+/** Admin test identity appears only in development Mock builds with explicit env vars. */
+export function getDevAdminAccount(): DevAdminAccount | null {
+  if (!import.meta.env.DEV) {
+    return null
+  }
+  const rawEmail = import.meta.env.VITE_DEV_ADMIN_EMAIL
+  const rawPassword = import.meta.env.VITE_DEV_ADMIN_PASSWORD
+  const email = typeof rawEmail === "string" ? rawEmail.trim() : ""
+  const password = typeof rawPassword === "string" ? rawPassword : ""
+  if (email === "" || password === "") {
+    return null
+  }
+  return {
+    email,
+    password,
+    buttonText: "填入管理员测试账号（仅开发 Mock）",
+    hintText:
+      "管理员测试账号由开发环境变量 VITE_DEV_ADMIN_EMAIL / VITE_DEV_ADMIN_PASSWORD 提供；" +
+      "仅用于开发环境验证后台页与演示数据重置，不会进入生产构建，也不会改变普通用户角色。",
+  }
 }
 
 export function dispatchMockRequest<T = unknown>(request: MockRequest): MockRouteResult<T> {

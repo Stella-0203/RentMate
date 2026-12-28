@@ -1,6 +1,8 @@
 """Application factory (API + optional production static frontend)."""
 
+import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 
@@ -38,6 +40,20 @@ from app.shared.origin import OriginValidationMiddleware
 from app.shared.request_context import RequestContextMiddleware
 
 
+_VERSION_FILE = Path(__file__).resolve().parents[2] / "VERSION"
+_FALLBACK_VERSION = "1.0.0"
+
+
+def product_version() -> str:
+    """Return the product release version from the repository/package VERSION file."""
+
+    try:
+        text = _VERSION_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return _FALLBACK_VERSION
+    return text if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", text) else _FALLBACK_VERSION
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     settings: Settings = app.state.settings
@@ -72,7 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
     frontend = require_frontend_static(resolved) if resolved.is_production else None
     configure_logging()
-    app = FastAPI(title="RentMate", version="0.1.0", lifespan=_lifespan)
+    app = FastAPI(title="RentMate", version=product_version(), lifespan=_lifespan)
     app.state.settings = resolved
     app.state.frontend_static = frontend
     # Last added is outermost: RequestContext assigns request_id before the
