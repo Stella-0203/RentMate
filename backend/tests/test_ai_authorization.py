@@ -64,7 +64,9 @@ from app.shared.errors import AppError, register_exception_handlers
 
 _PREFIX = "p32a-"
 _FAKE_KEY = "sk-synthetic-p32a-ai-test-key"
-_NOW = datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc)
+# Keep the fixture clock ahead of wall time: Postgres now() drives lease/budget
+# fencing and claim_binding uses wall time when tests omit ``now``.
+_NOW = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
 
 
 def _purge(factory: sessionmaker[Session]) -> None:

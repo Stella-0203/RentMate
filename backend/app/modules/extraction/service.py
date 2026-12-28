@@ -346,6 +346,11 @@ def _dispose_other(
                 _INVALID,
                 details=[{"field": "content", "issue": "invalid"}],
             ) from exc
+        # Same transaction as Issue creation and Claim disposition: any failure
+        # here rolls back the Issue, its evidence link and the Claim update.
+        issue_service.add_claim_link(
+            db, issue.id, user.id, claim.id, claim.property_id
+        )
         resulting_issue_id = issue.id
     elif payload.action == "link_issue":
         if claim.source_type != "communication":

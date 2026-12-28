@@ -40,6 +40,7 @@ from app.modules.extraction.schemas import (
     OtherDisposeIn,
 )
 from app.modules.extraction.service import dispose, persist_from_job
+from app.modules.extraction import service as extraction_service
 from app.modules.extraction import repo as extraction_repo
 from app.modules.agent.jobs import ClaimedJob
 from app.modules.agent.schemas import CandidateLocator, Claim, Claims
@@ -605,6 +606,14 @@ def test_other_actions_update_claim_and_use_m09(env) -> None:
     issue = session.get(Issue, result.resulting_issue_id)
     assert issue is not None and issue.origin == "claim" and issue.title == "修改后的标题"
     assert create_claim.content == "修改后的标题"
+    assert create_claim.resulting_issue_id == issue.id
+    assert session.scalar(
+        text(
+            "SELECT count(*) FROM issue_links WHERE issue_id=:iid "
+            "AND target_type='extracted_claim' AND target_id=:cid"
+        ),
+        {"iid": issue.id, "cid": create_claim.id},
+    ) == 1
 
     link_claim = _claim(session, ids, content="要关联问题")
     issue_row = issue_service.create_issue(
@@ -652,6 +661,13 @@ def test_create_issue_validation_and_idempotency(env) -> None:
     repeated = dispose(session, user, claim.id, OtherDisposeIn(action="create_issue"))
     assert repeated.resulting_issue_id == first.resulting_issue_id
     assert session.scalar(text("SELECT count(*) FROM issues WHERE property_id=:pid"), {"pid": ids["property"]}) == 1
+    assert session.scalar(
+        text(
+            "SELECT count(*) FROM issue_links WHERE issue_id=:iid "
+            "AND target_type='extracted_claim' AND target_id=:cid"
+        ),
+        {"iid": first.resulting_issue_id, "cid": claim.id},
+    ) == 1
 
     with pytest.raises(AppError) as changed:
         dispose(
@@ -661,6 +677,217 @@ def test_create_issue_validation_and_idempotency(env) -> None:
             OtherDisposeIn(action="create_issue", content="另一标题"),
         )
     assert changed.value.code == "STATE_ILLEGAL"
+
+
+def test_create_issue_viewing_claim_links_source_and_keeps_reverse_reference(env) -> None:
+    session, user, ids = env
+    claim = _claim(
+        session,
+        ids,
+        source_type="viewing_observation",
+        job="view_job",
+        content="看房观察问题",
+        excerpt="现场观察原文",
+    )
+    session.commit()
+
+    first = dispose(
+        session,
+        user,
+        claim.id,
+        OtherDisposeIn(action="create_issue", content="看房问题标题"),
+    )
+    session.commit()
+    assert first.disposition == "issue_created"
+    assert first.resulting_issue_id is not None
+    issue = session.get(Issue, first.resulting_issue_id)
+    assert issue is not None and issue.origin == "claim" and issue.title == "看房问题标题"
+    assert claim.resulting_issue_id == issue.id
+    assert claim.disposition == "issue_created"
+    assert claim.content == "看房问题标题" and claim.original_content == "看房观察问题"
+    assert session.scalar(
+        text(
+            "SELECT count(*) FROM issue_links WHERE issue_id=:iid "
+            "AND target_type='extracted_claim' AND target_id=:cid"
+        ),
+        {"iid": issue.id, "cid": claim.id},
+    ) == 1
+
+    repeated = dispose(
+        session,
+        user,
+        claim.id,
+        OtherDisposeIn(action="create_issue", content="看房问题标题"),
+    )
+    session.commit()
+    assert repeated.resulting_issue_id == first.resulting_issue_id
+    assert session.scalar(
+        text("SELECT count(*) FROM issues WHERE property_id=:pid"),
+        {"pid": ids["property"]},
+    ) == 1
+    assert session.scalar(
+        text("SELECT count(*) FROM issue_links WHERE issue_id=:iid"),
+        {"iid": issue.id},
+    ) == 1
+
+
+def test_create_issue_rolls_back_issue_link_and_claim_when_link_fails(env, monkeypatch) -> None:
+    session, user, ids = env
+    claim = _claim(session, ids, content="回滚原内容")
+    session.commit()
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("link failure")
+
+    monkeypatch.setattr(issue_service, "add_claim_link", boom)
+    with pytest.raises(RuntimeError, match="link failure"):
+        dispose(
+            session,
+            user,
+            claim.id,
+            OtherDisposeIn(action="create_issue", content="回滚新标题"),
+        )
+    session.rollback()
+    assert session.scalar(
+        text("SELECT count(*) FROM issues WHERE property_id=:pid"),
+        {"pid": ids["property"]},
+    ) == 0
+    assert session.scalar(
+        text(
+            "SELECT count(*) FROM issue_links WHERE issue_id IN "
+            "(SELECT id FROM issues WHERE property_id=:pid)"
+        ),
+        {"pid": ids["property"]},
+    ) == 0
+    current = session.get(ExtractedClaim, claim.id)
+    assert current is not None
+    assert current.disposition == "pending"
+    assert current.content == "回滚原内容"
+    assert current.resulting_issue_id is None
+
+
+def test_create_issue_rolls_back_issue_link_and_claim_when_claim_update_fails(env, monkeypatch) -> None:
+    session, user, ids = env
+    claim = _claim(session, ids, content="回滚原内容二")
+    session.commit()
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("claim update failure")
+
+    monkeypatch.setattr(extraction_service, "_apply_content", boom)
+    with pytest.raises(RuntimeError, match="claim update failure"):
+        dispose(
+            session,
+            user,
+            claim.id,
+            OtherDisposeIn(action="create_issue", content="回滚新标题二"),
+        )
+    session.rollback()
+    assert session.scalar(
+        text("SELECT count(*) FROM issues WHERE property_id=:pid"),
+        {"pid": ids["property"]},
+    ) == 0
+    assert session.scalar(
+        text(
+            "SELECT count(*) FROM issue_links WHERE issue_id IN "
+            "(SELECT id FROM issues WHERE property_id=:pid)"
+        ),
+        {"pid": ids["property"]},
+    ) == 0
+    current = session.get(ExtractedClaim, claim.id)
+    assert current is not None
+    assert current.disposition == "pending"
+    assert current.content == "回滚原内容二"
+
+
+def test_create_issue_rejects_foreign_claim_and_cross_property_link(env) -> None:
+    session, user, ids = env
+    claim = _claim(session, ids, content="别人的条目")
+    session.commit()
+    stranger = CurrentUser(
+        id=uuid.uuid4(),
+        email="m07-foreign@example.com",
+        display_name="Foreign",
+        role="user",
+        created_at=datetime.now(timezone.utc),
+    )
+    with pytest.raises(AppError) as foreign:
+        dispose(
+            session,
+            stranger,
+            claim.id,
+            OtherDisposeIn(action="create_issue", content="越权问题"),
+        )
+    assert foreign.value.code == "OVERREACH"
+    session.rollback()
+    assert session.scalar(
+        text("SELECT count(*) FROM issues WHERE property_id=:pid"),
+        {"pid": ids["property"]},
+    ) == 0
+    assert session.scalar(
+        text(
+            "SELECT count(*) FROM issue_links WHERE issue_id IN "
+            "(SELECT id FROM issues WHERE property_id=:pid)"
+        ),
+        {"pid": ids["property"]},
+    ) == 0
+
+    second_property_id = uuid.uuid4()
+    second_issue_id = None
+    try:
+        session.execute(
+            text(
+                "INSERT INTO properties (id, plan_id, name) "
+                "VALUES (:pid, :plan, 'm07-dispose-second')"
+            ),
+            {"pid": second_property_id, "plan": ids["plan"]},
+        )
+        issue_row = issue_service.create_issue(
+            session,
+            user.id,
+            second_property_id,
+            IssueCreate(title="其他房源问题"),
+            origin="manual",
+        )
+        second_issue_id = issue_row.id
+        session.commit()
+        cross_claim = _claim(session, ids, content="跨房源关联")
+        session.commit()
+        with pytest.raises(AppError) as cross:
+            dispose(
+                session,
+                user,
+                cross_claim.id,
+                OtherDisposeIn(action="link_issue", issue_id=second_issue_id),
+            )
+        assert cross.value.code == "VALIDATION_FAILED"
+        session.rollback()
+        current = session.get(ExtractedClaim, cross_claim.id)
+        assert current is not None and current.disposition == "pending"
+        assert session.scalar(
+            text("SELECT count(*) FROM issue_links WHERE issue_id=:iid"),
+            {"iid": second_issue_id},
+        ) == 0
+    finally:
+        session.rollback()
+        if second_issue_id is not None:
+            session.execute(
+                text("DELETE FROM issue_links WHERE issue_id=:iid"),
+                {"iid": second_issue_id},
+            )
+            session.execute(
+                text("DELETE FROM issue_logs WHERE issue_id=:iid"),
+                {"iid": second_issue_id},
+            )
+            session.execute(
+                text("DELETE FROM issues WHERE id=:iid"),
+                {"iid": second_issue_id},
+            )
+        session.execute(
+            text("DELETE FROM properties WHERE id=:pid"),
+            {"pid": second_property_id},
+        )
+        session.commit()
 
 
 def test_link_issue_viewing_422_and_repeat(env) -> None:
@@ -857,6 +1084,93 @@ def test_dispose_api_returns_claim_and_supports_confirmation(tmp_path: Path, env
         app.dependency_overrides.clear()
     session.refresh(claim)
     assert claim.disposition == "archived"
+
+
+def test_create_issue_api_exposes_claim_link_label_and_missing_target_fallback(
+    tmp_path: Path, env
+) -> None:
+    session, user, ids = env
+    long_content = "甲" * 100
+    claim = _claim(session, ids, content=long_content)
+    session.commit()
+    app = create_app(
+        Settings(
+            _env_file=None,
+            database_url=os.environ["DATABASE_URL"],
+            storage_dir=str(tmp_path / "uploads"),
+            llm_enabled=False,
+        )
+    )
+
+    def _db_override():
+        yield from _db_dependency(session)
+
+    app.dependency_overrides[get_db] = _db_override
+    app.dependency_overrides[get_current_user] = lambda: user
+    token = "m07-csrf-token"
+    try:
+        with TestClient(app, headers={"Origin": "http://testserver"}) as client:
+            client.cookies.set("csrf_token", token)
+            first = client.post(
+                f"/api/v1/claims/{claim.id}/dispose",
+                json={"action": "create_issue"},
+                headers={"x-csrf-token": token},
+            )
+            assert first.status_code == 200, first.text
+            body = first.json()
+            assert body["disposition"] == "issue_created"
+            assert body["content_modified"] is False
+            issue_id = body["resulting_issue_id"]
+            assert issue_id
+
+            detail = client.get(f"/api/v1/issues/{issue_id}")
+            assert detail.status_code == 200, detail.text
+            links = detail.json()["links"]
+            assert len(links) == 1
+            assert links[0]["target_type"] == "extracted_claim"
+            assert links[0]["target_id"] == str(claim.id)
+            assert links[0]["label"] == "甲" * 80 + "…"
+
+            claims_page = client.get(
+                f"/api/v1/communications/{ids['communication']}/claims?include_history=true"
+            )
+            assert claims_page.status_code == 200, claims_page.text
+            claim_view = next(
+                item for item in claims_page.json()["items"] if item["id"] == str(claim.id)
+            )
+            assert claim_view["disposition"] == "issue_created"
+            assert claim_view["resulting_issue_id"] == issue_id
+
+            repeated = client.post(
+                f"/api/v1/claims/{claim.id}/dispose",
+                json={"action": "create_issue"},
+                headers={"x-csrf-token": token},
+            )
+            assert repeated.status_code == 200, repeated.text
+            assert repeated.json()["resulting_issue_id"] == issue_id
+            assert len(client.get(f"/api/v1/issues/{issue_id}").json()["links"]) == 1
+
+            # A missing/failed source row must degrade to the stored target id,
+            # never 500 or fabricate claim content.
+            missing_id = uuid.uuid4()
+            session.execute(
+                text(
+                    "INSERT INTO issue_links (issue_id, target_type, target_id) "
+                    "VALUES (:iid, 'extracted_claim', :tid)"
+                ),
+                {"iid": uuid.UUID(issue_id), "tid": missing_id},
+            )
+            session.commit()
+            fallback = client.get(f"/api/v1/issues/{issue_id}")
+            assert fallback.status_code == 200, fallback.text
+            fallback_links = fallback.json()["links"]
+            missing_link = next(
+                link for link in fallback_links if link["target_id"] == str(missing_id)
+            )
+            assert missing_link["target_type"] == "extracted_claim"
+            assert missing_link["label"] == str(missing_id)
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_alignment_and_eligibility_queries_are_read_only(env) -> None:

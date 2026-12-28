@@ -126,6 +126,14 @@ def _target_label(db: object, target_type: LinkTargetType, target_id: UUID) -> s
         row = db.scalar(select(Material).where(Material.id == target_id))
         if row is not None:
             return row.title
+    elif target_type is LinkTargetType.EXTRACTED_CLAIM:
+        from app.modules.extraction.models import ExtractedClaim
+
+        row = db.scalar(select(ExtractedClaim).where(ExtractedClaim.id == target_id))
+        if row is not None:
+            content = (row.content or row.excerpt or "").strip()
+            if content:
+                return content if len(content) <= 80 else content[:80] + "…"
     return str(target_id)
 
 
