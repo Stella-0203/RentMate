@@ -122,6 +122,43 @@ def test_release_build_is_reproducible_and_has_manifest_sha_and_clean_whitelist(
     assert info["prompt_version"] == "agent4.6"
     assert info["api_openapi_version"] == "1.0.0"
     assert info["release_status"] == "delivery-candidate-unreleased"
+    assert result.release_status == "delivery-candidate-unreleased"
+
+
+def test_formal_release_build_marks_status_and_exact_source_commit(tmp_path: Path) -> None:
+    out = tmp_path / "formal-out"
+    result = bc.build_release(out, _fake_dist(tmp_path), verify_reproducible=True, formal_release=True)
+    assert result.release_status == "formal-release"
+    info = json.loads((result.package_dir / "release-info.json").read_text(encoding="utf-8"))
+    assert info["product"] == "RentMate"
+    assert info["package"] == "RentMate-1.0.0-Windows-x64"
+    assert info["version"] == "1.0.0"
+    assert info["platform"] == "windows-x64"
+    assert info["release_status"] == "formal-release"
+    assert info["api_contract"] == "v1"
+    assert info["api_openapi_version"] == "1.0.0"
+    assert info["database_migration_head"] == "0018_ai_task_authorization"
+    assert info["prompt_version"] == "agent4.6"
+    assert re.fullmatch(r"[0-9a-f]{40}", info["source_git_commit"])
+
+    # Candidate builds stay explicitly unreleased and are never marked formal.
+    candidate_out = tmp_path / "candidate-out"
+    candidate = bc.build_release(candidate_out, _fake_dist(tmp_path, "fake-dist-candidate"))
+    assert candidate.release_status == "delivery-candidate-unreleased"
+    candidate_info = json.loads(
+        (candidate.package_dir / "release-info.json").read_text(encoding="utf-8")
+    )
+    assert candidate_info["release_status"] == "delivery-candidate-unreleased"
+
+
+def test_formal_release_flag_requires_release_mode(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    rc = bc.main(["--output", str(out), "--dist", str(_fake_dist(tmp_path)), "--formal-release"])
+    assert rc == 1
+    assert "--formal-release requires --release" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_release_build_fails_cleanly_without_partial_artifacts(tmp_path: Path) -> None:

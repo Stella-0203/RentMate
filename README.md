@@ -4,6 +4,12 @@ RentMate 是一款面向租房者的本地租房信息整理与核对工具。�
 
 当前版本为 **1.0.0 Windows 本地个人版**：程序、数据库和上传材料都运行在你自己的电脑上，通过浏览器访问本机地址使用。智能识别为可选功能，默认关闭；不配置 API Key 也能使用全部基础功能。
 
+- 项目主页：<https://github.com/Stella-0203/RentMate>
+- 正式版本发布页：<https://github.com/Stella-0203/RentMate/releases/tag/v1.0.0>
+- 问题反馈与建议：<https://github.com/Stella-0203/RentMate/issues>
+
+> **普通用户**：请直接阅读[获取与快速安装](#获取与快速安装)；**开发者与维护者**：源码结构、本地开发与运行包构建见[开发者说明](#开发者说明)。
+
 ## 适用场景
 
 - 同时了解多套房源，想把租金、押金、物业费、通勤、维修承诺等信息放在一起对照。
@@ -46,13 +52,15 @@ RentMate 不是房源搜索平台，不提供在线找房、自动联系房东�
 
 ## 获取与快速安装
 
-Windows 运行包是一个 ZIP 压缩文件，解压后根目录包含五个入口脚本和用户文档。如果你拿到的是源码仓库，请按下方“开发者说明”构建或运行，不要把源码目录直接当作普通用户运行包。
+正式 Windows 运行包文件名为 `RentMate-1.0.0-Windows-x64.zip`，同一发布页面同时提供校验文件 `RentMate-1.0.0-Windows-x64.zip.sha256`。请从 GitHub Release 页面下载：<https://github.com/Stella-0203/RentMate/releases/tag/v1.0.0>；如该页面尚未提供 `v1.0.0`，说明正式发布尚未完成，请以仓库 Releases 页面的最新正式版本为准。普通用户只需下载上述 ZIP，**不需要**下载 GitHub 自动生成的 “Source code” 压缩包。
 
-1. 将 ZIP **完整解压**到普通用户可写的文件夹，例如 `D:\RentMate-1.0.0`，支持中文和空格路径。不要在压缩包内直接运行脚本。
+ZIP 解压后根目录包含五个入口脚本和用户文档。如果你拿到的是源码仓库，请按下方“开发者说明”构建或运行，不要把源码目录直接当作普通用户运行包。
+
+1. 将 `RentMate-1.0.0-Windows-x64.zip` **完整解压**到普通用户可写的文件夹，例如 `D:\RentMate-1.0.0`，支持中文和空格路径。不要在压缩包内直接运行脚本。
 2. 双击 `Install.bat`。脚本会检查 Python 和 Docker，创建 `%LOCALAPPDATA%\RentMate` 个人数据目录与独立数据库，安装运行依赖并完成数据库初始化。首次安装需要等待数分钟。
 3. 看到“安装完成”后双击 `Start.bat`。窗口会显示本次访问地址（首选 `http://127.0.0.1:8000`；端口被占用时会自动选择其他空闲端口）。
 4. 用浏览器打开窗口显示的地址，在“登录与注册”页面注册账号并登录。首次注册的账号是普通用户；本版本不预置默认账号或管理员。
-5. 按[用户使用手册](docs/用户使用手册.md)创建计划并开始使用。
+5. 按[用户使用手册](docs/用户使用手册.md)创建计划并开始使用。遇到异常时双击 `Check.bat` 查看诊断结果；下载后可核对发布页公布的 SHA-256（例如 `certutil -hashfile RentMate-1.0.0-Windows-x64.zip SHA256`）。
 
 详细准备、安装检查、重复安装和目录迁移见[Windows 安装指南](docs/Windows安装指南.md)。
 
@@ -100,6 +108,19 @@ Windows 运行包是一个 ZIP 压缩文件，解压后根目录包含五个入�
 - 智能识别 API Key 使用 Windows 当前用户 DPAPI 加密保存在个人目录 `secrets` 子目录，其他 Windows 账户无法直接解密；网页不会显示或保存 API Key。
 - 只有你在具体任务上明确授权后，相关材料片段、沟通内容、看房观察或合同文本才会发送给 DeepSeek 模型服务；不会发送账号密码、Cookie、数据库连接信息或 API Key。
 - 正常执行 `Stop.bat` 不会删除数据。卸载运行包、删除个人数据目录和删除 Docker 数据卷是不同操作，详见[数据管理与安全说明](docs/数据管理与安全说明.md)。
+- 数据备份与恢复采用经实机验证的手动流程（数据库 `pg_dump`/`pg_restore` + `uploads` 复制），入口与限制见[数据管理与安全说明](docs/数据管理与安全说明.md)第七节；当前版本没有内置一键备份/恢复界面。
+
+## 兼容性验证范围
+
+RentMate 1.0.0 已在 Windows 本机隔离环境完成安装、核心业务流程、数据持久化、备份恢复及真实模型调用验证。受当前验证条件限制，以下场景**尚未完成**端到端验证：
+
+- 多台独立 Windows 设备的兼容性验证；
+- 全新 Windows 环境首次安装复现；
+- 本机没有 PostgreSQL Docker 镜像缓存时的完整首次下载验证；
+- 跨版本数据库备份恢复；
+- 跨机器或重装系统后的 DPAPI 密钥迁移。
+
+不同设备的 Docker Desktop、WSL、系统权限、网络及虚拟化配置可能存在差异，可能影响首次安装。安装或使用中遇到问题，欢迎通过 [GitHub Issues](https://github.com/Stella-0203/RentMate/issues) 反馈，并附上 `Check.bat` 输出与相关日志（请勿包含 API Key、数据库密码或其他敏感信息）。
 
 ## 已知限制
 
@@ -127,7 +148,7 @@ Windows 运行包是一个 ZIP 压缩文件，解压后根目录包含五个入�
 backend/       FastAPI API、受控 Worker、Alembic 迁移、后端脚本与测试
 frontend/      Vue 3 前端源码与生产构建产物 dist/
 ops/           本地 PostgreSQL Docker Compose 与角色初始化脚本
-scripts/       个人运行环境编排、AI 配置工具与候选运行包构建
+scripts/       个人运行环境编排、AI 配置工具与运行包构建
 docs/          正式用户文档
 mock/          前端开发与单测使用的 Mock 数据
 data/          本地临时与运行期数据（不提交、不进入运行包）
@@ -168,16 +189,18 @@ npm run dev
 - 后端测试必须从 `backend/` 目录执行：`.\.venv\Scripts\python.exe -m pytest tests -q -p no:cacheprovider`。测试默认连接独立测试库并校验库名，禁止指向开发库、演示库或个人运行数据库。
 - 前端测试：`cd frontend && npm run test` 与 `.\node_modules\.bin\vue-tsc --noEmit`。
 
-### 构建 Windows 候选运行包
+### 构建 Windows 运行包
 
-构建前先准备 `frontend/dist`，然后在仓库根目录执行：
+构建前先准备 `frontend/dist`（`cd frontend && npm ci && npm run build`），然后在仓库根目录执行正式发布包构建：
 
 ```powershell
-python scripts/personal/build_candidate.py --release --verify-reproducible --output data/release-p42 --dist frontend/dist
+python scripts/personal/build_candidate.py --release --formal-release --verify-reproducible --output data/release-v1.0.0 --dist frontend/dist
 ```
 
-- 输出目录必须不存在或为空，以免覆盖已有候选包。
-- 构建脚本按白名单收集文件，生成确定性 ZIP、`.sha256`、包内 `release-info.json` 与 `release-manifest.json`，并校验版本、迁移头、提示词版本、静态资源和敏感信息。
+- 正式发布包必须显式传入 `--formal-release`，包内 `release-info.json` 的 `release_status` 为 `formal-release`，并记录产品名称、产品版本、目标平台、源码提交 SHA、API 契约版本、数据库迁移版本与 Prompt 版本。
+- 省略 `--formal-release` 仍可构建原候选包（`release_status` 为 `delivery-candidate-unreleased`）；仅使用 `--output <空目录> --dist frontend/dist` 可构建向后兼容的候选运行目录。候选包不会被误标记为正式发布版本。
+- 输出目录必须不存在或为空，以免覆盖已有产物。构建脚本按白名单收集文件，生成确定性 ZIP、`.sha256`、包内 `release-info.json` 与 `release-manifest.json`，并校验版本、迁移头、提示词版本、静态资源和敏感信息。
+- 构建前请确保工作区干净并使用标准 Windows 检出（仓库 `.gitattributes` 已固定 `.bat`/`.cmd`/`.ps1` 为 CRLF）；从准确提交构建正式包后，核对 `release-info.json` 的 `source_git_commit` 与发布提交一致。
 - 构建仅需 Python 运行环境；发布前需按交付流程另行完成冻结环境安装、浏览器全流程与备份恢复验收，本说明不替代发布检查单。
 
 ## 版本变更记录

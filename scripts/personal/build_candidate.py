@@ -5,10 +5,15 @@ Two modes share one explicit delivery whitelist:
 * Candidate directory (backward compatible):
     python scripts/personal/build_candidate.py --output <empty-dir> --dist <frontend-dist>
 * Formal release package (runtime directory + deterministic ZIP + SHA-256):
-    python scripts/personal/build_candidate.py --release --output <empty-parent> --dist <frontend-dist>
+    python scripts/personal/build_candidate.py --release --formal-release --output <empty-parent> --dist <frontend-dist>
     -> <empty-parent>/RentMate-<version>-Windows-x64/
     -> <empty-parent>/RentMate-<version>-Windows-x64.zip
     -> <empty-parent>/RentMate-<version>-Windows-x64.zip.sha256
+    -> release-info.json release_status = "formal-release"
+
+``--release`` without ``--formal-release`` keeps the existing candidate build
+semantics (``release_status`` = "delivery-candidate-unreleased"), so a regular
+candidate package is never mislabeled as a formal release.
 
 The product version is read from the repository ``VERSION`` file and must match
 ``backend/pyproject.toml``, ``frontend/package.json`` and the FastAPI fallback
@@ -36,6 +41,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 ZIP_FIXED_DATE = (2020, 1, 1, 0, 0, 0)
+RELEASE_STATUS_CANDIDATE = "delivery-candidate-unreleased"
+RELEASE_STATUS_FORMAL = "formal-release"
+RELEASE_STATUSES = (RELEASE_STATUS_CANDIDATE, RELEASE_STATUS_FORMAL)
+GIT_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 
 BAT_ENTRIES = ("Install.bat", "Start.bat", "Stop.bat", "Check.bat", "ConfigureAI.bat")
 USER_DOCS = (
@@ -127,6 +136,7 @@ class ReleaseResult:
     file_count: int
     total_bytes: int
     version: str
+    release_status: str
 
 
 def _sha256_file(path: Path) -> str:
@@ -267,7 +277,7 @@ def _git_commit(repo_root: Path) -> str:
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
     value = (result.stdout or "").strip()
-    if result.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", value):
+    if result.returncode != 0 or not GIT_COMMIT_RE.fullmatch(value):
         return "unknown"
     return value
 
@@ -452,7 +462,10 @@ def _write_release_info(
     repo_root: Path,
     version: str,
     package_name: str,
+    release_status: str,
 ) -> None:
+    if release_status not in RELEASE_STATUSES:
+        raise BuildError(f"unsupported release status: {release_status!r}")
     info = {
         "product": "RentMate",
         "package": package_name,
@@ -463,7 +476,7 @@ def _write_release_info(
         "database_migration_head": _migration_head(repo_root),
         "prompt_version": _prompt_version(repo_root),
         "source_git_commit": _git_commit(repo_root),
-        "release_status": "delivery-candidate-unreleased",
+        "release_status": release_status,
     }
     (package_dir / "release-info.json").write_text(
         json.dumps(info, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -471,7 +484,7 @@ def _write_release_info(
     )
 
 
-def _validate_package(package_dir: Path, version: str) -> None:
+def _validate_package(package_dir: Path, version: str, release_status: str) -> None:
     required = _required_files(package_dir, version, include_manifest=False)
     missing = [rel for rel in required if not (package_dir / rel).is_file()]
     if missing:
@@ -484,6 +497,17 @@ def _validate_package(package_dir: Path, version: str) -> None:
     info = json.loads((package_dir / "release-info.json").read_text(encoding="utf-8"))
     if info.get("version") != version or info.get("package") != f"RentMate-{version}-Windows-x64":
         raise BuildError("release-info.json does not match the package/version")
+    if info.get("release_status") != release_status:
+        raise BuildError(
+            "release-info.json release_status "
+            f"{info.get('release_status')!r} != expected {release_status!r}"
+        )
+    commit = info.get("source_git_commit")
+    if release_status == RELEASE_STATUS_FORMAL:
+        if not isinstance(commit, str) or not GIT_COMMIT_RE.fullmatch(commit):
+            raise BuildError("formal release requires an exact source_git_commit")
+    elif not isinstance(commit, str) or (commit != "unknown" and not GIT_COMMIT_RE.fullmatch(commit)):
+        raise BuildError("release-info.json contains an invalid source_git_commit")
     _check_version_consistency_in_package(package_dir, version)
     _validate_runtime_lock(package_dir)
     _validate_dist(package_dir / "frontend" / "dist")
@@ -569,8 +593,8 @@ def build(output: Path, dist: Path) -> tuple[int, int]:
     _check_version_consistency(repo, version)
     package_name = f"RentMate-{version}-Windows-x64"
     _populate(output, dist, repo)
-    _write_release_info(output, repo, version, package_name)
-    _validate_package(output, version)
+    _write_release_info(output, repo, version, package_name, RELEASE_STATUS_CANDIDATE)
+    _validate_package(output, version, RELEASE_STATUS_CANDIDATE)
     _write_manifest(output, version, package_name)
     _verify_manifest(output)
     files = _files_in(output)
@@ -610,14 +634,16 @@ def _verify_zip(zip_path: Path, package_dir: Path, root_name: str) -> None:
             raise BuildError("ZIP is missing the production frontend index.html")
 
 
-def _build_release_tree(output_parent: Path, dist: Path, version: str) -> tuple[Path, int, int]:
+def _build_release_tree(
+    output_parent: Path, dist: Path, version: str, release_status: str
+) -> tuple[Path, int, int]:
     repo = REPO_ROOT.resolve()
     package_name = f"RentMate-{version}-Windows-x64"
     tree = output_parent / package_name
     tree.mkdir(parents=True, exist_ok=False)
     _populate(tree, dist, repo)
-    _write_release_info(tree, repo, version, package_name)
-    _validate_package(tree, version)
+    _write_release_info(tree, repo, version, package_name, release_status)
+    _validate_package(tree, version, release_status)
     _write_manifest(tree, version, package_name)
     count, total = _verify_manifest(tree)
     return tree, count, total
@@ -628,9 +654,14 @@ def build_release(
     dist: Path,
     *,
     verify_reproducible: bool = False,
+    formal_release: bool = False,
 ) -> ReleaseResult:
-    """Build a fresh formal release directory, deterministic ZIP and SHA-256 file.
+    """Build a fresh release directory, deterministic ZIP and SHA-256 file.
 
+    Without ``formal_release`` the package remains a delivery candidate
+    (``release_status`` = "delivery-candidate-unreleased"). With
+    ``formal_release`` it is marked as a formal release (``"formal-release"``)
+    and must carry an exact 40-hex source git commit.
     ``output_parent`` must be empty (or not exist). On any error, partial
     artifacts are removed and a BuildError is raised.
     """
@@ -643,6 +674,7 @@ def build_release(
         raise BuildError(f"output directory must be empty: {output_parent}")
     version = _read_version(repo)
     _check_version_consistency(repo, version)
+    release_status = RELEASE_STATUS_FORMAL if formal_release else RELEASE_STATUS_CANDIDATE
     package_name = f"RentMate-{version}-Windows-x64"
     output_parent.mkdir(parents=True, exist_ok=True)
     staging = output_parent / f".{package_name}.staging"
@@ -656,8 +688,8 @@ def build_release(
         created_paths.append(staging)
         # Populate directly into staging, then validate and finalize metadata.
         _populate(staging, dist, repo)
-        _write_release_info(staging, repo, version, package_name)
-        _validate_package(staging, version)
+        _write_release_info(staging, repo, version, package_name, release_status)
+        _validate_package(staging, version, release_status)
         _write_manifest(staging, version, package_name)
         count, total = _verify_manifest(staging)
         _write_deterministic_zip(staging, zip_tmp, package_name)
@@ -668,7 +700,7 @@ def build_release(
             with tempfile.TemporaryDirectory(prefix="rentmate-repro-") as temp_dir:
                 second_parent = Path(temp_dir) / "out"
                 second_parent.mkdir()
-                second_tree, _, _ = _build_release_tree(second_parent, dist, version)
+                second_tree, _, _ = _build_release_tree(second_parent, dist, version, release_status)
                 second_zip = Path(temp_dir) / f"{package_name}.zip"
                 _write_deterministic_zip(second_tree, second_zip, package_name)
                 second_digest = _sha256_file(second_zip)
@@ -701,6 +733,7 @@ def build_release(
             file_count=count,
             total_bytes=total,
             version=version,
+            release_status=release_status,
         )
     except Exception:
         # Cleanup only the artifacts this invocation created (all inside the fresh output dir).
@@ -742,7 +775,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--release",
         action="store_true",
-        help="Build the formal RentMate-<version>-Windows-x64 directory, deterministic ZIP and SHA-256.",
+        help=(
+            "Build the RentMate-<version>-Windows-x64 directory, deterministic ZIP and SHA-256 "
+            "(candidate status unless --formal-release is given)."
+        ),
+    )
+    parser.add_argument(
+        "--formal-release",
+        action="store_true",
+        help=(
+            "With --release: mark release-info.json release_status as "
+            f"'{RELEASE_STATUS_FORMAL}'. Without it, packages stay '{RELEASE_STATUS_CANDIDATE}'."
+        ),
     )
     parser.add_argument(
         "--verify-reproducible",
@@ -756,8 +800,10 @@ def main(argv: list[str] | None = None) -> int:
                 Path(args.output),
                 Path(args.dist),
                 verify_reproducible=args.verify_reproducible,
+                formal_release=args.formal_release,
             )
             print(f"Release package built: {result.package_dir}")
+            print(f"Release status: {result.release_status}")
             print(f"ZIP: {result.zip_path}")
             print(f"ZIP size: {result.zip_path.stat().st_size} bytes")
             print(f"SHA-256: {result.sha256}")
@@ -767,6 +813,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.verify_reproducible:
             raise BuildError("--verify-reproducible requires --release")
+        if args.formal_release:
+            raise BuildError("--formal-release requires --release")
         count, total = build(Path(args.output), Path(args.dist))
         print(f"Candidate runtime built: {Path(args.output).resolve()}")
         print(f"Files: {count}, bytes: {total}")
